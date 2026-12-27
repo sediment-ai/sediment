@@ -39,7 +39,14 @@ from functools import cmp_to_key, lru_cache
 from itertools import pairwise
 from typing import Literal, assert_never
 
-from sediment_core import CIOutcome, CIResult, FactStore, NonEmptyId
+from sediment_core import (
+    CIOutcome,
+    CIProvider,
+    CIResult,
+    FactStore,
+    ForgeHost,
+    NonEmptyId,
+)
 from sediment_core.store import FactReader
 
 from .attribution import AttributionPolicy, AttributionSource, derive_attributions
@@ -135,6 +142,9 @@ class RecoverySample:
     # The check that went red then green — the error state names *what* was
     # failing. Read off the FAILED outcome (the red run defines the error
     # state; both outcomes share the group's workflow identity).
+    provider: CIProvider
+    ci_instance_host: ForgeHost | None
+    workflow_id: NonEmptyId | None
     workflow_name: str
     workflow_path: str | None
     failed_commit_sha: str
@@ -393,9 +403,12 @@ def _unique_check(rows: list[CIOutcome], skipped: Counter[str]) -> CIOutcome | N
         row.occurred_at.astimezone(UTC) if row.occurred_at else None for row in rows
     ]
     if None not in times:
-        last = max(at for at in times if at is not None)
-        if times.count(last) == 1:
-            return rows[times.index(last)]
+        # Spend a failure on the first pass, even if a subsequent run on
+        # that same commit would give a more convenient timestamp.
+        boundary = max if rows[0].result == CIResult.FAILED else min
+        selected = boundary(at for at in times if at is not None)
+        if times.count(selected) == 1:
+            return rows[times.index(selected)]
     skipped["workflow_time_tie"] += 1
     return None
 
@@ -497,6 +510,9 @@ def _try_pair(
             org_id=org_id,
             repo=repo,
             branch=branch,
+            provider=failed.provider,
+            ci_instance_host=failed.ci_instance_host,
+            workflow_id=failed.workflow_id,
             workflow_name=failed.workflow_name,
             workflow_path=failed.workflow_path,
             failed_commit_sha=failed_sha,

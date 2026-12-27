@@ -27,6 +27,42 @@
       "type": "string",
       "description": "The branch the run or commit belongs to."
     },
+    "provider": {
+      "enum": [
+        "github_actions",
+        "jenkins",
+        "gitlab_ci",
+        "circleci",
+        "buildkite",
+        "other"
+      ],
+      "type": "string",
+      "description": "Which system this fact came from."
+    },
+    "ci_instance_host": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Host of the CI system, which can differ from the forge; null when the sender names none."
+    },
+    "workflow_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The provider-issued workflow definition identity, when supplied."
+    },
     "workflow_name": {
       "type": "string",
       "description": "The workflow that failed and then passed."
@@ -124,6 +160,9 @@
     "recipe_version",
     "repo",
     "branch",
+    "provider",
+    "ci_instance_host",
+    "workflow_id",
     "workflow_name",
     "workflow_path",
     "failed_commit_sha",

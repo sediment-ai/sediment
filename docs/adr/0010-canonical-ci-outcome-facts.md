@@ -93,7 +93,8 @@ Recovery follows a `WorkflowKey` within one repository lifetime, branch,
 CI provider and CI instance. Use a workflow ID when present, otherwise a
 path in a separate namespace. Names alone cannot identify a workflow.
 A disputed or flaky check breaks a transition. Multiple agreeing runs on
-one commit need a unique latest provider time. A cancellation can intervene.
+one commit need a unique last failure or first pass by provider time.
+A cancellation can intervene.
 Git ancestry must establish a chain of distinct commits. Pair the last
 failure with the next pass and use their full range diff. When both
 completion times exist, the pass must be later. Missing source time leaves

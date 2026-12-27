@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from sediment_core import InferenceCall
+from sediment_core import CIProvider, InferenceCall
 from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
 from sediment_derive import RecoverySample, RepositoryIdentity, split_of
 
@@ -44,6 +44,9 @@ def _sample(
     workflow_path: str | None = ".github/workflows/tests.yml",
 ) -> RecoverySample:
     return RecoverySample(
+        provider=CIProvider.GITHUB_ACTIONS,
+        ci_instance_host="ci.example.com",
+        workflow_id="tests",
         org_id=ORG,
         repo=REPO,
         branch=BRANCH,
@@ -77,6 +80,9 @@ def test_row_carries_every_recovery_sample_field() -> None:
     assert row.org_id == ORG
     assert row.repo == REPO
     assert row.branch == BRANCH
+    assert row.workflow_id == "tests"
+    assert row.ci_instance_host == "ci.example.com"
+    assert row.provider == CIProvider.GITHUB_ACTIONS
     assert row.workflow_name == "tests"
     assert row.workflow_path == ".github/workflows/tests.yml"
     assert row.failed_commit_sha == "a" * 40

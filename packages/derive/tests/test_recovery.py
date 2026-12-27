@@ -320,6 +320,24 @@ def test_unresolved_transitions_have_reasons(tmp_path, postgres_store, conflict)
     assert result.skipped == {reason: 1}
 
 
+def test_repeated_runs_use_last_failure_and_first_pass_by_source_time(
+    tmp_path, postgres_store
+):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for minute, sha, verdict in (
+        (4, green, CIResult.PASSED),
+        (3, green, CIResult.PASSED),
+        (2, red, CIResult.FAILED),
+        (1, red, CIResult.FAILED),
+    ):
+        row = _outcome(sha, verdict, minutes=10 - minute).model_copy(
+            update={"occurred_at": _at(minute), "outcome_id": f"result-{minute}"}
+        )
+        assert postgres_store.store_ci_outcome(row)
+    [pair] = derive_recovery_pairs(postgres_store, mirrors, ORG)
+    assert (pair.failed_outcome_id, pair.fixed_outcome_id) == ("result-2", "result-3")
+
+
 def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
     # Simulates a force-push / branch-name-reuse scenario: the "fixed" commit
     # is not reachable from the "failed" one at all — an unrelated history.

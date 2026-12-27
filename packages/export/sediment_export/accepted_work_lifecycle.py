@@ -81,6 +81,7 @@ from sediment_derive.ci_resolution import (
     CIResolution,
     CIResolutionPolicy,
     CIProvenance,
+    WorkflowKey,
     report_ci_counts,
 )
 from sediment_derive.diff import DiffSkipReason
@@ -389,14 +390,8 @@ def _call_ci_status(
         return "ambiguous"
     linked = [resolutions[key] for key in attributed_commit_keys if key in resolutions]
     if any(
-        len(
-            {
-                workflow.verdict
-                for workflow in resolution.workflow_resolutions
-                if workflow.verdict is not None
-            }
-        )
-        > 1
+        resolution.verdict is None
+        and any(check.verdict is not None for check in resolution.workflow_resolutions)
         for resolution in linked
     ):
         return "ambiguous"
@@ -807,24 +802,25 @@ def _build_strata(
                 "multiple_repositories" if repositories else "missing_repository"
             ] += 1
         workflows = {
-            (
-                commit_key_fn(item).repository,
-                "|".join(
-                    (
-                        workflow.provider.value,
-                        workflow.workflow_id or "",
-                        workflow.workflow_path or "",
-                        workflow.workflow_name,
-                    )
-                ),
-            )
+            key
             for item in attrs_by_call[call_id]
-            if commit_key_fn(item) in resolutions
-            for workflow in resolutions[commit_key_fn(item)].workflow_resolutions
+            if (commit := commit_key_fn(item)) in resolutions
+            for workflow in resolutions[commit].workflow_resolutions
+            if (key := WorkflowKey.of(commit.repository, workflow)) is not None
         }
         if len(workflows) == 1:
-            repository, workflow = next(iter(workflows))
-            strata_counts[("workflow", repository, workflow)] += 1
+            key = next(iter(workflows))
+            value = json.dumps(
+                [
+                    key.provider.value,
+                    key.ci_instance_host,
+                    key.branch,
+                    key.kind,
+                    key.value,
+                ],
+                separators=(",", ":"),
+            )
+            strata_counts[("workflow", key.repository, value)] += 1
         else:
             stratum_skips[
                 "multiple_workflows" if workflows else "missing_workflow"

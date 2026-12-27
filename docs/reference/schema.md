@@ -725,6 +725,9 @@ Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/recov
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
 | `branch` | string | The branch the run or commit belongs to. |
+| `provider` | [`CIProvider`](#ciprovider) | Which system this fact came from. |
+| `ci_instance_host` | string or null | Host of the CI system, which can differ from the forge; null when the sender names none. |
+| `workflow_id` | string or null | The provider-issued workflow definition identity, when supplied. |
 | `workflow_name` | string | The workflow that failed and then passed. |
 | `workflow_path` | string or null | The workflow definition's repo-relative path — the stable identity a display name does not give you. Null when unreported. |
 | `failed_commit_sha` | string | The commit whose run failed. |
@@ -1144,6 +1147,9 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/recovery-
 | `recipe_version` | `1` | The version of the evidence recipe; increment it when recipe semantics change. |
 | `repo` | string | `owner/repo`, lowercased. Empty string when the sender omitted it. |
 | `branch` | string | The branch the run or commit belongs to. |
+| `provider` | [`CIProvider`](#ciprovider) | Which system this fact came from. |
+| `ci_instance_host` | string or null | Host of the CI system, which can differ from the forge; null when the sender names none. |
+| `workflow_id` | string or null | The provider-issued workflow definition identity, when supplied. |
 | `workflow_name` | string | The workflow that failed and then passed. |
 | `workflow_path` | string or null | The workflow definition's repo-relative path — the stable identity a display name does not give you. Null when unreported. |
 | `failed_commit_sha` | string | The commit whose run failed. |

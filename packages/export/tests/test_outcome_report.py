@@ -702,6 +702,9 @@ def test_model_report_result_carries_attribution_share_and_alerts() -> None:
 
 def _recovery_sample() -> RecoverySample:
     return RecoverySample(
+        provider=CIProvider.GITHUB_ACTIONS,
+        ci_instance_host="ci.example.com",
+        workflow_id="tests",
         org_id=ORG,
         repo=REPO,
         branch="main",

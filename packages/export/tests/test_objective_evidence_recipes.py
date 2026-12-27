@@ -295,6 +295,9 @@ def test_sft_verified_is_opt_in_and_requires_a_clean_resolved_pass() -> None:
 
 def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
     sample = RecoverySample(
+        provider=CIProvider.GITHUB_ACTIONS,
+        ci_instance_host="ci.example.com",
+        workflow_id="tests",
         org_id=ORG,
         repo=REPO,
         branch="main",

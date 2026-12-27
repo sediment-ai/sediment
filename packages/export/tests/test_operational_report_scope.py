@@ -87,7 +87,11 @@ def test_scoped_reports_ignore_unrelated_facts(
 def test_ci_diagnostics_match_complete_population(postgres_store):
     from sediment_core import CIOutcome, FactTable
     from sediment_derive import read_repository_context, derive_ci_resolution_result
-    from sediment_derive.ci_resolution import report_ci_counts
+    from sediment_derive.ci_resolution import (
+        report_ci_counts,
+        CommitVerdictPolicy,
+        CIResolutionPolicy,
+    )
     from sim.capacity_storage import ci_history
     from sim.capacity_capture import ORG
     from sim.capacity_workload import START
@@ -96,8 +100,10 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
     for index, changes in enumerate(
         [
             {},
-            dict(run_id="other", result="failed"),
-            dict(run_id="other", run_attempt=2, result="cancelled"),
+            dict(run_id="other", result="failed", workflow_id="tests"),
+            dict(
+                run_id="other", run_attempt=2, result="cancelled", workflow_id="tests"
+            ),
             dict(run_id="split", workflow_name="one"),
             dict(run_id="split", workflow_name="two", run_attempt=2),
             dict(run_id="missing", repo=None),
@@ -118,12 +124,16 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
             action(ORG, FactTable.CI_OUTCOMES, "check-4", reason="review")
         with postgres_store.read_snapshot() as snapshot:
             context = read_repository_context(snapshot, ORG, as_of=START)
-            expected = derive_ci_resolution_result(
-                snapshot.read_ci_outcomes(ORG), repository_context=context
-            )
-            assert (
-                report_ci_counts(snapshot, ORG, START).by_unit() == expected.by_unit()
-            )
+            for mode in ("unanimous_only", "any_failed_fails"):
+                policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+                expected = derive_ci_resolution_result(
+                    snapshot.read_ci_outcomes(ORG), policy, repository_context=context
+                )
+                assert (
+                    report_ci_counts(snapshot, ORG, START, policy).by_unit()
+                    == expected.by_unit()
+                )
+                assert bool(expected.commit_skips) == (mode == "unanimous_only")
             assert report_ci_counts(
                 snapshot, ORG, START, sources_only=True
             ).outcome_skips == {"repository_identity_absent": 1}

@@ -91,6 +91,12 @@ def test_call_ci_verdict_is_conservative_across_attributed_commits() -> None:
         )
         == "ambiguous"
     )
+    assert (
+        lifecycle._call_ci_status(
+            {first}, {first}, set(), {first: resolution(CIResult.FAILED, workflows)}
+        )
+        == "failed"
+    )
 
 
 def test_lifecycle_schema_excludes_captured_content() -> None:
@@ -610,6 +616,8 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     def workflow(verdict, name):
         return SimpleNamespace(
             provider=CIProvider.GITHUB_ACTIONS,
+            branch="main",
+            ci_instance_host=None,
             workflow_id=name,
             workflow_path=f".github/{name}.yml",
             workflow_name=name,

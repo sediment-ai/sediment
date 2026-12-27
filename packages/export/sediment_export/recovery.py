@@ -59,7 +59,15 @@ from math import ceil
 from statistics import median
 from typing import Literal
 
-from sediment_core import CIOutcome, CIResult, FactStore, InferenceCall
+from sediment_core import (
+    CIOutcome,
+    CIProvider,
+    CIResult,
+    FactStore,
+    ForgeHost,
+    InferenceCall,
+    NonEmptyId,
+)
 from sediment_derive import (
     MirrorManager,
     RecoverySample,
@@ -115,6 +123,9 @@ class RecoveryRow:
     recipe_version: RecoveryRecipeVersion
     repo: str
     branch: str
+    provider: CIProvider
+    ci_instance_host: ForgeHost | None
+    workflow_id: NonEmptyId | None
     workflow_name: str
     workflow_path: str | None
     failed_commit_sha: str
@@ -214,6 +225,9 @@ def project_recovery(
             repo=sample.repo,
             repository_identity=sample.repository_identity,
             branch=sample.branch,
+            provider=sample.provider,
+            ci_instance_host=sample.ci_instance_host,
+            workflow_id=sample.workflow_id,
             workflow_name=sample.workflow_name,
             workflow_path=sample.workflow_path,
             failed_commit_sha=sample.failed_commit_sha,
