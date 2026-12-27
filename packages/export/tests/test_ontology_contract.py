@@ -1212,8 +1212,9 @@ def test_deletion_snapshot_tie_withholds_training_until_quarantine(
     applied = accept.model_copy(
         update={"verdict_kind": DecisionVerdictKind.IMPLICIT_APPLY}
     )
+    # Without source IDs the snapshot UNIQUE index collapses the two deliveries.
     kept = EditObservation(
-        **_edit_values(applied, operation="delete"),
+        **_edit_values(applied, operation="delete", source_event_id="read-1"),
         observation_id="kept",
         observed_at=applied.occurred_at,
         tool_name="Edit",
@@ -1227,6 +1228,7 @@ def test_deletion_snapshot_tie_withholds_training_until_quarantine(
     undone = kept.model_copy(
         update={
             "observation_id": "undone",
+            "source_event_id": "read-2",
             "observed_file_text": "first\nobsolete\nlast\n",
         }
     )
