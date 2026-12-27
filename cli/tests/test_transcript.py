@@ -3815,3 +3815,26 @@ def test_refused_multiedit_respects_event_limit(count):
         for request, _ in batches
         for event in json.loads(request.body)["events"]
     ] == list(range(count))
+
+
+def test_buffered_packing_accounts_for_expanded_credentials(tmp_path, monkeypatch):
+    from sediment_cli import delivery
+
+    monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(tmp_path / "queue"))
+    monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", "1")
+    events = [
+        {
+            "kind": "rejected_edit",
+            "proposed": "api_key=abcdefgh12345678",
+            "edit_part_index": i,
+        }
+        for i in range(2)
+    ]
+    payload = {"schema_version": 1, "events": events}
+    monkeypatch.setattr(delivery, "MAX_ENTRY_BYTES", len(json.dumps(payload).encode()))
+    batches, skipped = mod._prepare_requests("http://127.0.0.1:9", payload)
+    assert not skipped and [count for _, count in batches] == [1, 1]
+    for request, _ in batches:
+        assert b"abcdefgh12345678" not in request.body
+        assert delivery._redact_body(request.body) == request.body
+        assert delivery.deliver(request).status == "queued"

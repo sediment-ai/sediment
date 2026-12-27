@@ -306,8 +306,8 @@ for _message in (
     ("payload", "response", "output"),
     ("payload", "response"),
 ):
-    for _block in ("content", "tool_calls"):
-        _IDENTITY_FIELDS[(*_message, _block)] = {"id", "tool_use_id", "call_id"}
+    _IDENTITY_FIELDS[(*_message, "tool_calls")] = {"id"}
+    _IDENTITY_FIELDS[(*_message, "content", "tool_block")] = {"id", "tool_use_id"}
     _IDENTITY_FIELDS.setdefault(_message, set()).update(
         {"id", "tool_call_id", "call_id"}
     )
@@ -372,7 +372,7 @@ def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             return _redact_text(value, known)
-        clean = _redact_json(strict_json(value), known, path)
+        clean = _redact_json(strict_json(value), known, ("decoded",))
         if clean != parsed:
             return json.dumps(clean, ensure_ascii=value.isascii(), allow_nan=False)
         return value
@@ -381,7 +381,26 @@ def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
 
 def _redact_json(value: object, known: set[str], path: tuple[str, ...] = ()) -> object:
     if isinstance(value, dict):
-        return {k: _redact_json(v, known, (*path, k)) for k, v in value.items()}
+        # A tool result can be any JSON object. Only typed call blocks
+        # have join keys inside message content.
+        if path[-1:] == ("content",) and value.get("type") in (
+            "tool_use",
+            "tool_call",
+            "tool_result",
+        ):
+            path = (*path, "tool_block")
+        clean = {}
+        for key, item in value.items():
+            child = (*path, key)
+            if key == "content" and value.get("role") == "tool":
+                child = ("result",)
+            clean[key] = _redact_json(item, known, child)
+        if path == ("events",) and value.get("kind") in (
+            "edit_observation",
+            "rejected_edit",
+        ):
+            _bound_redacted_edit(clean, value)
+        return clean
     if isinstance(value, list):
         return [_redact_json(item, known, path) for item in value]
     return _redact_string(value, known, path) if isinstance(value, str) else value
@@ -415,16 +434,15 @@ def _bound_redacted_edit(event: dict, original: dict) -> None:
             event[name] = _MARKER
 
 
-def _bound_redacted_events(clean: object, data: object) -> None:
-    if not isinstance(clean, dict) or not isinstance(data, dict):
-        return
-    if isinstance(events := clean.get("events"), list):
-        for event, original in zip(events, data["events"], strict=True):
-            if isinstance(event, dict) and event.get("kind") in (
-                "edit_observation",
-                "rejected_edit",
-            ):
-                _bound_redacted_edit(event, original)
+def prepare_event(event: dict) -> object:
+    """Size transcript batches using the bytes that will reach the buffer.
+
+    The standalone enqueue path still checks the whole request, including
+    requests from clients that do not use the transcript packer.
+    """
+    if os.environ.get("SEDIMENT_DELIVERY_DIR", "").strip() and _redacts(os.environ):
+        return _redact_json(event, set(_credentials(event)), ("events",))
+    return event
 
 
 def _redact_body(body: bytes) -> bytes:
@@ -434,7 +452,6 @@ def _redact_body(body: bytes) -> bytes:
         clean = _redact_json(data, set(_credentials(data)))
         if clean == data:
             return body
-        _bound_redacted_events(clean, data)
         text = json.dumps(clean, ensure_ascii=body.isascii(), allow_nan=False)
         # json.loads accepts the same encoding of an unpaired surrogate.
         return text.encode("utf-8", "surrogatepass")

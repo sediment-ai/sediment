@@ -1819,7 +1819,9 @@ def _prepare_requests(
         chunk.clear()
 
     for event in payload["events"]:
-        encoded = json.dumps(event, allow_nan=False).encode("utf-8")
+        encoded = json.dumps(delivery.prepare_event(event), allow_nan=False).encode(
+            "utf-8"
+        )
         if len(encoded) > capacity:
             oversized += 1
             continue

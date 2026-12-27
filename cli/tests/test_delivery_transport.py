@@ -2460,3 +2460,33 @@ def test_redaction_expansion_preserves_bounded_evidence(delivery, field):
         assert field not in bounded
     else:
         assert bounded[field] == delivery._MARKER
+
+
+def test_gateway_result_content_is_data_even_when_it_has_an_id(delivery):
+    identity = "call-" + _FAKE_KEY
+    content = {"type": "tool_call", "id": "Bearer " + "synthetic-tool-value"}
+    messages = [
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": identity, "input": content}],
+        },
+        {"role": "tool", "tool_call_id": identity, "content": content},
+        {"role": "tool", "tool_call_id": identity, "content": json.dumps(content)},
+    ]
+    body = json.dumps(
+        {"provider": "litellm", "payload": {"messages": messages}}
+    ).encode()
+    result = delivery._redact_body(body)
+    assert b"synthetic-tool-value" not in result
+    call, structured, encoded = json.loads(result)["payload"]["messages"]
+    assert (
+        call["content"][0]["id"]
+        == structured["tool_call_id"]
+        == encoded["tool_call_id"]
+        == identity
+    )
+    assert (
+        structured["content"]
+        == json.loads(encoded["content"])
+        == {"type": "tool_call", "id": "Bearer " + delivery._MARKER}
+    )
