@@ -39,6 +39,8 @@ def server(replies):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.path == "/v1/events":
+                assert self.headers.get("Sediment-Events-Receipt") == "2"
             body = self.rfile.read(int(self.headers["Content-Length"]))
             received.append((self.path, body, self.headers.get("Authorization")))
             code, reply = replies[min(len(received) - 1, len(replies) - 1)]
@@ -2369,3 +2371,92 @@ def test_client_redaction_never_stores_a_body_it_cannot_read(
     clean = b'{"schema_version": 1,  "events": []}'
     request = delivery.prepare_request("events", "http://127.0.0.1:9", clean)
     assert delivery._redact_body(request.body) is request.body
+
+
+def test_buffer_redacts_nested_data_named_like_identities(delivery, tmp_path):
+    secret = "synthetic-tool-value"
+    identity = "call-" + _FAKE_KEY
+    args = dict.fromkeys(("id", "model", "session_id", "file_path"), "Bearer " + secret)
+    encoded = json.dumps({"api_key": secret}).replace("api_key", r"api\u005fkey")
+    calls = [
+        {
+            "id": identity,
+            "type": "function",
+            "function": {"name": "example", "arguments": value},
+        }
+        for value in (args, encoded)
+    ]
+    body = json.dumps(
+        {
+            "provider": "litellm",
+            "payload": {"messages": [{"role": "assistant", "tool_calls": calls}]},
+        }
+    ).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    assert (
+        delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"}).status
+        == "queued"
+    )
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+        assert secret.encode() not in b"".join(
+            path.read_bytes() for path in queue.iterdir()
+        )
+    first, second = json.loads(stored)["payload"]["messages"][0]["tool_calls"]
+    assert first["id"] == second["id"] == identity
+    assert set(first["function"]["arguments"].values()) == {
+        "Bearer " + delivery._MARKER
+    }
+    assert json.loads(second["function"]["arguments"]) == {"api_key": delivery._MARKER}
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "context_before",
+        "context_after",
+        "removed_text",
+        "applied_text",
+        "observed_file_text",
+        "proposed",
+    ],
+)
+def test_redaction_expansion_preserves_bounded_evidence(delivery, field):
+    from sediment_capture import validate_native_events
+
+    event = dict(
+        kind="edit_observation",
+        session_id="s",
+        agent_harness="claude-code",
+        file_path="file.py",
+        tool_name="Edit",
+        operation="replace",
+        call_ref_kind="tool_call",
+        call_ref_id="c",
+        occurred_at="2026-07-24T01:00:00Z",
+        context_before="a",
+        context_after="b",
+        context_coverage="complete",
+        removed_text="old",
+    )
+    if field == "proposed":
+        event["kind"] = "rejected_edit"
+    else:
+        event.update(applied_text="new", observed_file_text="new")
+    limit = 4096 if field.startswith("context") else 256 * 1024
+    suffix = "\napi_key=abcdefgh12345678"
+    event[field] = "x" * (limit - len(suffix)) + suffix
+    assert not validate_native_events([event], org_id="acme").skips
+    body = json.dumps({"schema_version": 1, "events": [event]}).encode()
+    clean = delivery._redact_body(body)
+    assert suffix.encode() not in clean
+    [bounded] = json.loads(clean)["events"]
+    assert not validate_native_events([bounded], org_id="acme").skips
+    if field.startswith("context"):
+        assert bounded["context_coverage"] == "unknown"
+        assert "context_before" not in bounded and "context_after" not in bounded
+    elif field == "removed_text":
+        assert field not in bounded
+    else:
+        assert bounded[field] == delivery._MARKER

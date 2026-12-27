@@ -85,12 +85,12 @@ class EventsIngestResponse:
         ),
     ]
     retryable_skips: Annotated[
-        int,
+        int | None,
         Field(
             ge=0,
             description=(
-                "Skipped events that the same request could store after a server "
+                "Only with Sediment-Events-Receipt: 2. Skipped events that the same request could store after a server "
                 "upgrade. The other skips are final, so don't resend them"
             ),
         ),
-    ]
+    ] = None

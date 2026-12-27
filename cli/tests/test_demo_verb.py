@@ -152,8 +152,8 @@ def test_demo_is_idempotent(remote, client, capsys) -> None:
             assert _count(demo, table) == _count(facts, table) == 1
 
     assert receipts == [
-        {"stored": 1, "duplicates": 0, "skipped": {}, "retryable_skips": 0},
-        {"stored": 0, "duplicates": 1, "skipped": {}, "retryable_skips": 0},
+        {"stored": 1, "duplicates": 0, "skipped": {}},
+        {"stored": 0, "duplicates": 1, "skipped": {}},
     ]
 
 

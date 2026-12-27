@@ -46,10 +46,11 @@ _MULTI_EDIT_TOOL = "MultiEdit"
 _CLAUDE_EDIT_TOOLS = _FILE_EDIT_TOOLS | {_NOTEBOOK_EDIT_TOOL}
 # ponytail: fixed per-side cap keeps a pathological file from turning the
 # hook into a multi-MB POST; raise if real source files exceed it.
-MAX_TEXT_BYTES = 256 * 1024
+MAX_TEXT_BYTES = delivery.MAX_TEXT_BYTES
+MAX_EVENTS_PER_BATCH = 5000
 _NO_FINAL_NEWLINE = "\\ No newline at end of file"
 # The API's bound for each side of a deletion's context.
-MAX_CONTEXT_BYTES = 4 * 1024
+MAX_CONTEXT_BYTES = delivery.MAX_CONTEXT_BYTES
 
 
 def _trail(msg: str) -> None:
@@ -238,7 +239,7 @@ def _deletion_evidence(hunks: list[list[str]], *spans: str) -> dict[str, str]:
     new = "\n".join(line[1:] for line in lines if not line.startswith("-"))
     for span in filter(None, spans):
         before, found, after = old.partition(span)
-        if not found or old.count(span) != 1 or before + after != new:
+        if not found or old.find(span, len(before) + 1) != -1 or before + after != new:
             continue
         # Cutting inside a character drops that character.
         tail = before.encode("utf-8", "surrogatepass")[-MAX_CONTEXT_BYTES:]
@@ -328,7 +329,7 @@ def _claude_edit_parts(
 
 
 type _Status = Literal["ok", "reject", "error"]
-type _Result = tuple[int, _Status]
+type _Result = tuple[int, _Status, dict[str, object]]
 
 
 def _result_count(content: list) -> int:
@@ -375,15 +376,18 @@ def _record_result[K](
     key: K,
     nanos: int | None,
     status: _Status,
+    evidence: dict[str, object],
 ) -> None:
     # Undated results sorted last in the original transcript. Contradictory
     # results at the same time prove neither application nor a human refusal.
     stamp = nanos if nanos is not None else 2**63 - 1
     previous = results.get(key)
     if previous is None or stamp > previous[0]:
-        results[key] = (stamp, status)
-    elif stamp == previous[0] and status != previous[1]:
-        results[key] = (stamp, "error")
+        results[key] = (stamp, status, evidence)
+    elif stamp == previous[0] and (status, evidence) != previous[1:]:
+        if previous[1] != "error":
+            _trail("edit_result_declined reason=ambiguous_result")
+        results[key] = (stamp, "error", {})
 
 
 def _parse_claude_transcript(
@@ -396,7 +400,6 @@ def _parse_claude_transcript(
     """
     calls = []
     outcome: dict[str, _Result] = {}
-    evidence: dict[str, dict] = {}
     results: dict[tuple[str, str], _Result] = {}
     attempts: list[_Attempt] = []
     corrections: defaultdict[str, list[int]] = defaultdict(list)
@@ -437,19 +440,19 @@ def _parse_claude_transcript(
                         attempts.append((sid, parts[0], (ids, position)))
                 case "user", {"type": "tool_result", "tool_use_id": str(key)}:
                     status = _claude_status(entry, block)
-                    _record_result(outcome, key, nanos, status)
-                    evidence[key] = _claude_result(entry, _result_count(content))
+                    evidence = _claude_result(entry, _result_count(content))
+                    _record_result(outcome, key, nanos, status, evidence)
                     if sid:
-                        _record_result(results, (sid, key), nanos, status)
+                        _record_result(results, (sid, key), nanos, status, evidence)
     edits = []
     refused = []
     for call in calls:
         key = call["tool_use_id"]
-        _, status = outcome.get(key, (None, None))
+        _, status, evidence = outcome.get(key, (None, None, {}))
         if status == "ok" and call.get("edit_mode") != "delete":
-            edits.append(_claude_applied(call, evidence[key]))
+            edits.append(_claude_applied(call, evidence))
         elif status == "reject":
-            event = evidence[key].get("source_event_id")
+            event = evidence.get("source_event_id")
             refused.append({**call, "source_event_id": event} if event else call)
     return edits, _refusals(refused), _retry_links(attempts, results, corrections)
 
@@ -502,7 +505,7 @@ def _retry_links(
     rejected = []
     for sid, call, order in attempts:
         key = call["tool_use_id"]
-        time, status = results.get((sid, key), (None, None))
+        time, status, _ = results.get((sid, key), (None, None, {}))
         group = (sid, call["tool_name"], call["file_path"])
         if status == "reject" and time is not None:
             rejected.append((call["time_unix_nano"], order, key, time, group))
@@ -1296,13 +1299,19 @@ def _line_hashes(text: str) -> list[str]:
     ]
 
 
-def _file_hashes(file_path: str, *, created: bool) -> list[str] | None:
+def _file_digest(text: str) -> str:
+    """Unlike line hashes, this comparison includes the final newline."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _file_hashes(file_path: str, *, created: bool) -> tuple[list[str], str] | None:
     """The file's current line hashes, or None when it can't be read."""
     try:
-        return _line_hashes(Path(file_path).read_text(encoding="utf-8"))
+        text = Path(file_path).read_text(encoding="utf-8")
+        return _line_hashes(text), _file_digest(text)
     except FileNotFoundError as exc:
         if created:
-            return []  # the call will create the file: no prior lines, not a gap
+            return [], ""  # the call will create the file: no prior lines, not a gap
         error: Exception = exc
     except (OSError, ValueError) as exc:
         error = exc
@@ -1344,14 +1353,16 @@ def cmd_snapshot(hook: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         # PreToolUse fires in edit order, so ``ts`` orders the windows.
         record: dict[str, object] = dict(call_id=call_id, file_path=file_path)
-        record.update(ts=now, pre=before, post=None)
+        record.update(version=2, ts=now, pre=before[0], pre_digest=before[1], post=None)
     else:
         found = _read_snapshot(path)
         if found is None or found["file_path"] != file_path:
             return  # without the state before the edit, this file has a gap
         record = found
-        record["post"] = _file_hashes(file_path, created=False)
-        record["post_ts"] = time.time_ns()
+        after = _file_hashes(file_path, created=False)
+        if after is None:
+            return
+        record.update(post=after[0], post_digest=after[1], post_ts=time.time_ns())
     path.write_text(json.dumps(record), encoding="utf-8")
 
 
@@ -1362,13 +1373,15 @@ def _read_snapshot(path: Path) -> dict | None:
         return None
     match record:
         case {
+            "version": 2,
             "call_id": str(),
             "file_path": str(),
             "ts": int(),
             "pre": list(),
             "post": list() | None,
         }:
-            return record
+            if record["post"] is None or isinstance(record.get("post_ts"), int):
+                return record
     return None
 
 
@@ -1462,7 +1475,7 @@ def external_deltas(
             if opened is None:  # post state never read — no window to open
                 continue
             if index + 1 < len(snaps):
-                if snaps[index + 1]["ts"] < snap.get("post_ts", snap["ts"]):
+                if snaps[index + 1]["ts"] < snap["post_ts"]:
                     continue
                 closed = snaps[index + 1]["pre"]
             else:
@@ -1480,7 +1493,7 @@ def _edit_read_path(edit: dict) -> str:
     return read_path if isinstance(read_path, str) and read_path else edit["file_path"]
 
 
-def _observed_file_states(edits: list[dict]) -> dict[str, str | None]:
+def _observed_file_states(edits: list[dict]) -> tuple[dict[str, str | None], set[str]]:
     """Read each edited file's session-end content from disk, once per path.
 
     A missing file reads as ``""`` (the edit fully discarded by deletion — a
@@ -1489,6 +1502,7 @@ def _observed_file_states(edits: list[dict]) -> dict[str, str | None]:
     gap, not a zero. Codex edits may carry a ``read_path`` (Move destination)
     distinct from the V4A identity ``file_path``.
     """
+    missing: set[str] = set()
     observed_file_states: dict[str, str | None] = {}
     for path in {_edit_read_path(e) for e in edits}:
         try:
@@ -1501,24 +1515,33 @@ def _observed_file_states(edits: list[dict]) -> dict[str, str | None]:
                 )
                 observed_file_states[path] = None
             else:
+                missing.add(path)
                 observed_file_states[path] = ""
         except (OSError, UnicodeError, ValueError) as exc:
             _trail(
                 f"observation_unreadable: observed file state unreadable for {path} ({exc}); pairs dropped"
             )
             observed_file_states[path] = None
-    return observed_file_states
+    return observed_file_states, missing
 
 
 def _observed_text_for_edit(
-    edit: dict, observed_file_states: dict[str, str | None]
+    edit: dict, observed_file_states: dict[str, str | None], missing: set[str]
 ) -> str | None:
     """Resolve the paired observation text for one applied edit.
 
     File tools use the whole-file session-end state. NotebookEdit pairs the
     addressed cell's source; an unresolvable cell is a gap for that edit only.
     """
-    raw = observed_file_states[_edit_read_path(edit)]
+    path = _edit_read_path(edit)
+    if (
+        path in missing
+        and not edit["applied_text"]
+        and edit["tool_name"] in ("Write", "write")
+    ):
+        _trail("observation_unreadable reason=empty_write_file_missing skipped_edits=1")
+        return None
+    raw = observed_file_states[path]
     if edit["tool_name"] != _NOTEBOOK_EDIT_TOOL:
         return raw
     if raw is None:
@@ -1564,25 +1587,48 @@ def _without_rendered_context(edit: dict, observed_file_text: str) -> dict:
     return {k: v for k, v in edit.items() if not k.startswith("context_")}
 
 
+def _verified_context(edit: dict, snapshot: dict | None) -> dict:
+    """Only real pre/post readings can prove a patch spans the whole file."""
+    if (
+        not snapshot
+        or edit.get("context_coverage") != "partial"
+        or snapshot["file_path"] != edit["file_path"]
+    ):
+        return edit
+    before, after = edit.get("context_before", ""), edit.get("context_after", "")
+    removed = edit["removed_text"]
+    # Hunk lines omit their terminator. Test both possible final newlines
+    # against the file digests without extending either side beyond its cap.
+    for suffix in (after, after + "\n"):
+        if len(suffix.encode("utf-8")) > MAX_CONTEXT_BYTES:
+            continue
+        if _file_digest(before + removed + suffix) == snapshot.get(
+            "pre_digest"
+        ) and _file_digest(before + suffix) == snapshot.get("post_digest"):
+            return {
+                **edit,
+                "context_before": before,
+                "context_after": suffix,
+                "context_coverage": "complete",
+            }
+    return edit
+
+
 def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
     # Taken before the first read. A later extraction is another observation.
     observed_at = datetime.now(UTC).isoformat()
-    observed_file_states = _observed_file_states(edits)
+    observed_file_states, missing = _observed_file_states(edits)
     file_edit_ids = {
         edit["tool_use_id"] for edit in edits if edit["tool_name"] in _FILE_EDIT_TOOLS
     }
-    deltas = (
-        external_deltas(
-            _load_snapshots(session_id),
-            observed_file_states,
-            file_edit_ids,
-        )
-        if session_id
-        else {}
-    )
+    snapshots = _load_snapshots(session_id) if session_id else []
+    by_call = {snap["call_id"]: snap for snap in snapshots}
+    deltas = external_deltas(snapshots, observed_file_states, file_edit_ids)
     shippable, holed = [], set()
     for edit in edits:
-        observed_file_text = _observed_text_for_edit(edit, observed_file_states)
+        observed_file_text = _observed_text_for_edit(
+            edit, observed_file_states, missing
+        )
         if observed_file_text is None:
             if edit["tool_name"] in _FILE_EDIT_TOOLS:
                 holed.add(edit["file_path"])
@@ -1603,7 +1649,10 @@ def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
     pairs = []
     for edit, observed_file_text in shippable:
         pair = {
-            **_without_rendered_context(edit, observed_file_text),
+            **_verified_context(
+                _without_rendered_context(edit, observed_file_text),
+                by_call.get(edit["tool_use_id"]),
+            ),
             "observed_file_text": observed_file_text,
             "observed_at": observed_at,
         }
@@ -1774,7 +1823,9 @@ def _prepare_requests(
         if len(encoded) > capacity:
             oversized += 1
             continue
-        if chunk and len(chunk) + 2 + len(encoded) > capacity:
+        if count == MAX_EVENTS_PER_BATCH or (
+            chunk and len(chunk) + 2 + len(encoded) > capacity
+        ):
             finish()
             count = 0
         if chunk:
@@ -1791,7 +1842,9 @@ def _unknown_evidence(events: list[dict]) -> dict[str, int]:
     observed = [event for event in events if event["kind"] == EVENT_NAME]
     deletions = [event for event in observed if event["operation"] == "delete"]
     return {
-        "deletion_context": sum("context_coverage" not in e for e in deletions),
+        "deletion_context": sum(
+            e.get("context_coverage") != "complete" for e in deletions
+        ),
         "external_lines": sum("external_lines_added" not in e for e in observed),
     }
 

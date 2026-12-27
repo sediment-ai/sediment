@@ -61,12 +61,18 @@ harness recorded: `structuredPatch` for Claude Code, `details.patch` for pi and 
 diff for Codex. A span counts only when removing it from the patch's old text gives
 exactly the new text. This check doesn't depend on how a tool matches text.
 
-Context from a patch is always `partial`, because a patch doesn't say where the
-file ends. Several hunks, a repeated span or a patch that disagrees leave coverage
-`unknown`. So does a file indented with tabs in Claude Code, whose patches can show
-tabs as spaces. `emission_summary` on stderr counts deletions without context and
-observations without external line counts under `unknown_evidence`. An edit without
-a source time is skipped and reported as `event_time_unknown`.
+A patch alone gives `partial` coverage. The Claude Code hooks also hash each
+whole file immediately before and after the edit. Coverage becomes `complete`
+only when both hashes match the bounded patch reconstruction, including the
+final newline. A proven file edge has an empty context string. Multiple hunks,
+repeated spans, rendered tabs and conflicting changes leave context unknown.
+`unknown_evidence` counts deletions without complete context.
+
+The extractor keeps the latest result and its evidence together. Conflicting
+results at the same time supply neither an edit nor a refusal. It reports
+`event_time_unknown` for an undated edit and `empty_write_file_missing` when
+a missing file cannot prove an empty write. It skips both observations.
+Requests contain at most 5,000 events and 8 MiB, including the envelope.
 
 ### External line counts
 
@@ -79,7 +85,8 @@ A window runs from one edit's second reading to the next edit's first reading. T
 last window ends at Session end. Without a second reading, or when two edits
 overlap, the file has no counts. A change that lands before the second reading, such
 as a formatter that runs as another `PostToolUse` hook, counts as part of the edit.
-Only hashes reach the local cache.
+The version 2 cache retains hashes without file content. Older simulated
+post-edit states cannot open a measurement window.
 
 ### Scores from a vendor
 

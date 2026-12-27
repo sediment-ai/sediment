@@ -107,7 +107,11 @@ the gateway owns its delivery worker. Pi's Attribution channel remains independe
 its decision like the other clients. Transcript
 replay uses the prepared observation instead of extracting it again.
 
-A `POST /v1/events` receipt says whether a retry can help. `retryable_skips` counts
+Senders request retry information on `POST /v1/events` with the header
+`Sediment-Events-Receipt: 2`. Without it the server returns only `stored`,
+`duplicates` and `skipped`, so earlier clients still clear commit markers
+and acknowledge successful deliveries. A server that predates the header
+ignores it. The optional `retryable_skips` field counts
 the skipped events that a later server could store, which today means only
 `unsupported_kind`. Every other skip is final. A storage failure is an HTTP error
 and never a skip. When a batch stores nothing, the sender acts on that count.
@@ -130,6 +134,12 @@ stores it. It's off by default. It covers both channels, and leaves Session, use
 call, model and path identities unchanged because a changed identity joins to
 nothing. A payload that isn't readable JSON is declined as `redaction_failed` and
 never stored. Direct delivery sends the original body, which the server redacts.
+
+Identity exemptions apply only at known wire locations. Tool arguments and
+results remain content even when a key matches an identity field. If a marker
+exceeds a field limit, the sender drops oversized optional removed text or
+both context fields, marking lost context unknown. An oversized required text
+field retains the marker alone so training excludes it.
 
 `delivery.py` runs without the core package, so it restates the rules.
 `test_client_redaction_matches_core` compares the two. The server treats a redaction

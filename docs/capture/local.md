@@ -175,8 +175,9 @@ covers first-party deliveries only. It cannot replay vendor OTLP logs.
 
 `--transcripts` sends applied and removed text and observed file contents at
 Session end. For deletions it also sends up to 4 KiB of text on each side.
-After an upgrade, reinstall with the flag to add the post-edit hook.
-Reinstall with the flag, reload `env.sh` and restart the agent. With `--no-env`,
+Claude Code can verify both file edges when the bounded patch matches both
+hook readings. Patch-only context stays partial. After an upgrade, reinstall
+with the flag to add the post-edit hook, reload `env.sh` and restart the agent. With `--no-env`,
 supply `SEDIMENT_EVENTS_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`, plus
 `SEDIMENT_PI_TRANSCRIPTS=1` for pi. Full model exchanges require
 [gateway routing](team.md#distribute-gateway-routing).

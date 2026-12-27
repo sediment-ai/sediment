@@ -125,12 +125,7 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
         "/v1/events", json={"schema_version": 1, "events": [event]}, headers=AUTH
     )
     assert response.status_code == 200
-    assert response.json() == {
-        "stored": 1,
-        "duplicates": 0,
-        "skipped": {},
-        "retryable_skips": 0,
-    }
+    assert response.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
     [first] = store.read_decisions(settings.org_id)
     [receipt] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert receipt.fact_counts["developer_decisions"] == {
@@ -144,12 +139,7 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
         "/v1/events", json={"schema_version": 1, "events": [event]}, headers=AUTH
     )
     assert response.status_code == 200
-    assert response.json() == {
-        "stored": 0,
-        "duplicates": 1,
-        "skipped": {},
-        "retryable_skips": 0,
-    }
+    assert response.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
     assert store.read_decisions(settings.org_id) == [first]
     [duplicate] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert duplicate.fact_counts["developer_decisions"] == {
@@ -358,12 +348,7 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     caplog.clear()
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
-    assert replay.json() == {
-        "stored": 3,
-        "duplicates": 0,
-        "skipped": {},
-        "retryable_skips": 0,
-    }
+    assert replay.json() == {"stored": 3, "duplicates": 0, "skipped": {}}
     [decision] = store.read_decisions(settings.org_id)
     assert decision.call_ref_id == "first"
     assert {o.call_ref_id for o in store.read_edit_observations(settings.org_id)} == {

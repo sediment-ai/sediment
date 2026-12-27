@@ -126,19 +126,20 @@ def _store_native_facts(
 
 @router.post(
     "/v1/events",
+    response_model_exclude_none=True,
     summary="Native typed batch ingest for first-party Sediment clients.",
     description=(
         "Ingest a strict versioned batch of first-party Sediment Fact events."
         "\n\n"
-        '`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}, '
-        '"retryable_skips": <int>}`. '
+        '`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. '
+        "Send `Sediment-Events-Receipt: 2` to include the `retryable_skips` count. "
         "Accepts `schema_version: 1` and a bounded `events` list discriminated by "
         "`kind` (`developer_decision`, `edit_observation`, `rejected_edit`, "
         "`retry_linkage`, or `session_commit_observation`). Malformed envelopes "
         "return 422; individual invalid or conflicting items fail soft and count "
         "under the closed `EventSkipReason` vocabulary without dropping valid "
-        "siblings. A skip is final unless `retryable_skips` counts it. Only "
-        "`unsupported_kind` does, because a newer server can accept the kind. "
+        "siblings. Only "
+        "`unsupported_kind` can be retried, because a newer server can accept the kind. "
         "Tenancy binds to `SEDIMENT_ORG_ID`, never to the request."
     ),
     responses=BODY_TOO_LARGE | DATABASE_UNAVAILABLE,
@@ -215,5 +216,9 @@ async def ingest_events(
         stored=stored_total,
         duplicates=duplicates_total,
         skipped=skipped_map,
-        retryable_skips=sum(n for reason, n in skips.items() if reason.retryable),
+        retryable_skips=(
+            sum(n for reason, n in skips.items() if reason.retryable)
+            if request.headers.get("Sediment-Events-Receipt") == "2"
+            else None
+        ),
     )

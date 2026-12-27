@@ -35,6 +35,8 @@ FORMAT_VERSION = 2
 DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
+MAX_TEXT_BYTES = 256 * 1024
+MAX_CONTEXT_BYTES = 4 * 1024
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
 _ENCODED = ((MAX_ENTRY_BYTES + 2) // 3) * 4
 MAX_STDIN_BYTES = _ENCODED + 16384
@@ -270,29 +272,45 @@ _PLACEHOLDERS = frozenset(
         "your_api_key",
     ]
 )
-# Core never rewrites an identity. A changed one would join to nothing.
-_IDENTITIES = frozenset(
-    [
+# Exempt identities by wire location. Tool input and results can contain
+# arbitrary properties named "id", "model" or "file_path".
+_IDENTITY_FIELDS = {
+    (): {"session_id", "user_id"},
+    ("events",): {
         "session_id",
         "user_id",
-        "end_user",
         "source_event_id",
         "call_ref_id",
         "rejected_call_id",
         "accepted_call_id",
         "file_path",
         "repo",
-        "model",
-        "id",
-        "tool_call_id",
-        "tool_use_id",
-        "call_id",
-        "litellm_call_id",
+    },
+    ("capture",): {"id"},
+    ("payload",): {"session_id", "user_id", "end_user", "model", "litellm_call_id"},
+    ("payload", "response"): {"id", "model"},
+}
+for _metadata in (
+    ("payload", "metadata"),
+    ("payload", "metadata", "requester_metadata"),
+):
+    _IDENTITY_FIELDS[_metadata] = {"session_id", "user_id", "end_user"}
+    _IDENTITY_FIELDS[(*_metadata, "requester_custom_headers")] = {
         "x-codex-turn-metadata",
         "x-sediment-session",
         "x-sediment-agent",
-    ]
-)
+    }
+for _message in (
+    ("payload", "messages"),
+    ("payload", "response", "choices", "message"),
+    ("payload", "response", "output"),
+    ("payload", "response"),
+):
+    for _block in ("content", "tool_calls"):
+        _IDENTITY_FIELDS[(*_message, _block)] = {"id", "tool_use_id", "call_id"}
+    _IDENTITY_FIELDS.setdefault(_message, set()).update(
+        {"id", "tool_call_id", "call_id"}
+    )
 
 
 def _redact_text(text: str, known: set[str]) -> str:
@@ -333,29 +351,91 @@ def _credentials(value: object, key: str = "") -> Generator[str]:
                 yield from _credentials(parsed)
 
 
-def _redact_json(value: object, known: set[str], key: str = "") -> object:
-    if isinstance(value, dict):
-        return {k: _redact_json(v, known, k) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redact_json(item, known) for item in value]
-    if not isinstance(value, str) or key in _IDENTITIES:
+def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
+    key = path[-1] if path else ""
+    if key in _IDENTITY_FIELDS.get(path[:-1], set()):
         return value
     if _CREDENTIAL_KEY.fullmatch(key):
         if value in (_MARKER, f"Bearer {_MARKER}"):
             return value
         bearer = _BEARER.fullmatch(value)
         return (bearer["prefix"] if bearer else "") + _MARKER
+    if key in (
+        "arguments",
+        "content",
+        "output",
+        "result",
+    ) and value.lstrip().startswith(("{", "[")):
+        # Decode escapes before matching credential names. Malformed tool
+        # arguments are ordinary text. Never rewrite clean argument bytes.
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return _redact_text(value, known)
+        clean = _redact_json(strict_json(value), known, path)
+        if clean != parsed:
+            return json.dumps(clean, ensure_ascii=value.isascii(), allow_nan=False)
+        return value
     return _redact_text(value, known)
+
+
+def _redact_json(value: object, known: set[str], path: tuple[str, ...] = ()) -> object:
+    if isinstance(value, dict):
+        return {k: _redact_json(v, known, (*path, k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(item, known, path) for item in value]
+    return _redact_string(value, known, path) if isinstance(value, str) else value
+
+
+def _bound_redacted_edit(event: dict, original: dict) -> None:
+    """A longer marker must not cause an otherwise valid edit to be rejected."""
+    for name in (
+        "context_before",
+        "context_after",
+        "removed_text",
+        "applied_text",
+        "observed_file_text",
+        "proposed",
+    ):
+        value = event.get(name)
+        if not isinstance(value, str) or value == original.get(name):
+            continue
+        context = name.startswith("context_")
+        limit = MAX_CONTEXT_BYTES if context else MAX_TEXT_BYTES
+        if len(value.encode("utf-8", "replace")) <= limit:
+            continue
+        if context:
+            event.pop("context_before", None)
+            event.pop("context_after", None)
+            event["context_coverage"] = "unknown"
+        elif name == "removed_text":
+            del event[name]
+        else:
+            # Keep the marker so the server records a transformation.
+            event[name] = _MARKER
+
+
+def _bound_redacted_events(clean: object, data: object) -> None:
+    if not isinstance(clean, dict) or not isinstance(data, dict):
+        return
+    if isinstance(events := clean.get("events"), list):
+        for event, original in zip(events, data["events"], strict=True):
+            if isinstance(event, dict) and event.get("kind") in (
+                "edit_observation",
+                "rejected_edit",
+            ):
+                _bound_redacted_edit(event, original)
 
 
 def _redact_body(body: bytes) -> bytes:
     """Redact a JSON body, or keep its exact bytes when nothing matches."""
     try:
-        data = json.loads(body)
+        data = strict_json(body)
         clean = _redact_json(data, set(_credentials(data)))
         if clean == data:
             return body
-        text = json.dumps(clean, ensure_ascii=body.isascii())
+        _bound_redacted_events(clean, data)
+        text = json.dumps(clean, ensure_ascii=body.isascii(), allow_nan=False)
         # json.loads accepts the same encoding of an unpaired surrogate.
         return text.encode("utf-8", "surrogatepass")
     except (ValueError, RecursionError):
@@ -551,6 +631,8 @@ def _send_prepared(request: DeliveryRequest, token: str) -> Disposition:
             "User-Agent": "sediment-delivery/1",
             "Authorization": f"Bearer {token}",
         }
+        if request.channel == "events":
+            headers["Sediment-Events-Receipt"] = "2"
         _require(time.monotonic() < deadline)
         conn.request("POST", p.path, request.body, headers)
         with conn.getresponse() as response:

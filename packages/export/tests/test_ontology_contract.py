@@ -1166,38 +1166,6 @@ def test_split_tool_exports_match_one_delivery(
         )
 
 
-@pytest.mark.parametrize(
-    ("listed", "total", "coverage"),
-    [
-        (0, 0, "complete"),
-        (2047, 2047, "complete"),
-        (2048, 2048, "unknown"),
-        (2048, 2049, "partial"),
-        (2047, 2048, "partial"),
-        (2048, None, "unknown"),
-    ],
-)
-def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
-    shas = [f"{number + 1:040x}" for number in range(listed)]
-    payload = dict(
-        ref="refs/heads/main",
-        before="0" * 40,
-        after=shas[-1] if shas else "a" * 40,
-        repository={"id": 42, "full_name": "acme/project"},
-        commits=[{"id": sha} for sha in shas],
-    )
-    if total is not None:
-        payload["size"] = total
-    for first in (True, False):
-        push = parse_push(payload, org_id="alpha")
-        assert push is not None
-        assert postgres_store.store_push(push) is first
-    [push] = postgres_store.read_pushes("alpha")
-    assert push.before_sha is None
-    assert push.commit_shas == shas
-    assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)
-
-
 @pytest.mark.parametrize("seed", range(3))
 def test_client_extractions_replay_as_dated_evidence(postgres_store, tmp_path, seed):
     """Two readings of a multi-file patch, a deletion and a repeated gesture."""
@@ -1257,4 +1225,39 @@ def test_client_extractions_replay_as_dated_evidence(postgres_store, tmp_path, s
     # A deletion never scores as retained text.
     fates = derive_fate_result(observations, four_gram_containment)
     assert [(fate.score, fate.fate) for fate in fates.fates] == [(0.0, "deleted")]
-    assert fates.skipped == {"unsupported_operation": 2}
+    reason = {"2": "unsupported_operation", "3": "unknown_edit"}[
+        fates.provenance.policy_version
+    ]
+    assert fates.skipped == {reason: 2}
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "coverage"),
+    [
+        (0, 0, "complete"),
+        (2047, 2047, "complete"),
+        (2048, 2048, "unknown"),
+        (2048, 2049, "partial"),
+        (2047, 2048, "partial"),
+        (2048, None, "unknown"),
+    ],
+)
+def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
+    shas = [f"{number + 1:040x}" for number in range(listed)]
+    payload = dict(
+        ref="refs/heads/main",
+        before="0" * 40,
+        after=shas[-1] if shas else "a" * 40,
+        repository={"id": 42, "full_name": "acme/project"},
+        commits=[{"id": sha} for sha in shas],
+    )
+    if total is not None:
+        payload["size"] = total
+    for first in (True, False):
+        push = parse_push(payload, org_id="alpha")
+        assert push is not None
+        assert postgres_store.store_push(push) is first
+    [push] = postgres_store.read_pushes("alpha")
+    assert push.before_sha is None
+    assert push.commit_shas == shas
+    assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)

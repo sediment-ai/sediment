@@ -79,8 +79,8 @@ def test_envelope_schemas_are_closed() -> None:
         "stored",
         "duplicates",
         "skipped",
-        "retryable_skips",
     ]
+    assert "retryable_skips" in events["properties"]
     assert events["properties"]["stored"]["type"] == "integer"
     assert events["properties"]["duplicates"]["type"] == "integer"
     assert events["properties"]["skipped"]["type"] == "object"
@@ -182,7 +182,7 @@ def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
     again = client.post(
         "/v1/events",
         json={"schema_version": 1, "events": [valid_event, {"kind": "unknown"}]},
-        headers=_bearer(),
+        headers={**_bearer(), "Sediment-Events-Receipt": "2"},
     )
     for response in (first, again):
         _assert_matches_spec("/v1/events", response)
@@ -190,7 +190,6 @@ def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
         "stored": 1,
         "duplicates": 0,
         "skipped": {},
-        "retryable_skips": 0,
     }
     assert again.json() == {
         "stored": 0,
@@ -198,4 +197,22 @@ def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
         "skipped": {"unsupported_kind": 1},
         # A newer server can add the kind. No other skip can change.
         "retryable_skips": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "extra"), [(None, {}), ("1", {}), ("2", {"retryable_skips": 0})]
+)
+def test_permanent_skip_receipt_negotiation(client: TestClient, version, extra):
+    headers = _bearer()
+    if version:
+        headers["Sediment-Events-Receipt"] = version
+    response = client.post(
+        "/v1/events", json={"schema_version": 1, "events": [None]}, headers=headers
+    )
+    assert response.json() == {
+        "stored": 0,
+        "duplicates": 0,
+        "skipped": {"malformed_event": 1},
+        **extra,
     }

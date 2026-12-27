@@ -1326,6 +1326,7 @@ def _snap(call_id, ts, pre, post, file_path="app.py"):
         "call_id": call_id,
         "file_path": file_path,
         "ts": ts,
+        "post_ts": ts,
         "pre": mod._line_hashes(pre),
         "post": None if post is None else mod._line_hashes(post),
     }
@@ -3548,7 +3549,7 @@ def test_claude_deletion_ships_context_that_the_patch_proves(tmp_path: Path) -> 
     assert (edit.context_before, edit.context_after) == ("a\n", "c")
     assert edit.context_coverage == "partial"
     assert edit.applied_text == ""
-    assert unknown["deletion_context"] == 0
+    assert unknown["deletion_context"] == 1
 
 
 @pytest.mark.parametrize(
@@ -3686,3 +3687,131 @@ def test_codex_removal_only_patch_is_a_deletion(tmp_path: Path) -> None:
     [edit] = _stored_edits(entries, agent="codex")[0].edit_observations
     assert (edit.operation, edit.removed_text) == ("delete", "2\n")
     assert (edit.context_before, edit.context_after) == ("1\n", "3")
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_deletion_context_proven_by_real_readings(tmp_path, restored, ending):
+    target = tmp_path / "app.py"
+    original = "a\nb\nc" + ending
+    retained = "a\nc" + ending
+    target.write_text(original)
+    _snapshot("sess-1", "toolu-1", target)
+    _land("sess-1", "toolu-1", target, retained)
+    if restored:
+        target.write_text(original)
+    entries = _claude_deletion("toolu-1", target, "b", [" a", "-b", " c"])
+    pairs = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    events = mod.build_payload("sess-1", pairs, agent="claude-code")["events"]
+    [item] = validate_native_events(events, org_id="acme").edit_observations
+    assert item.context_coverage == "complete"
+    assert (item.context_before, item.removed_text, item.context_after) == (
+        "a\n",
+        "b\n",
+        "c" + ending,
+    )
+    assert item.observed_file_text == (original if restored else retained)
+    assert mod._unknown_evidence(events)["deletion_context"] == 0
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("extra\na\nb\nc\n", "a\nc\n"),
+        ("a\nb\nc\n", "a\nc\nextra\n"),
+        ("a\nb\nc", "a\nc\n"),
+    ],
+)
+def test_patch_needs_both_file_digests_for_complete_context(tmp_path, before, after):
+    target = tmp_path / "app.py"
+    target.write_text(before)
+    _snapshot("sess-1", "toolu-1", target)
+    _land("sess-1", "toolu-1", target, after)
+    entries = _claude_deletion("toolu-1", target, "b", [" a", "-b", " c"])
+    [pair] = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    assert pair["context_coverage"] == "partial"
+
+
+@pytest.mark.parametrize("version", [None, 2])
+def test_simulated_post_is_never_a_reading(tmp_path, delta_cache, version):
+    target = tmp_path / "app.py"
+    target.write_text("real\n")
+    cached = _snap("toolu-1", 1, "old\n", "predicted\n", str(target))
+    del cached["post_ts"]
+    if version:
+        cached["version"] = version
+    directory = delta_cache / "sediment" / "deltas" / "sess-1"
+    directory.mkdir(parents=True)
+    (directory / "toolu-1.json").write_text(json.dumps(cached))
+    entries = [_assistant_edit("toolu-1", str(target), "real"), _tool_result("toolu-1")]
+    [pair] = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    assert "external_lines_added" not in pair
+    assert "external_lines_removed" not in pair
+
+
+def test_empty_write_needs_an_existing_file(tmp_path, capsys):
+    target = tmp_path / "empty"
+    entries = [
+        _assistant_edit("w", str(target), "", name="Write"),
+        dict(_tool_result("w"), toolUseResult={"type": "create"}),
+    ]
+    target.touch()
+    [item] = _stored_edits(entries)[0].edit_observations
+    assert (item.operation, item.applied_text, item.observed_file_text) == (
+        "create",
+        "",
+        "",
+    )
+    target.unlink()
+    assert not mod.build_pairs(entries, agent="claude-code")
+    assert capsys.readouterr().err.count("reason=empty_write_file_missing") == 1
+
+
+def test_later_result_owns_patch_and_refusal_identity_in_both_orders(tmp_path):
+    target = tmp_path / "app.py"
+    target.write_text("a\nc\n")
+    call, success = _claude_deletion("c", target, "b", [" a", "-b", " c"])
+    failure = dict(
+        _tool_result("c", is_error=True),
+        uuid="failed",
+        timestamp="2026-07-24T01:00:00.500Z",
+    )
+    refusal = dict(_reject_result("c"), uuid="declined")
+    for first, last in ((failure, success), (success, failure)):
+        [item] = _stored_edits([call, first, last])[0].edit_observations
+        assert (item.removed_text, item.context_coverage) == ("b\n", "partial")
+    for first, last in ((failure, refusal), (refusal, failure)):
+        [denied] = _stored_edits([call, first, last])[0].rejected_edits
+        assert denied.source_event_id == "declined"
+
+
+def test_result_ties_decline_conflicting_evidence_in_both_orders(tmp_path):
+    call, success = _claude_deletion("c", tmp_path / "app.py", "b", [" a", "-b", " c"])
+    refusal = dict(_reject_result("c"), uuid="one")
+    for a, b in ((success, _tool_result("c")), (refusal, dict(refusal, uuid="two"))):
+        for entries in ([call, a, b], [call, b, a]):
+            assert mod._parse_claude_transcript(entries, None) == ([], [], [])
+    [same] = mod.extract_rejected_edits([call, refusal, refusal])
+    assert same["source_event_id"] == "one"
+
+
+@pytest.mark.parametrize("count", [4999, 5000, 5001])
+def test_refused_multiedit_respects_event_limit(count):
+    from sediment_capture import MAX_EVENTS_PER_BATCH, NativeEventBatch
+
+    assert mod.MAX_EVENTS_PER_BATCH == MAX_EVENTS_PER_BATCH
+    call = _assistant_multiedit(
+        "m", "file.py", [{"old_string": "a", "new_string": "b"}] * count
+    )
+    rejected = mod.extract_rejected_edits([call, _reject_result("m")])
+    payload = mod.build_payload("session", [], agent="claude-code", rejected=rejected)
+    batches, skipped = mod._prepare_requests("http://127.0.0.1:9", payload)
+    assert not skipped
+    assert [size for _, size in batches] == ([count] if count <= 5000 else [5000, 1])
+    for request, size in batches:
+        assert len(NativeEventBatch.model_validate_json(request.body).events) == size
+    assert [
+        event["edit_part_index"]
+        for request, _ in batches
+        for event in json.loads(request.body)["events"]
+    ] == list(range(count))
