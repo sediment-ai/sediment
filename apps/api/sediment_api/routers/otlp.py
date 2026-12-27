@@ -47,6 +47,12 @@ router = APIRouter(tags=["otlp"])
                 "instead of retrying."
             )
         },
+        422: {
+            "description": (
+                "A top-level field tries to set verified request metadata, such as "
+                "`org_id` or `source`."
+            )
+        },
     },
 )
 async def ingest_otlp_logs(

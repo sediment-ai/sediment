@@ -285,3 +285,58 @@ def test_nemo_declines_malformed_tool_arguments(monkeypatch):
     adapted = adapt_nemo_rows(rows, calls, config)
     assert adapted.rows == []
     assert adapted.skipped == {"unsupported_role_part": 1}
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+@pytest.mark.parametrize("nemo", [False, True])
+def test_emitted_rollout_rows_match_their_published_schema(
+    monkeypatch, malformed, nemo
+):
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+    from sediment_core import ToolCallPart
+    from sediment_export import rlvr
+
+    if malformed:
+        monkeypatch.setitem(
+            _trajectory.__globals__,
+            "tool_call",
+            lambda call_id, name, _: ToolCallPart(
+                id=call_id, name=name, arguments=None, arguments_raw="{"
+            ),
+        )
+    if not nemo:
+        monkeypatch.setitem(
+            _trajectory.__globals__,
+            "project_nemo_gym_rollouts",
+            lambda rollouts, _: rlvr.project_sediment_rollouts(rollouts),
+        )
+    [row], _ = _trajectory()
+    body = json.loads(json.dumps(row.body))
+    schemas = {
+        schema["$id"]: schema
+        for path in (Path(__file__).parents[3] / "schemas").rglob("*.json")
+        if "$id" in (schema := json.loads(path.read_text()))
+    }
+    registry = Registry().with_resources(
+        (name, Resource.from_contents(schema)) for name, schema in schemas.items()
+    )
+    schema_id = (body["metadata"] if nemo else body)["schema_id"]
+    Draft202012Validator(schemas[schema_id], registry=registry).validate(body)
+
+
+def test_bundle_bounds_tool_argument_nesting():
+    from sediment_core import ToolCallPart
+    from sediment_export.derived_bundle import (
+        BundleValidationError,
+        canonical_json_bytes,
+    )
+
+    nested: dict = {}
+    for _ in range(300):
+        nested = {"a": nested}
+    with pytest.raises(BundleValidationError, match="too deeply nested"):
+        canonical_json_bytes(ToolCallPart(id="t", name="n", arguments=nested))

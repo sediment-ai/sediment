@@ -114,7 +114,7 @@ def _session_from_identity_json(*candidates: object) -> str:
             continue
         try:
             identity = json.loads(candidate)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(identity, dict):
             continue

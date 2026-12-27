@@ -365,3 +365,12 @@ def test_query_and_evidence_share_case_and_stopword_rules_independent_of_attribu
         TypeAdapter(ContextRetrievalResult).validate_python(
             {**json.loads(wire(result)), "policy_version": 2.0}
         )
+
+
+def test_malformed_tool_arguments_stay_searchable():
+    part = ToolCallPart(
+        id="t", name="Edit", arguments=None, arguments_raw='{"path": "ledger'
+    )
+    coverage, items = source(item(part))
+    result = retrieve_context_stream(coverage, items, "ledger")
+    assert [found.evidence.part for found in result.items] == [part]

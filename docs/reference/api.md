@@ -289,6 +289,7 @@ Status codes:
 | `401` | Missing or invalid credentials |
 | `403` | ingest:client authority required. |
 | `413` | Body over 25 MiB. The cap is enforced pre-auth, on every door that reads a body. |
+| `422` | A top-level field tries to set verified request metadata, such as `org_id` or `source`. |
 | `503` | PostgreSQL Fact store unavailable. |
 
 ## POST /v1/events

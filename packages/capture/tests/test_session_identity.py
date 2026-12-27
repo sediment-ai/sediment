@@ -351,3 +351,7 @@ def test_non_string_agent_and_device_labels_are_absent():
         _identity_label(json.dumps({"device_id": ["device"], "account_uuid": "acct"}))
         == "account_acct"
     )
+
+
+def test_deeply_nested_identity_json_supplies_no_session():
+    assert resolve_identity({"end_user": "[" * 200_000, "metadata": {}}) is None

@@ -336,7 +336,10 @@ can answer `/health`.
 Each process has two query slots, two Mirror threads and a 16-entry Mirror
 queue. Enforce shared limits at ingress. Duplicate Pushes can trigger Git
 work in multiple workers. Route each repository's webhooks to one worker
-or use a single process with Mirrors.
+or use a single process with Mirrors. Route each credential's `/v1/logs`
+traffic to one worker too. Workers don't share
+[split tool exports](../capture/local.md#split-tool-exports), and a restart
+loses the decisions still waiting for a result.
 
 To roll back, drain traffic and omit the worker override.
 

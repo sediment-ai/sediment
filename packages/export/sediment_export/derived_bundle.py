@@ -20,7 +20,8 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypeVar, cast, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, TypeVar, Union, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -1284,6 +1285,9 @@ def _protocol_depth(annotation: object) -> int | None:
         return _PROTOCOL_DEPTH
     if Any in get_args(annotation):
         return _PROTOCOL_DEPTH + 1
+    if get_origin(annotation) in (Union, UnionType):
+        depths = map(_protocol_depth, get_args(annotation))
+        return max((depth for depth in depths if depth is not None), default=None)
     return None
 
 

@@ -443,6 +443,9 @@ paths:
         '400':
           description: The body is not JSON, or not a JSON object — 400 so the exporter
             drops it instead of retrying.
+        '422':
+          description: A top-level field tries to set verified request metadata, such
+            as `org_id` or `source`.
         '401':
           description: Missing or invalid credentials
           content:

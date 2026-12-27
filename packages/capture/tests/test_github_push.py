@@ -136,6 +136,9 @@ def test_parsed_push_stores_and_redelivery_collapses(postgres_store) -> None:
         {"commits": [{"id": "a" * 40}], "size": 0},
         {"commits": [{"id": "a" * 40}] * 2},
         {"commits": [{"id": "0" * 40}]},
+        {"commits": []},
+        {"commits": [{"id": "a" * 40}]},
+        {"commits": [{"id": "a" * 40}], "size": 1},
     ],
 )
 def test_absent_or_malformed_lists_cannot_prove_coverage(changes):

@@ -148,7 +148,7 @@ def test_physical_receipts(postgres_database_factory, layout, monkeypatch):
             )
             assert (
                 digest(conn, layout)
-                == "9b60a2d23f00ce178250872a2e7d10fc1363d9f1cab56dc732ae5405302cf537"
+                == "f7856999aed0225b3fb00029edf7ef4a4fdf590788dba628912bee9a9ea3dc34"
             )
             if layout == "split":
                 conn.exec_driver_sql("delete from bodies")

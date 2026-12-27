@@ -202,8 +202,12 @@ def _repo_slug_or_absent(value: object) -> str | None:
         return None
 
 
-def _push_commits(payload: dict[str, object]) -> dict[str, object]:
-    """GitHub caps commits at 2,048. distinct_size counts a different population."""
+def _push_commits(payload: dict[str, object], head: str) -> dict[str, object]:
+    """GitHub caps commits at 2,048. distinct_size counts a different population.
+
+    A list without the pushed head can't be complete. Only a declared total of
+    zero explains an empty one: a new branch and a forced rewind also send none.
+    """
     entries = payload.get("commits")
     size = payload.get("size")
     total = size if type(size) is int and 0 <= size <= _INT64_MAX else None
@@ -229,7 +233,10 @@ def _push_commits(payload: dict[str, object]) -> dict[str, object]:
         if len(entries) != count or len(set(commits)) != count:
             if total is None:
                 coverage = "partial"
-        elif count < 2048 and ("size" not in payload or total is not None):
+        elif count < 2048 and (
+            (head in commits and ("size" not in payload or total is not None))
+            or total == 0
+        ):
             coverage = "complete"
     return dict(
         commit_shas=commits, commit_coverage=coverage, declared_commit_count=total
@@ -294,7 +301,7 @@ def parse_push_result(
                 before_sha=before if before.strip("0") else None,
                 after_sha=after,
                 forced=payload.get("forced") is True,
-                **_push_commits(payload),
+                **_push_commits(payload, after),
             ),
             None,
         )

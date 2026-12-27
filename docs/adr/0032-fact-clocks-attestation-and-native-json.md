@@ -97,7 +97,8 @@ with a newly stored Push, in its transaction.
 An absent commit proves nothing unless coverage is `complete`. No Derivation
 narrows a Push to this list. GitHub reports ordered commit IDs and sometimes a total in `size`.
 An intact list below the [2,048-entry limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push)
-is complete when any declared total agrees. A larger total proves partial
+is complete when it names the pushed head and any declared total agrees.
+An empty list is complete only with a declared total of zero. A larger total proves partial
 coverage. At the cap, even an equal total leaves coverage unknown. Missing,
 malformed or contradictory evidence cannot establish completeness. `before_sha` is null when the push created the branch.
 

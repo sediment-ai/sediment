@@ -260,7 +260,10 @@ def _search_text(item: EvidenceReadItem) -> str:
     if part.type == "text":
         return part.content
     if part.type == "tool_call":
-        return part.name + " " + _strict_json(part.arguments)
+        malformed = part.arguments is None
+        return f"{part.name} " + _strict_json(
+            part.arguments_raw if malformed else part.arguments
+        )
     if part.type == "tool_call_response":
         return _strict_json(part.result)
     raise ValueError("reasoning has no retrieval text")

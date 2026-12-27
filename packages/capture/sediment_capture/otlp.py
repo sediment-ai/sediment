@@ -457,6 +457,15 @@ class _Waiting:
     result: _Record | None
 
 
+def _waiting(
+    key: _Key, decisions: Sequence[_Record], result: _Record | None, expiry: float
+) -> _Waiting:
+    """Measure an entry, collapsing redelivered decisions."""
+    unique = {json.dumps(row): row for row in decisions}
+    size = len(json.dumps((key, result))) + sum(map(len, unique))
+    return _Waiting(expiry, size, tuple(unique.values()), result)
+
+
 def _storable(key: _Key, entry: _Waiting) -> bool:
     """Whether an expired entry still proves a verdict on an edit.
 
@@ -490,14 +499,13 @@ class _Batch:
     ) -> bool:
         """Hold an entry, collapsing redelivered decisions. False if oversized."""
         try:
-            unique = {json.dumps(row): row for row in decisions}
-            size = len(json.dumps((key, result))) + sum(map(len, unique))
+            entry = _waiting(key, decisions, result, expiry)
         except (ValueError, RecursionError):
-            size = self.limit + 1
-        if size > self.limit:
+            entry = None
+        if entry is None or entry.size > self.limit:
             logger.warning("otlp_pending_oversized", extra={"org_id": self.org_id})
             return False
-        self.pending[key] = _Waiting(expiry, size, tuple(unique.values()), result)
+        self.pending[key] = entry
         return True
 
 
@@ -597,16 +605,14 @@ class ToolExportCorrelator:
             for key, entry in batch.consumed.items():
                 current = self._waiting.get((batch.scope, key))
                 if current is not None:
-                    added = tuple(
-                        row for row in current.decisions if row not in entry.decisions
-                    )
-                    entry = _Waiting(
-                        entry.expiry,
-                        entry.size + current.size,
-                        entry.decisions + added,
+                    entry = _waiting(
+                        key,
+                        entry.decisions + current.decisions,
                         current.result or entry.result,
+                        entry.expiry,
                     )
                 self._waiting[batch.scope, key] = entry
+            self._prune(self._clock())
 
 
 def _tool_records(payload, *, codex: bool, batch: _Batch | None):

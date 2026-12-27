@@ -1179,7 +1179,7 @@ def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
     payload = dict(
         ref="refs/heads/main",
         before="0" * 40,
-        after="a" * 40,
+        after=shas[-1] if shas else "a" * 40,
         repository={"id": 42, "full_name": "acme/project"},
         commits=[{"id": sha} for sha in shas],
     )
