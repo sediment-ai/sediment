@@ -241,9 +241,9 @@ _MARKER = "[REDACTED_CREDENTIAL]"
 _CREDENTIAL_KEY = re.compile(
     r"(?is)(?:proxy[-_])?authorization|(?:.*[-_])?api[-_]key|apikey"
 )
-_TOKEN_TEXT = r"[A-Za-z0-9\-._~+/]{16,}=*"
+_OPAQUE_VALUE = r"[A-Za-z0-9\-._~+/]{16,}=*"
 _HEADER = re.compile(
-    rf"(?i)(?P<prefix>\bAuthorization\s*[:=]\s*Bearer[ \t]+){_TOKEN_TEXT}"
+    rf"(?i)(?P<prefix>\bAuthorization\s*[:=]\s*Bearer[ \t]+){_OPAQUE_VALUE}"
 )
 _QUOTED = re.compile(
     r"(?P<prefix>(?P<label>['\"])(?P<key>[^'\"]+)(?P=label)\s*:\s*)(?P<quote>['\"])"
@@ -253,9 +253,9 @@ _ASSIGNMENT = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?P<label>['\"]?)"
     r"(?:[A-Za-z0-9_-]*[_-])?api[_ -]?key(?P=label)\s*[:=]\s*)"
     r"(?:(?P<quote>['\"])[^'\"\s]{8,}(?:(?P<end>(?P=quote))|\Z)"
-    rf"|{_TOKEN_TEXT})"
+    rf"|{_OPAQUE_VALUE})"
 )
-_BEARER = re.compile(rf"(?i)(?P<prefix>\bBearer[ \t]+)(?P<value>{_TOKEN_TEXT})")
+_BEARER = re.compile(rf"(?i)(?P<prefix>\bBearer[ \t]+)(?P<value>{_OPAQUE_VALUE})")
 _PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
 _PLACEHOLDERS = frozenset(
     [
