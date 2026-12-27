@@ -67,7 +67,8 @@ async function runExtension(
   });
 }
 
-const EVENTS_OK = '{"stored":1,"duplicates":0,"skipped":{}}';
+const EVENTS_OK = '{"stored":1,"duplicates":0,"skipped":{},"retryable_skips":0}';
+const LEGACY_EVENTS_OK = '{"stored":1,"duplicates":0,"skipped":{}}';
 
 async function receiver(t: TestContext, response = EVENTS_OK, status = 200, hold = false) {
   const bodies: Buffer[] = [];
@@ -283,14 +284,61 @@ for (const endpoint of ["", "http://remote.invalid"]) {
   });
 }
 
-for (const [status, body] of [[200, EVENTS_OK], [200, "{}"], [200, "[]"], [200, ""], [200, '{"partialSuccess":{}}'], [201, EVENTS_OK], [200, " ".repeat(20_000) + EVENTS_OK]] as const) {
-  test(`direct events acknowledgment status=${status} body=${body.slice(0, 20)}`, async (t) => {
+for (const [status, body] of [[200, EVENTS_OK], [200, LEGACY_EVENTS_OK], [200, EVENTS_OK.replace("0}", "-1}")], [200, "{}"], [200, "[]"], [200, ""], [200, '{"partialSuccess":{}}'], [201, EVENTS_OK], [200, " ".repeat(20_000) + EVENTS_OK]] as const) {
+  test(`direct events acknowledgment status=${status} body=${body.slice(0, 20)}${body.slice(-20)}`, async (t) => {
     const { root, directory } = fixture(t);
     const { endpoint } = await receiver(t, body, status);
     const result = await runExtension(root, { SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_DELIVERY_DIR: "   " }, { startup: true });
-    if (status === 200 && body === EVENTS_OK) assert.doesNotMatch(result.stderr, /channel=decision/);
+    if (status === 200 && (body === EVENTS_OK || body === LEGACY_EVENTS_OK)) assert.doesNotMatch(result.stderr, /channel=decision/);
     else assert.match(result.stderr, /channel=decision reason=post_failed/);
     assert.equal(existsSync(directory), false);
     assert.equal(readFileSync(join(root, "marked"), "utf8"), "yes");
   });
 }
+
+test("settle and shutdown readings are two dated observations of one edit", async (t) => {
+  const { root, scripts } = fixture(t);
+  const cli = fileURLToPath(new URL("../../../cli", import.meta.url));
+  writeFileSync(join(scripts, "sediment_transcript.py"), `import sys
+sys.path.insert(0, ${JSON.stringify(cli)})
+from sediment_cli.transcript import main
+sys.exit(main())
+`);
+  const source = join(root, "source.py");
+  const session = join(root, "session.jsonl");
+  const message = (id: string, body: object) => ({ type: "message", id, parentId: null, message: body });
+  writeFileSync(session, [
+    { type: "session", version: 3, id: "session-original", cwd: root },
+    message("call", { role: "assistant", timestamp: observedMs, content: [
+      { type: "toolCall", id: "call-original", name: "write", arguments: { path: "source.py", content: "first" } },
+    ] }),
+    message("result", { role: "toolResult", toolCallId: "call-original", isError: false, timestamp: observedMs }),
+  ].map((entry) => JSON.stringify(entry)).join("\n"));
+  const { endpoint, bodies } = await receiver(t);
+  const { stderr } = await execute(process.execPath, ["--no-warnings", "--input-type=module", "-e", `
+    import { writeFileSync } from "node:fs";
+    import sedimentPi from ${JSON.stringify(extension)};
+    const handlers = new Map();
+    sedimentPi({ on: (name, handler) => handlers.set(name, handler) });
+    const ctx = { cwd: ${JSON.stringify(root)}, sessionManager: {
+      getSessionId: () => "session-original", getSessionFile: () => ${JSON.stringify(session)},
+    } };
+    for (const [name, text] of [["agent_settled", "first"], ["session_shutdown", "revised"]]) {
+      writeFileSync(${JSON.stringify(source)}, text);
+      await handlers.get(name)({ reason: "quit" }, ctx);
+    }
+  `], {
+    cwd: root,
+    env: {
+      PATH: "", HOME: root, SEDIMENT_SCRIPT_DIR: scripts, SEDIMENT_PYTHON: python,
+      SEDIMENT_EVENTS_ENDPOINT: endpoint, SEDIMENT_INGEST_TOKEN: privateText,
+      SEDIMENT_PI_TRANSCRIPTS: "1", SEDIMENT_EXTRACT_ON_SETTLE: "1",
+    },
+    timeout: 15_000,
+  });
+  assert.equal(stderr, "");
+  const events = bodies.flatMap((body) => JSON.parse(body.toString()).events);
+  assert.deepEqual(events.map((event) => event.observed_file_text), ["first", "revised"]);
+  assert.deepEqual(events.map((event) => event.call_ref_id), ["call-original", "call-original"]);
+  assert.ok(Date.parse(events[0].observed_at) < Date.parse(events[1].observed_at));
+});

@@ -33,12 +33,16 @@ _MISSES = re.compile(
     r"endpoint_unconfigured|endpoint_invalid|delivery_failed|log_failed|cleanup_failed|cleanup_unconfirmed)"
 )
 _CREDENTIALS = ("SEDIMENT_EVENTS_ENDPOINT", "SEDIMENT_INGEST_TOKEN")
-_CURSOR = (*_CREDENTIALS, "OTEL_RESOURCE_ATTRIBUTES")
-_STAMP = (*_CREDENTIALS, "OTEL_EXPORTER_OTLP_HEADERS", "SEDIMENT_DELIVERY_DIR")
+_TRANSPORT = (*_CREDENTIALS, "SEDIMENT_DELIVERY_DIR", "SEDIMENT_DELIVERY_REDACT")
+_CURSOR = (*_TRANSPORT, "OTEL_RESOURCE_ATTRIBUTES")
+_STAMP = (*_TRANSPORT, "OTEL_EXPORTER_OTLP_HEADERS")
 _HOST = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _SCP = re.compile(r"(?ai)(?:[^/:]+@|(?![a-z]:))[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?:(.*)")
 # The hook archive is standard library only, so it restates trim_identity.
 _IDENTITY_TRIM = " \t\n\r"
+# Core's ForgeProvider closes this set. The API declines a provider it lacks,
+# and doctor names one before the first commit.
+_PROVIDER = r"[a-z][a-z0-9_-]{0,31}"
 type Row = dict[str, str]
 type Event = dict[str, object]
 type Key = tuple[str, str]
@@ -119,7 +123,8 @@ def _stamp_settings(cwd: Path) -> tuple[Row, Row]:
         env.update((k, v) for k, v in saved.items() if v and not env.get(k))
     forge, host, rid = map(setting, ("PROVIDER", "HOST", "ID"))
     valid = len(host) <= 253 and re.fullmatch(rf"{_HOST}(?:\.{_HOST})*", host)
-    valid = valid and forge == "github" and re.fullmatch("[1-9][0-9]{0,19}", rid)
+    valid = valid and re.fullmatch(_PROVIDER, forge)
+    valid = valid and re.fullmatch("[1-9][0-9]{0,19}", rid)
     _require(valid, "stamp_repository_identity_unresolved")
     return env, dict(repository_provider=forge, repository_host=host, repository_id=rid)
 
@@ -349,8 +354,8 @@ def cmd_cursor_hook(env_file: str | None = None) -> int:
         )
         if user := delivery.resource_user_id(env):
             decision["user_id"] = user
-        result = delivery.send_once(_request(endpoint, [decision]), env=env)
-        _require(result.status == "acknowledged", stage)
+        result = delivery.deliver(_request(endpoint, [decision]), env=env)
+        _require(result.status in ("queued", "acknowledged"), stage)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, _Miss) else stage
         print(f"sediment-cursor-hook: {reason}", file=sys.stderr)
@@ -383,7 +388,7 @@ def cmd_stamp() -> int:
         identity.update(kind="session_commit_observation", repo=repo, commit_sha=sha)
         events: list[Event] = [dict(identity, session_id=sid) for sid in sessions]
         result = delivery.deliver(_request(endpoint, events), env=env)
-        skipped = result.status == "pending" and result.reason == "events_skipped"
+        skipped = result.reason in ("events_skipped", "events_rejected")
         _require(skipped or result.status in ("queued", "acknowledged"), stage)
         stage = "stamp_log_failed"
         outcome = "observation-skipped" if skipped else "observation-delivered"

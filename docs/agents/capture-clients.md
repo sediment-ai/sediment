@@ -39,7 +39,7 @@ sediment mark --tool <agent>
 ```
 
 Send JSON on standard input with `session_id` (or `thread_id`) and `cwd` inside the edited repository.
-For a workspace-root Session, locate the repository from an absolute edit path; otherwise use Session `cwd`. `cmd_mark` ignores `tool_name`, so the hook matcher alone decides which calls mark: `CLAUDE_MATCHER` includes `Bash` and the Codex block has no matcher, so read-only calls mark too. `cmd_stamp` submits every pending marker for `HEAD` as `session_commit_observation` events to `POST /v1/events` via `delivery.py`, whoever commits; an observation names candidate Sessions, not editors.
+For a workspace-root Session, locate the repository from the edit path, resolved against the Session `cwd`. `cmd_mark` ignores `tool_name`, so the hook matcher alone decides which calls mark: `CLAUDE_MATCHER` includes `Bash` and the Codex block has no matcher, so read-only calls mark too. `cmd_stamp` submits every pending marker for `HEAD` as `session_commit_observation` events to `POST /v1/events` via `delivery.py`, whoever commits; an observation names candidate Sessions, not editors.
 
 A shim without `sediment` on PATH runs `python3 <dir>/sediment-hooks.pyz mark --tool <agent>`; fleet hooks use the MDM `--prefix` and pi uses `SEDIMENT_SCRIPT_DIR`.
 
@@ -60,13 +60,17 @@ Split JSON Lines on LF to preserve Unicode separators.
   when the source doesn't say whether a written file was new.
 - Send `observed_at`, the time that you read the file. Each reading is another
   Fact. Reuse the prepared payload on a retry.
-- Send `removed_text`, `context_before` and `context_after` only when the source
-  has them. Cap each context side at 4 KiB and set `context_coverage`.
+- Send `removed_text` when the source has it. Send `context_before` and
+  `context_after` only with a deletion that the harness's own patch locates. Cap
+  each side at 4 KiB and set `context_coverage`.
+- Never send the edit's event ID as `source_event_id`. It would turn a second
+  reading into a conflict.
 - A missing file supplies empty observed text.
 - Cap each text side at 256 KiB. Recheck on ingest and count `oversized_text`.
   Invalid external counts leave the text pair intact. Never send external text.
 - Close each external edit window at the next applied edit or Session end.
-  Compare per-line hashes. Emit counts only for complete coverage of that
+  Compare per-line hashes read from disk before and after each edit. Never
+  predict a tool's result. Emit counts only for complete coverage of that
   file. Missing counts differ from zero.
 - [pi](../capture/local.md#pi) resolves paths from
   header `cwd`. Exclude proven inherited fork messages.
@@ -79,8 +83,8 @@ Split JSON Lines on LF to preserve Unicode separators.
 
 Send `proposed` text only for a developer refusal. Apply the 256 KiB cap
 on both sides of the connection. Send the same call reference as the rejecting
-decision, plus `operation`. Send `edit_part_index` when one call proposed several
-parts. Omit observed text. pi cannot distinguish refusal from failure.
+decision, plus `operation`. Send one event with an `edit_part_index` for each part
+when a call proposed several. Send the refusal's own ID as `source_event_id`. Omit observed text. pi cannot distinguish refusal from failure.
 
 ### Correction retries — `retry_linkage`
 
@@ -123,18 +127,19 @@ request metadata persist in `InferenceCall.raw`.
 
 **Upgrade order: server before callback.** A server that predates `capture` rejects
 the envelope with 422. Buffered requests remain blocked until an explicit retry.
-The callback, `post-commit` stamper, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. The fleet archive contains only the stdlib hook runtime and its delivery dependency. `cli/sediment_cli/capture.py` owns installation and diagnostics. Standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local.md#preserve-prepared-payloads-through-outages)
+The callback, `post-commit` stamper, Cursor hook, and transcript client share `cli/sediment_cli/delivery.py`; pi invokes `enqueue --fallback-direct`. The fleet archive contains only the stdlib hook runtime and its delivery dependency. `cli/sediment_cli/capture.py` owns installation and diagnostics. Standalone gateway proxies mount `cli/sediment_cli/delivery.py` as `sediment_delivery.py`. See [Sender replay operations](../capture/local.md#preserve-prepared-payloads-through-outages)
 for limits, private storage, worker enrollment, and acknowledgment meanings.
 
 ## Environment contract
 
 | variable | meaning |
 |---|---|
-| `SEDIMENT_EVENTS_ENDPOINT` | explicit ingest origin or `/v1/events` URL, generated from authenticated login. First-party hooks normalize both forms to `/v1/events`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, `[::1]`, or an IPv4-mapped loopback address. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
+| `SEDIMENT_EVENTS_ENDPOINT` | explicit ingest origin or `/v1/events` URL, generated from authenticated login. First-party hooks normalize both forms to `/v1/events`. Remote hosts require HTTPS; HTTP accepts only literal `localhost`, IPv4 loopback, `[::1]`, or an IPv4-mapped loopback address. Credentials, query, fragment, and redirects are rejected. Unset disables endpoint-dependent capture; no generic `OTEL_EXPORTER_OTLP_ENDPOINT` fallback. Managed Cursor hooks read the endpoint, ingest token, delivery settings, and resource identity as literal exports through `cursor-hook --env-file`; inherited values and generic headers don't override this file. The adapter never executes it. `install --no-env` retains process-environment configuration. pi content also requires its separate opt-in. |
 | `SEDIMENT_INGEST_TOKEN` | bearer token; falls back to an `Authorization: Bearer` entry in `OTEL_EXPORTER_OTLP_HEADERS`, only ever sent to the explicit `SEDIMENT_EVENTS_ENDPOINT` |
 | `SEDIMENT_PI_TRANSCRIPTS` | only `1` permits pi transcript extraction. `install --transcripts` writes it; ordinary reinstall preserves a generated opt-in. `--no-env` requires manual setup. Decisions and Attribution remain independent. |
 | `SEDIMENT_DELIVERY_DIR` | explicit opt-in to private prepared-payload storage; doesn't enable capture. Unset or whitespace-only selects best-effort delivery. Storage faults permit one visible direct fallback; capacity/identity declines don't. Pi and workstation transcript clients require a supervised replay worker. |
-| `SEDIMENT_EXTRACT_ON_SETTLE` | a nonempty value adds pi `agent_settled` extraction when content is opted in. Use only for one-Session-per-task hosts; reload never extracts. |
+| `SEDIMENT_EXTRACT_ON_SETTLE` | a nonempty value adds pi `agent_settled` extraction when content is opted in. Each run stores another dated reading, so use it for one-Session-per-task hosts. The shutdown reading still stores. Reload never extracts. |
+| `SEDIMENT_DELIVERY_REDACT` | any value but `0` applies Basic redaction before a payload is buffered. Direct delivery sends the original body. |
 | `OTEL_RESOURCE_ATTRIBUTES` | the client forwards `user.id` as resource identity |
 | `SEDIMENT_PROVIDER_ID` / `SEDIMENT_PROVIDER_API` | provider and API whose native header hook receives the live Session identifier (defaults `sediment` / `anthropic-messages`; pi 0.84.1 or later) |
 

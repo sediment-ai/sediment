@@ -4,6 +4,12 @@
 
 ### Breaking changes
 
+- Add `retryable_skips` to the `POST /v1/events` response. Upgrade the server and
+  capture clients together: an earlier client reads the new receipt as invalid
+  and retries (#600).
+- Stop removing Sediment blocks from `prepare-commit-msg` and `pre-push` hooks on
+  install and uninstall. If you still have one from before 1.0, delete it by hand
+  (#600).
 - Start with a fresh PostgreSQL 17 database for `0022_capture_evidence`.
   Gateway calls separate fleet agents from users and upstream responses from
   gateway IDs. Malformed arguments retain their wire values and counts.
@@ -76,6 +82,26 @@
 
 ### Changed
 
+- Drop a buffered events batch after one attempt when the server rejects every
+  event for good, instead of retrying it for 24 hours. Replay output counts it
+  under `declined` (#600).
+- Buffer Cursor decisions when `SEDIMENT_DELIVERY_DIR` is set (#600).
+- Set `SEDIMENT_DELIVERY_REDACT=1` to replace recognized credentials before a
+  payload reaches the sender buffer. The server records a sender's redaction marker
+  as changed content, so training declines it (#600).
+- Send `removed_text` for Claude Code, Codex and pi edits, and record an edit that
+  only removes text as a `delete`. Deletions carry up to 4 KiB of context on each
+  side when the harness's patch locates them. They no longer score as retained
+  (#600).
+- Send one Rejected edit for each refused MultiEdit part, and one Edit observation
+  for each span of a pi `edit` call (#600).
+- Count external lines from file hashes read after each Claude Code edit, instead of
+  predicting the result. Run `sediment install --transcripts` again to add the
+  `PostToolUse` hook. Until then, observations have no external line counts (#600).
+- Run the pi extension on Node 22.20 and every later release. Attribute relative and
+  Windows edit paths to the edited repository (#600).
+- Accept any provider name in `sediment.repositoryProvider` and let the server
+  decide. `sediment doctor` reports an unsupported one (#600).
 - Deduplicate client Facts by the producer's event ID, then by the fields that
   name one occurrence. Keep every other Fact. A reused event ID with different
   content counts as `source_event_conflict`

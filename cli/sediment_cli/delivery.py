@@ -235,6 +235,138 @@ def request_from_dict(value: object) -> DeliveryRequest:
     raise DeliveryError("invalid_request")
 
 
+# Basic redaction, restated from core's redaction.py because this module runs
+# without it. test_client_redaction_matches_core pins the two together.
+_MARKER = "[REDACTED_CREDENTIAL]"
+_CREDENTIAL_KEY = re.compile(
+    r"(?is)(?:proxy[-_])?authorization|(?:.*[-_])?api[-_]key|apikey"
+)
+_TOKEN_TEXT = r"[A-Za-z0-9\-._~+/]{16,}=*"
+_HEADER = re.compile(
+    rf"(?i)(?P<prefix>\bAuthorization\s*[:=]\s*Bearer[ \t]+){_TOKEN_TEXT}"
+)
+_QUOTED = re.compile(
+    r"(?P<prefix>(?P<label>['\"])(?P<key>[^'\"]+)(?P=label)\s*:\s*)(?P<quote>['\"])"
+    r"(?P<value>(?:\\[^\n]?|(?!(?P=quote))[^\\\n])++)(?:(?P<end>(?P=quote))|(?=\n)|\Z)"
+)
+_ASSIGNMENT = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?P<label>['\"]?)"
+    r"(?:[A-Za-z0-9_-]*[_-])?api[_ -]?key(?P=label)\s*[:=]\s*)"
+    r"(?:(?P<quote>['\"])[^'\"\s]{8,}(?:(?P<end>(?P=quote))|\Z)"
+    rf"|{_TOKEN_TEXT})"
+)
+_BEARER = re.compile(rf"(?i)(?P<prefix>\bBearer[ \t]+)(?P<value>{_TOKEN_TEXT})")
+_PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
+_PLACEHOLDERS = frozenset(
+    [
+        "anything",
+        "no-key-required",
+        "not-needed",
+        "not-required",
+        "placeholder",
+        "sk-no-key-required",
+        "undefined",
+        "your-api-key",
+        "your_api_key",
+    ]
+)
+# Core never rewrites an identity. A changed one would join to nothing.
+_IDENTITIES = frozenset(
+    [
+        "session_id",
+        "user_id",
+        "end_user",
+        "source_event_id",
+        "call_ref_id",
+        "rejected_call_id",
+        "accepted_call_id",
+        "file_path",
+        "repo",
+        "model",
+        "id",
+        "tool_call_id",
+        "tool_use_id",
+        "call_id",
+        "litellm_call_id",
+        "x-codex-turn-metadata",
+        "x-sediment-session",
+        "x-sediment-agent",
+    ]
+)
+
+
+def _redact_text(text: str, known: set[str]) -> str:
+    def assignment(match: re.Match[str]) -> str:
+        quote, end = match["quote"] or "", match["end"] or ""
+        return f"{match['prefix']}{quote}{_MARKER}{end}"
+
+    def structured(match: re.Match[str]) -> str:
+        named = _CREDENTIAL_KEY.fullmatch(match["key"])
+        return assignment(match) if named else match[0]
+
+    text = _HEADER.sub(rf"\g<prefix>{_MARKER}", text)
+    text = _ASSIGNMENT.sub(assignment, _QUOTED.sub(structured, text))
+    text = _BEARER.sub(rf"\g<prefix>{_MARKER}", text)
+    text = _PROVIDER_KEY.sub(_MARKER, text)
+    if known:
+        text = "\n".join(_MARKER if x in known else x for x in text.split("\n"))
+    return text
+
+
+def _credentials(value: object, key: str = "") -> Generator[str]:
+    """Yield each credential that also identifies a whole line elsewhere."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _credentials(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _credentials(item)
+    elif isinstance(value, str) and _CREDENTIAL_KEY.fullmatch(key):
+        bearer = _BEARER.fullmatch(value)
+        found = bearer["value"] if bearer else value
+        named = len(found) >= 8 and "\n" not in found
+        if named and found.casefold() not in _PLACEHOLDERS:
+            yield found
+    elif isinstance(value, str) and key == "arguments":
+        with suppress(ValueError, RecursionError):
+            if isinstance(parsed := json.loads(value), dict):
+                yield from _credentials(parsed)
+
+
+def _redact_json(value: object, known: set[str], key: str = "") -> object:
+    if isinstance(value, dict):
+        return {k: _redact_json(v, known, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(item, known) for item in value]
+    if not isinstance(value, str) or key in _IDENTITIES:
+        return value
+    if _CREDENTIAL_KEY.fullmatch(key):
+        if value in (_MARKER, f"Bearer {_MARKER}"):
+            return value
+        bearer = _BEARER.fullmatch(value)
+        return (bearer["prefix"] if bearer else "") + _MARKER
+    return _redact_text(value, known)
+
+
+def _redact_body(body: bytes) -> bytes:
+    """Redact a JSON body, or keep its exact bytes when nothing matches."""
+    try:
+        data = json.loads(body)
+        clean = _redact_json(data, set(_credentials(data)))
+        if clean == data:
+            return body
+        text = json.dumps(clean, ensure_ascii=body.isascii())
+        # json.loads accepts the same encoding of an unpaired surrogate.
+        return text.encode("utf-8", "surrogatepass")
+    except (ValueError, RecursionError):
+        # Never store what redaction couldn't read.
+        raise DeliveryError("redaction_failed") from None
+
+
+def _redacts(env: Env) -> bool:
+    return env.get("SEDIMENT_DELIVERY_REDACT", "").strip() not in ("", "0")
+
+
 def strict_json(data: bytes | str) -> object:
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result = dict(pairs)
@@ -344,6 +476,25 @@ def _connect(target: SplitResult, deadline: float) -> socket.socket:
     raise OSError
 
 
+def _events_ack(did: str, data: dict[str, object]) -> Disposition:
+    # A server that omits retryable_skips can't rule out a retry.
+    retryable = data.get("retryable_skips", 1)
+    _require(len(data) == 3 + ("retryable_skips" in data))
+    skips = data["skipped"]
+    counts = list(skips.values()) if isinstance(skips, dict) else [skips]
+    totals = [data["stored"], data["duplicates"], retryable, *counts]
+    _require(all(type(n) is int and n >= 0 for n in totals))
+    if data["stored"] or data["duplicates"] or not any(counts):
+        return Disposition(did, "acknowledged", "events_delivered")
+    if retryable:
+        return Disposition(did, "pending", "events_skipped")
+    names = sorted(
+        n for n in cast(dict[str, int], skips) if re.fullmatch("[a-z_]{1,64}", n)
+    )
+    logger.warning("delivery_rejected delivery_id=%s skipped=%s", did, ",".join(names))
+    return Disposition(did, "declined", "events_rejected")
+
+
 def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
     did, code = req.delivery_id, response.status
     if code in (408, 429) or 500 <= code < 600:
@@ -361,14 +512,9 @@ def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
             raise OSError
         data = strict_json(body)
         match data:
-            case {"stored": stored, "duplicates": duplicates, "skipped": skips}:
-                _require(req.channel == "events" and len(data) == 3)
-                counts = skips.values() if isinstance(skips, dict) else [skips]
-                totals = stored, duplicates, *counts
-                _require(all(type(n) is int and n >= 0 for n in totals))
-                if not (stored or duplicates) and any(counts):
-                    return Disposition(did, "pending", "events_skipped")
-                return Disposition(did, "acknowledged", "events_delivered")
+            case {"stored": _, "duplicates": _, "skipped": _}:
+                _require(req.channel == "events")
+                return _events_ack(did, cast(dict[str, object], data))
             case {"skipped": True, "reason": "no_session"}:
                 _require(req.channel == "gateway" and len(data) == 2)
                 return Disposition(did, "skipped", "no_session")
@@ -634,7 +780,9 @@ def _insert_entry(db: DB, req: DeliveryRequest, now: float) -> Disposition:
     return Disposition(did, "queued", "buffered")
 
 
-def enqueue(request: DeliveryRequest, directory: Directory) -> Disposition:
+def enqueue(
+    request: DeliveryRequest, directory: Directory, *, env: Env | None = None
+) -> Disposition:
     def publish() -> Disposition:
         with _open_db(directory, create=True) as (db, _):
             with _tx(db):
@@ -650,6 +798,9 @@ def enqueue(request: DeliveryRequest, directory: Directory) -> Disposition:
     try:
         request = _validated(request)
         did = request.delivery_id
+        if _redacts(os.environ if env is None else env):
+            body = _redact_body(request.body)
+            request = _validated(replace(request, body=body))
         return _retry(publish).report()
     except _ERRORS as exc:
         return Disposition(did, "declined", _failure(exc)).report()
@@ -659,7 +810,7 @@ def deliver(request: DeliveryRequest, *, env: Env | None = None) -> Disposition:
     env = os.environ if env is None else env
     reason = None
     if directory := env.get("SEDIMENT_DELIVERY_DIR", "").strip():
-        result = enqueue(request, directory)
+        result = enqueue(request, directory, env=env)
         if result.reason not in (_UNSAFE, _BUSY, _UNAVAILABLE):
             return result
         reason = result.reason
@@ -722,7 +873,7 @@ def status(directory: Directory) -> _Status:
     return out
 
 
-_COUNTS = dict(attempted=0, acknowledged=0, skipped=0, pending=0, blocked=0)
+_COUNTS = dict(attempted=0, acknowledged=0, skipped=0, declined=0, pending=0, blocked=0)
 _EMPTY: _Summary = dict(_COUNTS, worker_busy=False, format_version=FORMAT_VERSION)
 
 
@@ -730,6 +881,10 @@ def _persist(db: DB, result: Disposition, start: float, attempts: int) -> bool:
     # Only the state change can be retried. A writer may have expired the row during HTTP.
     with _tx(db):
         now = time.time()
+        if result.reason == "events_rejected":
+            # Format 2 receipts can't name this reason. A new format would strand
+            # queued payloads, so the log alone tells the two causes apart.
+            result = replace(result, reason="invalid_record")
         if result.status not in ("pending", "blocked"):
             return _record_receipt(db, result, now, start)
         scale = min(MAX_BACKOFF_SECONDS, 2 ** min(attempts + 1, 6))

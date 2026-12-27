@@ -1739,6 +1739,26 @@ def test_events_channel_normalizes_origin_and_events_path(
             "pending",
             "events_skipped",
         ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":0}',
+            "declined",
+            "events_rejected",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"unsupported_kind":1,"invalid_event":1},"retryable_skips":1}',
+            "pending",
+            "events_skipped",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":0}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":false}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
         (b"{}", "pending", "invalid_acknowledgment"),
         (
             b'{"stored":true,"duplicates":0,"skipped":{}}',
@@ -2221,3 +2241,126 @@ def test_busy_dns_does_not_start_another_resolver(delivery, monkeypatch):
     )
     with delivery._DNS_LOCK:
         assert delivery.send_once(request, env=env).reason == "transport_failure"
+
+
+def test_rejected_batch_leaves_the_buffer_after_one_attempt(delivery, tmp_path, caplog):
+    queue = tmp_path / "queue"
+    body = (
+        b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1,"Bad key":1},'
+        b'"retryable_skips":0}'
+    )
+    with server([(200, body)]) as (url, received):
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        secret = b'{"schema_version":1,"events":["rejected-content"]}'
+        request = delivery.prepare_request("events", url, secret)
+        assert delivery.enqueue(request, queue).status == "queued"
+        first = delivery.replay(queue, env=env)
+        second = delivery.replay(queue, env=env)
+    assert (first["attempted"], first["declined"], first["pending"]) == (1, 1, 0)
+    assert second["attempted"] == 0
+    assert len(received) == 1
+    status = delivery.status(queue)
+    assert (status["pending"], status["receipts"]) == (0, {"invalid_record": 1})
+    assert "skipped=invalid_event" in caplog.text
+    assert "Bad key" not in caplog.text
+    assert secret not in b"".join(p.read_bytes() for p in queue.iterdir())
+
+
+_FAKE_KEY = "sk-" + "a1b2c3d4" * 3
+_REDACTION_CASES = [
+    f"Authorization: Bearer {_FAKE_KEY}",
+    "authorization = bearer abcdefghijklmnop1234==",
+    "Bearer abcdefghijklmnop1234 tail",
+    "Bearer short",
+    f"key {_FAKE_KEY}, next",
+    f"x{_FAKE_KEY}",
+    'OPENAI_API_KEY="hunter2hunter2"',
+    "api-key: abcdefghijklmnop",
+    "my_api_key='abc",
+    "--api-key=abcdefghijklmnop1234",
+    '{"api_key": "a\\"b\\\\", "other": "kept"}',
+    '{"X-Api-Key": "unterminated',
+    "{'proxy-authorization': 'anything at all'}\nnext",
+    '{"apikey": "", "keyboard": "kept"}',
+    "[REDACTED_CREDENTIAL]",
+    "api_key='[REDACTED_CREDENTIAL]'",
+    "caf\u00e9 \u2028 plain",
+]
+
+
+def test_client_redaction_matches_core(delivery):
+    # The hook archive can't import core, so it restates these rules.
+    from collections import Counter
+
+    from sediment_core import redaction
+
+    assert delivery._MARKER == redaction.REDACTION_MARKER
+    assert delivery._PLACEHOLDERS == redaction._PLACEHOLDER_CREDENTIALS
+    names = "authorization Proxy-Authorization x_api_key api-key apikey MY_API_KEY key"
+    for name in [*names.split(), "api_key_id", "my\n_api_key", "authorization_x"]:
+        matched = bool(delivery._CREDENTIAL_KEY.fullmatch(name))
+        assert matched == redaction._credential_key(name), name
+    changed = 0
+    for text in _REDACTION_CASES:
+        clean = delivery._redact_text(text, set())
+        assert clean == redaction._redact_text(text, Counter()), text
+        assert delivery._redact_text(clean, set()) == clean
+        changed += clean != text
+    assert changed > 8
+
+
+def test_client_redaction_cleans_the_stored_body_and_keeps_identities(
+    delivery, tmp_path, monkeypatch
+):
+    secret, identity = "correct-horse-battery", f"session-{_FAKE_KEY}"
+    payload = {
+        "provider": "litellm",
+        "session_id": identity,
+        "payload": {
+            "metadata": {"user_api_key": secret, "end_user": _FAKE_KEY},
+            "messages": [
+                {"role": "user", "content": f"line\n{secret}\n\u00e9 {_FAKE_KEY}"},
+                {"arguments": json.dumps({"api_key": "tool-call-credential"})},
+                {"role": "tool", "content": "tool-call-credential"},
+            ],
+            "score": 1.5,
+        },
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    for setting, redacted in (("", False), ("0", False), ("1", True)):
+        monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", setting)
+        queue = tmp_path / f"queue-{setting}"
+        assert delivery.enqueue(request, queue).reason == "buffered"
+        assert delivery.enqueue(request, queue).reason == "already_buffered"
+        with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+            [(stored,)] = db.execute("SELECT body FROM deliveries")
+        if not redacted:
+            assert stored == body
+            continue
+        on_disk = b"".join(p.read_bytes() for p in queue.iterdir())
+        assert secret.encode() not in on_disk
+        assert b"tool-call-credential" not in on_disk
+        result = json.loads(stored)
+        assert result["session_id"] == identity
+        assert result["payload"]["metadata"]["end_user"] == _FAKE_KEY
+        marker = delivery._MARKER
+        content = result["payload"]["messages"][0]["content"]
+        assert content == f"line\n{marker}\n\u00e9 {marker}"
+        assert result["payload"]["score"] == 1.5
+
+
+def test_client_redaction_never_stores_a_body_it_cannot_read(
+    delivery, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", "1")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"{not json")
+    result = delivery.deliver(
+        request,
+        env={"SEDIMENT_DELIVERY_DIR": str(tmp_path / "q"), **os.environ},
+    )
+    assert (result.status, result.reason) == ("declined", "redaction_failed")
+    assert not (tmp_path / "q").exists()
+    clean = b'{"schema_version": 1,  "events": []}'
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", clean)
+    assert delivery._redact_body(request.body) is request.body

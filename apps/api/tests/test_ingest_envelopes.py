@@ -75,7 +75,12 @@ def test_envelope_schemas_are_closed() -> None:
     assert skipped["required"] == ["skipped", "reason"]
     assert skipped["properties"]["skipped"]["const"] is True
     assert otlp["properties"] == {}
-    assert events["required"] == ["stored", "duplicates", "skipped"]
+    assert events["required"] == [
+        "stored",
+        "duplicates",
+        "skipped",
+        "retryable_skips",
+    ]
     assert events["properties"]["stored"]["type"] == "integer"
     assert events["properties"]["duplicates"]["type"] == "integer"
     assert events["properties"]["skipped"]["type"] == "object"
@@ -181,9 +186,16 @@ def test_events_stored_duplicate_and_skipped_bodies(client: TestClient) -> None:
     )
     for response in (first, again):
         _assert_matches_spec("/v1/events", response)
-    assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert first.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert again.json() == {
         "stored": 0,
         "duplicates": 1,
         "skipped": {"unsupported_kind": 1},
+        # A newer server can add the kind. No other skip can change.
+        "retryable_skips": 1,
     }

@@ -703,9 +703,11 @@ def validate_installed_hooks(settings_path: Path, sediment: Path) -> list[str]:
     except (OSError, ValueError) as exc:
         return [f"installed transcript settings are unreadable ({exc})"]
     hooks = settings.get("hooks", {}) if isinstance(settings, dict) else {}
+    snapshot = f'"{sediment}" transcript snapshot --agent claude-code || true'
     expected = {
         "SessionEnd": f'"{sediment}" transcript --agent claude-code || true',
-        "PreToolUse": f'"{sediment}" transcript snapshot --agent claude-code || true',
+        "PreToolUse": snapshot,
+        "PostToolUse": snapshot,
     }
     errors: list[str] = []
     for event, expected_command in expected.items():
@@ -715,7 +717,8 @@ def validate_installed_hooks(settings_path: Path, sediment: Path) -> list[str]:
             for block in blocks
             if isinstance(block, dict)
             for hook in block.get("hooks", [])
-            if isinstance(hook, dict)
+            # The Attribution marker can share PostToolUse with the snapshot.
+            if isinstance(hook, dict) and "mark --tool" not in str(hook.get("command"))
         ]
         if commands != [expected_command]:
             errors.append(

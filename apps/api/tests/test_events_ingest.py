@@ -141,7 +141,12 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
 
     first = client.post("/v1/events", json=payload, headers=AUTH)
     assert first.status_code == 200
-    assert first.json() == {"stored": 5, "duplicates": 0, "skipped": {}}
+    assert first.json() == {
+        "stored": 5,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
 
     store = _store()
     [decision] = store.read_decisions(settings.org_id)
@@ -198,7 +203,12 @@ def test_all_five_event_kinds_store_and_dedup_idempotently(
 
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 0, "duplicates": 5, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 5,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert len(store.read_decisions(settings.org_id)) == 1
     assert len(store.read_edit_observations(settings.org_id)) == 1
     assert len(store.read_rejected_edits(settings.org_id)) == 1
@@ -224,11 +234,21 @@ def test_local_session_commit_observation_stores_without_push(
     )
     first = client.post("/v1/events", json=payload, headers=AUTH)
     assert first.status_code == 200
-    assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert first.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
 
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 1,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
 
     missing_identity = client.post(
         "/v1/events",
@@ -240,6 +260,7 @@ def test_local_session_commit_observation_stores_without_push(
         "stored": 0,
         "duplicates": 0,
         "skipped": {"invalid_event": 1},
+        "retryable_skips": 0,
     }
 
 
@@ -256,13 +277,23 @@ def test_undated_cursor_write_keeps_one_fact_without_a_synthetic_id(
         event.pop(name)
 
     first = client.post("/v1/events", json=_batch(event), headers=AUTH)
-    assert first.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert first.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     [retained] = _store().read_decisions(settings.org_id)
     assert (retained.occurred_at, retained.file_path) == (None, None)
     assert UUID(retained.decision_id)
 
     replay = client.post("/v1/events", json=_batch(event), headers=AUTH)
-    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 1,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert _store().read_decisions(settings.org_id) == [retained]
 
 
@@ -272,7 +303,12 @@ def test_reused_source_event_is_counted_apart_from_a_duplicate(
     event = _observation_event(source_event_id="event-1")
     changed = {**event, "applied_text": "another edit"}
     response = client.post("/v1/events", json=_batch(event), headers=AUTH)
-    assert response.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert response.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     response = client.post(
         "/v1/events",
         json=_batch(event, changed, _observation_event(source_event_id="event-2")),
@@ -282,6 +318,7 @@ def test_reused_source_event_is_counted_apart_from_a_duplicate(
         "stored": 1,
         "duplicates": 1,
         "skipped": {"source_event_conflict": 1},
+        "retryable_skips": 0,
     }
 
 
@@ -311,6 +348,7 @@ def test_untyped_reference_is_refused_never_guessed(
         "stored": 0,
         "duplicates": 0,
         "skipped": {"unsupported_call_ref": 2},
+        "retryable_skips": 0,
     }
 
 
@@ -359,6 +397,7 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
             EventSkipReason.OVERSIZED_TEXT.value: 2,
             EventSkipReason.UNSUPPORTED_KIND.value: 1,
         },
+        "retryable_skips": 1,
     }
     assert body["stored"] + body["duplicates"] + sum(body["skipped"].values()) == len(
         payload["events"]
@@ -371,7 +410,12 @@ def test_fail_soft_skips_invalid_items_without_dropping_valid_siblings(
 def test_empty_events_batch_returns_zero_counts(client: TestClient) -> None:
     resp = client.post("/v1/events", json=_batch(), headers=AUTH)
     assert resp.status_code == 200
-    assert resp.json() == {"stored": 0, "duplicates": 0, "skipped": {}}
+    assert resp.json() == {
+        "stored": 0,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
 
 
 @pytest.mark.parametrize(
@@ -521,6 +565,7 @@ def test_invalid_edit_context_preserves_valid_siblings(client, invalid_context):
         "stored": 2,
         "duplicates": 0,
         "skipped": {"invalid_event": 1},
+        "retryable_skips": 0,
     }
     assert len(_store().read_decisions(settings.org_id)) == 1
     [edit] = _store().read_edit_observations(settings.org_id)
@@ -557,6 +602,7 @@ def test_keyless_cursor_and_symmetric_deletion_context(client):
         "stored": 4,
         "duplicates": 0,
         "skipped": {"invalid_event": 1},
+        "retryable_skips": 0,
     }
     store = _store()
     assert (

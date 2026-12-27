@@ -30,11 +30,14 @@ from sediment_core import (
     SessionCommitObservation,
     DecisionVerdictKind,
 )
+from sediment_cli import transcript
 from sediment_core.postgres_schema import push_commits, pushes
 from sediment_derive import MirrorManager
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.ci_resolution import derive_ci_resolution_result
 from sediment_derive.repository_context import read_repository_context
+from sediment_derive.survival import derive_fate_result, latest_snapshots
+from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import build_derived_bundle
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
@@ -1193,3 +1196,65 @@ def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
     assert push.before_sha is None
     assert push.commit_shas == shas
     assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_client_extractions_replay_as_dated_evidence(postgres_store, tmp_path, seed):
+    """Two readings of a multi-file patch, a deletion and a repeated gesture."""
+    diff = "@@ -1,3 +1,2 @@\n a\n-gone\n c\n"
+    changes = {
+        "one.py": {"type": "add", "content": "alpha beta\n"},
+        "two.py": {"type": "update", "unified_diff": diff},
+        "three.py": {"type": "update", "unified_diff": "@@ -1 +0,0 @@\n-gone\n"},
+    }
+    patch = {"type": "patch_apply_end", "call_id": "call", "success": True}
+    entries = [
+        {"type": "session_meta", "payload": {"id": "s", "cwd": str(tmp_path)}},
+        {
+            "type": "event_msg",
+            "timestamp": "2026-08-28T21:35:56Z",
+            "payload": dict(patch, changes=changes),
+        },
+    ]
+    batches = []
+    for text in ("alpha beta\n", "replaced\n"):
+        for name in changes:
+            (tmp_path / name).write_text(text)
+        pairs = transcript.build_pairs(entries, "s", agent="codex")
+        batches.append(transcript.build_payload("s", pairs, agent="codex")["events"])
+    gesture = dict(
+        kind="developer_decision",
+        session_id="s",
+        agent_harness="codex",
+        verdict_kind="explicit_accept",
+    )
+    batches += [batches[0], [gesture], [gesture]]
+    Random(seed).shuffle(batches)
+
+    stored = 0
+    for events in batches:
+        result = validate_native_events(events, org_id="alpha")
+        assert not result.skips
+        receipts = postgres_store.store_session_facts(
+            [*result.decisions, *result.edit_observations],
+            source=AttestationSource.CLIENT,
+        )
+        stored += sum(receipt.stored for receipt in receipts)
+    # Redelivery adds nothing. Later readings and keyless gestures stay apart.
+    assert stored == 2 * len(changes) + 2
+    assert len(postgres_store.read_decisions("alpha")) == 2
+
+    observations = postgres_store.read_edit_observations("alpha")
+    latest = {item.file_path: item for item in latest_snapshots(observations)}
+    assert {item.observed_file_text for item in latest.values()} == {"replaced\n"}
+    located, unlocated = latest["two.py"], latest["three.py"]
+    assert (located.operation, located.removed_text) == ("delete", "gone\n")
+    assert (located.context_before, located.context_after) == ("a\n", "c")
+    assert (located.context_coverage, unlocated.context_coverage) == (
+        "partial",
+        "unknown",
+    )
+    # A deletion never scores as retained text.
+    fates = derive_fate_result(observations, four_gram_containment)
+    assert [(fate.score, fate.fate) for fate in fates.fates] == [(0.0, "deleted")]
+    assert fates.skipped == {"unsupported_operation": 2}

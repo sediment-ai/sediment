@@ -65,7 +65,7 @@ One part of an applied edit and the file contents at one later moment. A later r
 A retention score that a vendor measured and reported, with its metric and window. _Avoid:_ reading it as a decision or as human approval.
 
 ### External line counts (`external_lines_added` / `external_lines_removed`)
-Counts of lines changed outside agent edits during an observation window. Missing coverage leaves counts absent. _Avoid:_ "human edits" and "manual corrections". Never read absent as zero.
+Counts of lines changed outside agent edits during an observation window. The window opens when a hook reads the file after an edit. Missing coverage leaves counts absent. _Avoid:_ "human edits" and "manual corrections". Never read absent as zero.
 
 ### Rejected edit (`RejectedEdit`)
 One part of the proposed text of an edit that a developer refused. _Avoid:_ "failed edit", because a tool failure is not a refusal. Do not assume it is already a DPO rejected side.

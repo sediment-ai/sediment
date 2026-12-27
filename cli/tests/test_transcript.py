@@ -10,6 +10,7 @@ translator so the two ends of the contract can never drift apart.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from sediment_capture import validate_native_events
 from sediment_cli import transcript as mod
 from sediment_core import AgentHarness
 
@@ -432,7 +434,9 @@ def test_codex_shell_apply_patch_pairs_added_text_with_session_end_file(
     assert pair["file_path"] == "addition.py"
     assert pair["applied_text"] == "    return left + right"
     assert pair["observed_file_text"] == target.read_text(encoding="utf-8")
-    assert "return left - right" not in json.dumps(pair)
+    assert pair["removed_text"] == "    return left - right"
+    # Only a deletion sends the text around it.
+    assert "def add" not in json.dumps({**pair, "observed_file_text": ""})
 
 
 def test_codex_patch_requires_matching_session_and_success(
@@ -674,7 +678,15 @@ def test_codex_shell_patch_predicate_matches_the_decision_translator() -> None:
         "PATCH"
     )
     assert mod._codex_shell_patch(heredoc) == [
-        ("calc.py", "calc.py", "value = True", "replace")
+        (
+            "calc.py",
+            "calc.py",
+            {
+                "applied_text": "value = True",
+                "removed_text": "",
+                "operation": "replace",
+            },
+        )
     ]
     assert mod._codex_shell_patch("echo apply_patch <<'PATCH'") is None
     assert (
@@ -801,6 +813,7 @@ def test_cli_runs_session_end_and_snapshot(tmp_path: Path, capture_server) -> No
         ],
         input=json.dumps(
             {
+                "hook_event_name": "PreToolUse",
                 "session_id": "sess-shim",
                 "tool_use_id": "toolu-snapshot",
                 "tool_name": "Write",
@@ -999,7 +1012,7 @@ def test_pi_write_and_edit_pairs(tmp_path: Path) -> None:
     assert by_id["call-e"]["time_unix_nano"] == 1782578510649_000_000
 
 
-def test_pi_multi_span_edit_joins_new_texts(tmp_path: Path) -> None:
+def test_pi_multi_span_edit_keeps_each_span(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("final", encoding="utf-8")
     entries = [
@@ -1017,8 +1030,10 @@ def test_pi_multi_span_edit_joins_new_texts(tmp_path: Path) -> None:
         ),
         _pi_tool_result("call-e"),
     ]
-    [pair] = mod.build_pairs(entries, "sess-pi", agent="pi")
-    assert pair["applied_text"] == "b\nd"
+    pairs = mod.build_pairs(entries, "sess-pi", agent="pi")
+    assert [
+        (p["edit_part_index"], p["removed_text"], p["applied_text"]) for p in pairs
+    ] == [(0, "a", "b"), (1, "c", "d")]
 
 
 def test_pi_error_and_resultless_calls_excluded(tmp_path: Path) -> None:
@@ -1177,9 +1192,12 @@ def delta_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return cache
 
 
-def _snapshot(session_id, call_id, file_path, **tool_input) -> None:
+def _snapshot(
+    session_id, call_id, file_path, *, phase="PreToolUse", **tool_input
+) -> None:
     mod.cmd_snapshot(
         {
+            "hook_event_name": phase,
             "session_id": session_id,
             "tool_use_id": call_id,
             "tool_name": tool_input.pop("tool_name", "Edit"),
@@ -1188,13 +1206,19 @@ def _snapshot(session_id, call_id, file_path, **tool_input) -> None:
     )
 
 
+def _land(session_id, call_id, file_path, text, *, tool_name="Edit") -> None:
+    """Write the agent's own result, then run the hook that fires after it."""
+    file_path.write_text(text, encoding="utf-8")
+    _snapshot(session_id, call_id, file_path, phase="PostToolUse", tool_name=tool_name)
+
+
 def test_external_lines_counted_between_agent_edit_and_session_end(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\nc\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\nc\n", encoding="utf-8")  # the agent's edit lands
+    _land("sess-1", "toolu-1", target, "a\nB\nc\n")  # the agent's edit lands
     target.write_text("a\nB\nc\nd\ne\n", encoding="utf-8")  # something else appends
 
     entries = [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")]
@@ -1208,7 +1232,7 @@ def test_untouched_file_reports_zero_not_absent(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "a\nB\n")
 
     entries = [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")]
     [pair] = mod.build_pairs(entries, "sess-1", agent="claude-code")
@@ -1229,7 +1253,7 @@ def test_replacement_of_agent_lines_counts_both_sides(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("keep\nold\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="old", new_string="agent")
-    target.write_text("keep\nagent\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "keep\nagent\n")
     target.write_text("keep\nhand\nwritten\n", encoding="utf-8")
 
     entries = [
@@ -1246,9 +1270,9 @@ def test_second_agent_edit_closes_the_first_window(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "a\nB\n")
     _snapshot("sess-1", "toolu-2", target, old_string="B", new_string="C\nD")
-    target.write_text("a\nC\nD\n", encoding="utf-8")
+    _land("sess-1", "toolu-2", target, "a\nC\nD\n")
 
     entries = [
         _assistant_edit("toolu-1", str(target), "B"),
@@ -1264,15 +1288,37 @@ def test_second_agent_edit_closes_the_first_window(tmp_path: Path) -> None:
     assert (second["external_lines_added"], second["external_lines_removed"]) == (0, 0)
 
 
-def test_unpredictable_edit_opens_no_window(tmp_path: Path) -> None:
-    # A stale old_string means the call will not apply as described, so the
-    # post state cannot be predicted — omitted, never guessed.
+def test_edit_without_a_post_hook_opens_no_window(tmp_path: Path) -> None:
+    # Nothing read the file after the call, so its result is unknown.
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
-    _snapshot("sess-1", "toolu-1", target, old_string="not-in-the-file", new_string="B")
+    _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
+    target.write_text("a\nB\n", encoding="utf-8")
     entries = [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")]
     [pair] = mod.build_pairs(entries, "sess-1", agent="claude-code")
     assert "external_lines_added" not in pair
+
+
+def test_post_hashes_come_from_disk_not_from_the_tool_input(tmp_path: Path) -> None:
+    # The tool matched and wrote text that its input doesn't spell. Reading the
+    # result keeps the agent's own change out of the external counts.
+    target = tmp_path / "app.py"
+    target.write_text("say(\u201chi\u201d)\n", encoding="utf-8")
+    _snapshot("sess-1", "toolu-1", target, old_string='say("hi")', new_string="x")
+    _land("sess-1", "toolu-1", target, "say(\u201cbye\u201d)\nmore\n")
+    entries = [_assistant_edit("toolu-1", str(target), "x"), _tool_result("toolu-1")]
+    [pair] = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    assert (pair["external_lines_added"], pair["external_lines_removed"]) == (0, 0)
+
+
+def test_overlapping_edits_open_no_window() -> None:
+    # The second call read the file before the first call's result was read.
+    first = {**_snap("toolu-1", 1, "a\n", "a\nb\n"), "post_ts": 3}
+    second = {**_snap("toolu-2", 2, "a\n", "a\nb\nc\n"), "post_ts": 4}
+    deltas = mod.external_deltas(
+        [first, second], {"app.py": "a\nb\nc\n"}, {"toolu-1", "toolu-2"}
+    )
+    assert deltas == {"toolu-2": (0, 0)}
 
 
 def _snap(call_id, ts, pre, post, file_path="app.py"):
@@ -1299,9 +1345,9 @@ def test_rejected_calls_are_transparent_to_the_window_chain() -> None:
     assert "toolu-rejected" not in deltas
 
 
-def test_unpredictable_post_still_closes_the_previous_window() -> None:
-    # post opens a window, pre closes one — so a call whose post could not be
-    # predicted still bounds its predecessor.
+def test_unread_post_still_closes_the_previous_window() -> None:
+    # post opens a window, pre closes one — so a call whose post was never
+    # read still bounds its predecessor.
     snapshots = [
         _snap("toolu-1", 1, "a\n", "a\nb\n"),
         _snap("toolu-2", 2, "a\nb\nsneaked\n", None),
@@ -1342,7 +1388,7 @@ def test_counts_cross_pin_with_server_translator(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "a\nB\n")
     target.write_text("a\nB\nextra\n", encoding="utf-8")
 
     entries = [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")]
@@ -1365,7 +1411,7 @@ def test_deleted_file_counts_the_whole_removal(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "a\nB\n")
     target.unlink()
 
     entries = [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")]
@@ -1378,7 +1424,7 @@ def test_empty_file_snapshot_is_a_window_not_a_gap(tmp_path: Path) -> None:
     # A Write creating a file snapshots pre=[] — falsy, but a real state.
     target = tmp_path / "new.py"
     _snapshot("sess-1", "toolu-1", target, tool_name="Write", content="one\ntwo\n")
-    target.write_text("one\ntwo\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "one\ntwo\n", tool_name="Write")
 
     entries = [
         _assistant_edit("toolu-1", str(target), "one\ntwo\n", name="Write"),
@@ -1431,7 +1477,7 @@ def test_failed_post_keeps_the_snapshots(
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="b", new_string="B")
-    target.write_text("a\nB\nhand\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "a\nB\nhand\n")
     transcript = _write_transcript(
         tmp_path,
         [_assistant_edit("toolu-1", str(target), "B"), _tool_result("toolu-1")],
@@ -1459,10 +1505,11 @@ def test_rejected_edit_does_not_hide_a_later_external_change(tmp_path: Path) -> 
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-applied", target, old_string="b", new_string="B")
-    target.write_text("a\nB\n", encoding="utf-8")  # applied
+    _land("sess-1", "toolu-applied", target, "a\nB\n")  # applied
     _snapshot("sess-1", "toolu-rejected", target, old_string="B", new_string="NOPE")
     # rejected: the file is untouched by it
-    target.write_text("a\nB\nhand-written\n", encoding="utf-8")  # human fixes it
+    # human fixes it; no PostToolUse fires for a refused call
+    target.write_text("a\nB\nhand-written\n", encoding="utf-8")
 
     entries = [
         _assistant_edit("toolu-applied", str(target), "B"),
@@ -1484,9 +1531,9 @@ def test_dropped_pair_costs_its_file_the_counts(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-small", target, old_string="a", new_string="A")
-    target.write_text("A\n", encoding="utf-8")
+    _land("sess-1", "toolu-small", target, "A\n")
     _snapshot("sess-1", "toolu-big", target, old_string="A", new_string="B")
-    target.write_text("B\n", encoding="utf-8")
+    _land("sess-1", "toolu-big", target, "B\n")
 
     entries = [
         _assistant_edit("toolu-small", str(target), "A"),
@@ -1510,9 +1557,9 @@ def test_a_drop_on_one_file_leaves_other_files_covered(tmp_path: Path) -> None:
     good.write_text("a\n", encoding="utf-8")
     bad.write_text("z\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-good", good, old_string="a", new_string="A")
-    good.write_text("A\n", encoding="utf-8")
+    _land("sess-1", "toolu-good", good, "A\n")
     _snapshot("sess-1", "toolu-bad", bad, old_string="z", new_string="Z")
-    bad.write_text("Z\n", encoding="utf-8")
+    _land("sess-1", "toolu-bad", bad, "Z\n")
 
     entries = [
         _assistant_edit("toolu-good", str(good), "A"),
@@ -1534,7 +1581,7 @@ def test_missing_snapshot_never_blames_the_agents_own_next_edit(tmp_path: Path) 
     target = tmp_path / "app.py"
     target.write_text("a\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="a", new_string="A")
-    target.write_text("A\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "A\n")
     # edit 2 applies with NO snapshot recorded
     target.write_text("A\nagent-second-edit\n", encoding="utf-8")
 
@@ -1555,14 +1602,14 @@ def test_missing_snapshot_never_blames_the_agents_own_next_edit(tmp_path: Path) 
         assert "external_lines_added" not in pair, pair["tool_use_id"]
 
 
-def test_unpredictable_post_costs_its_file_the_counts(tmp_path: Path) -> None:
+def test_unread_post_costs_its_file_the_counts(tmp_path: Path) -> None:
     # An applied edit with no usable window is a hole like any other.
     target = tmp_path / "app.py"
     target.write_text("a\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-1", target, old_string="a", new_string="A")
-    target.write_text("A\n", encoding="utf-8")
-    _snapshot("sess-1", "toolu-2", target, old_string="gone-stale", new_string="B")
-    target.write_text("A\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-1", target, "A\n")
+    _snapshot("sess-1", "toolu-2", target, old_string="A", new_string="B")
+    target.write_text("A\nB\n", encoding="utf-8")  # no PostToolUse read
 
     entries = [
         _assistant_edit("toolu-1", str(target), "A"),
@@ -3019,7 +3066,7 @@ def test_multiedit_without_snapshot_does_not_hole_edit_counts(
     target.write_text("a\nb\n", encoding="utf-8")
     target.write_text("A\nb\n", encoding="utf-8")
     _snapshot("sess-1", "toolu-edit", target, old_string="b", new_string="B")
-    target.write_text("A\nB\n", encoding="utf-8")
+    _land("sess-1", "toolu-edit", target, "A\nB\n")
     target.write_text("A\nB\nhand\n", encoding="utf-8")
 
     entries = [
@@ -3056,7 +3103,7 @@ def test_edit_without_snapshot_still_holes_multiedit_counts(tmp_path: Path) -> N
         tool_name="MultiEdit",
         edits=[{"old_string": "a", "new_string": "A"}],
     )
-    target.write_text("A\nb\n", encoding="utf-8")
+    _land("sess-1", "toolu-multi", target, "A\nb\n")
     target.write_text("A\nB\n", encoding="utf-8")
 
     entries = [
@@ -3091,7 +3138,7 @@ def test_notebook_edit_never_holes_file_edit_counts(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     _snapshot("sess-1", "toolu-edit", py, old_string="a", new_string="A")
-    py.write_text("A\n", encoding="utf-8")
+    _land("sess-1", "toolu-edit", py, "A\n")
     py.write_text("A\nhand\n", encoding="utf-8")
 
     entries = [
@@ -3184,7 +3231,7 @@ def test_multiedit_failed_call_emits_nothing(tmp_path: Path) -> None:
     assert mod.extract_rejected_edits(entries) == []
 
 
-def test_multiedit_reject_collapses_under_parent_call_id(tmp_path: Path) -> None:
+def test_refused_multiedit_keeps_each_part(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     entries = [
         _assistant_multiedit(
@@ -3213,10 +3260,11 @@ def test_multiedit_reject_collapses_under_parent_call_id(tmp_path: Path) -> None
             },
         },
     ]
-    [rejected] = mod.extract_rejected_edits(entries)
-    assert rejected["tool_use_id"] == "toolu-rej"
-    assert rejected["proposed"] == "A\nB"
-    assert "edit_part_index" not in rejected
+    parts = mod.extract_rejected_edits(entries)
+    assert [
+        (p["tool_use_id"], p["edit_part_index"], p["removed_text"], p["proposed"])
+        for p in parts
+    ] == [("toolu-rej", 0, "a", "A"), ("toolu-rej", 1, "b", "B")]
 
 
 def test_notebook_edit_pairs_cell_source(tmp_path: Path) -> None:
@@ -3385,28 +3433,6 @@ def test_notebook_edit_insert_requires_unique_cell_match(tmp_path: Path) -> None
     assert mod.build_pairs(ambiguous, agent="claude-code") == []
 
 
-def test_multiedit_post_edit_text_applies_parts_in_order() -> None:
-    post = mod._post_edit_text(
-        "one two three",
-        "MultiEdit",
-        {
-            "edits": [
-                {"old_string": "one", "new_string": "1"},
-                {"old_string": "two", "new_string": "2", "replace_all": True},
-            ]
-        },
-    )
-    assert post == "1 2 three"
-    assert (
-        mod._post_edit_text(
-            "one",
-            "MultiEdit",
-            {"edits": [{"old_string": "missing", "new_string": "x"}]},
-        )
-        is None
-    )
-
-
 def test_multiedit_payload_ships_edit_part_index(tmp_path: Path) -> None:
     target = tmp_path / "app.py"
     target.write_text("a\nb\n", encoding="utf-8")
@@ -3484,3 +3510,179 @@ def test_same_message_retries_follow_block_order_instead_of_tool_id():
     for order in (iter(entries), reversed(entries)):
         [link] = mod.extract_retry_linkages(order)
         assert link["accepted_call_id"] == "toolu_accepted"
+
+
+def _claude_deletion(call_id, path, old, lines, *, hunks=None, **result):
+    call = _assistant_edit(call_id, str(path), "")
+    call["message"]["content"][0]["input"]["old_string"] = old
+    applied = _tool_result(call_id)
+    applied["toolUseResult"] = {
+        "structuredPatch": hunks or [{"lines": lines}],
+        **result,
+    }
+    return [call, applied]
+
+
+def _stored_edits(entries, agent="claude-code"):
+    """Send one extraction through the API's own validation."""
+    edits, rejected, _ = mod._parse_claude_transcript(entries, None)
+    pairs = (
+        mod._pair_edits(edits, None)
+        if agent == "claude-code"
+        else mod.build_pairs(entries, agent=agent)
+    )
+    payload = mod.build_payload("sess-1", pairs, agent=agent, rejected=rejected)
+    result = validate_native_events(payload["events"], org_id="acme")
+    assert not result.skips
+    return result, mod._unknown_evidence(payload["events"])
+
+
+def test_claude_deletion_ships_context_that_the_patch_proves(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("a\nc\n", encoding="utf-8")
+    # The tool also removed the line break after the named text.
+    entries = _claude_deletion("toolu-1", target, "b", [" a", "-b", " c"])
+    result, unknown = _stored_edits(entries)
+    [edit] = result.edit_observations
+    assert (edit.operation, edit.removed_text) == ("delete", "b\n")
+    assert (edit.context_before, edit.context_after) == ("a\n", "c")
+    assert edit.context_coverage == "partial"
+    assert edit.applied_text == ""
+    assert unknown["deletion_context"] == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no patch", "two hunks", "repeated span", "other change", "rendered tabs"],
+)
+def test_unproved_deletion_context_is_counted_unknown(tmp_path: Path, case) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("\ta\n" if case == "rendered tabs" else "a\n")
+    hunks = {
+        "no patch": [],
+        "two hunks": [{"lines": [" a", "-b"]}, {"lines": ["-b", " c"]}],
+        "repeated span": [{"lines": [" a", "-b", "-b", " c"]}],
+        "other change": [{"lines": [" a", "-b", "+B2", " c"]}],
+        "rendered tabs": [{"lines": ["    a", "-b", " c"]}],
+    }[case]
+    entries = _claude_deletion("toolu-1", target, "b", [])
+    entries[1]["toolUseResult"]["structuredPatch"] = hunks
+    result, unknown = _stored_edits(entries)
+    [edit] = result.edit_observations
+    assert edit.operation == "delete"
+    assert edit.removed_text.rstrip("\n") == "b"
+    assert (edit.context_before, edit.context_after) == (None, None)
+    assert edit.context_coverage == "unknown"
+    assert unknown["deletion_context"] == 1
+
+
+def test_deletion_context_is_bounded_on_both_sides(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("a\n", encoding="utf-8")
+    long = "\u00e9" * mod.MAX_CONTEXT_BYTES
+    lines = [f" {long}", "-b", f" {long}"]
+    result, _ = _stored_edits(_claude_deletion("toolu-1", target, "b", lines))
+    [edit] = result.edit_observations
+    for side in (edit.context_before, edit.context_after):
+        assert 0 < len(side.encode()) <= mod.MAX_CONTEXT_BYTES
+    assert edit.context_before.endswith("\u00e9\n")
+    assert edit.context_after.startswith("\u00e9")
+
+
+def test_oversized_removed_text_never_costs_the_observation(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("new", encoding="utf-8")
+    call = _assistant_edit("toolu-1", str(target), "new")
+    call["message"]["content"][0]["input"]["old_string"] = "x" * (
+        mod.MAX_TEXT_BYTES + 1
+    )
+    result, _ = _stored_edits([call, _tool_result("toolu-1")])
+    [edit] = result.edit_observations
+    assert edit.removed_text is None
+    assert edit.applied_text == "new"
+
+
+def test_claude_write_is_a_create_only_when_the_result_says_so(tmp_path: Path) -> None:
+    target = tmp_path / "new.py"
+    target.write_text("x\n", encoding="utf-8")
+    created = _tool_result("toolu-1")
+    created["toolUseResult"] = {"type": "create", "structuredPatch": []}
+    entries = [
+        _assistant_edit("toolu-1", str(target), "x\n", name="Write"),
+        created,
+        _assistant_edit("toolu-2", str(target), "x\n", name="Write"),
+        _tool_result("toolu-2"),
+    ]
+    result, _ = _stored_edits(entries)
+    assert [e.operation for e in result.edit_observations] == ["create", "replace"]
+
+
+def test_refusal_keeps_the_producer_event_id_across_extractions() -> None:
+    refusal = {**_reject_result("toolu-1"), "uuid": "entry-1"}
+    entries = [_assistant_edit("toolu-1", "/repo/app.py", "new"), refusal]
+    first, second = (_stored_edits(entries)[0].rejected_edits for _ in range(2))
+    assert [r.source_event_id for r in (*first, *second)] == ["entry-1", "entry-1"]
+
+    # One entry for two results names neither refusal.
+    shared = copy.deepcopy(refusal)
+    shared["message"]["content"] += _reject_result("toolu-2")["message"]["content"]
+    entries = [
+        _assistant_edit("toolu-1", "/repo/app.py", "new"),
+        _assistant_edit("toolu-2", "/repo/app.py", "new"),
+        shared,
+    ]
+    rejected = _stored_edits(entries)[0].rejected_edits
+    assert [r.source_event_id for r in rejected] == [None, None]
+
+
+def test_observation_never_borrows_the_edit_event_id(tmp_path: Path) -> None:
+    # One ID for two readings would make the second a conflict.
+    target = tmp_path / "app.py"
+    target.write_text("x", encoding="utf-8")
+    applied = {**_tool_result("toolu-1"), "uuid": "entry-1"}
+    entries = [_assistant_edit("toolu-1", str(target), "x"), applied]
+    [edit] = _stored_edits(entries)[0].edit_observations
+    assert edit.source_event_id is None
+    assert edit.observed_at is not None
+
+
+def test_undated_edit_is_counted_not_dated_by_receipt(tmp_path: Path, capsys) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("x", encoding="utf-8")
+    call = _assistant_edit("toolu-1", str(target), "x")
+    del call["timestamp"]
+    read = _assistant_edit("toolu-2", str(target), "x", name="Read")
+    del read["timestamp"]
+    assert mod.extract_edits([call, _tool_result("toolu-1"), read]) == []
+    assert capsys.readouterr().err.count("reason=event_time_unknown") == 1
+
+
+def test_pi_deletion_uses_the_recorded_patch(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("1\n3\n", encoding="utf-8")
+    result = _pi_tool_result("call-e")
+    result["message"]["details"] = {
+        "patch": "--- app.py\n+++ app.py\n@@ -1,3 +1,2 @@\n 1\n-2\n 3\n"
+    }
+    edits = [{"oldText": "2\n", "newText": ""}]
+    entries = [
+        _pi_header(),
+        _pi_tool_call("call-e", "edit", {"path": str(target), "edits": edits}),
+        result,
+    ]
+    [edit] = _stored_edits(entries, agent="pi")[0].edit_observations
+    assert (edit.operation, edit.removed_text) == ("delete", "2\n")
+    assert (edit.context_before, edit.context_after) == ("1\n", "3")
+    assert edit.edit_part_index is None
+
+
+def test_codex_removal_only_patch_is_a_deletion(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("1\n3\n", encoding="utf-8")
+    diff = "@@ -1,3 +1,2 @@\n 1\n-2\n 3\n"
+    entries = [
+        _codex_session("sess-codex", tmp_path),
+        _codex_patch("native", {"app.py": {"type": "update", "unified_diff": diff}}),
+    ]
+    [edit] = _stored_edits(entries, agent="codex")[0].edit_observations
+    assert (edit.operation, edit.removed_text) == ("delete", "2\n")
+    assert (edit.context_before, edit.context_after) == ("1\n", "3")

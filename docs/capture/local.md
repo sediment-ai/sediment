@@ -64,7 +64,8 @@ git config --local sediment.repositoryId '<numeric repository ID>'
 git config --get-regexp '^sediment\.repository'
 ```
 
-Check all three settings. Match `sediment.repositoryHost` to the operator's
+GitHub is the only supported provider. `sediment doctor .` names one that the
+server would decline. Check all three settings. Match `sediment.repositoryHost` to the operator's
 `SEDIMENT_GITHUB_HOST`. Without a recognizable origin, also set
 `git config sediment.repo owner/repo`.
 
@@ -102,8 +103,9 @@ contributed code.
 
 Start `claude` in the checkout. Restart existing Sessions to load telemetry
 that supplies file paths. `PostToolUse` in `~/.claude/settings.json` marks
-edits, writes, notebook edits and Bash. With transcripts, pre-edit snapshots
-help count external changes, including formatter edits. Sediment can also
+edits, writes, notebook edits and Bash. With transcripts, hooks before and
+after each edit hash the file to count external changes. A formatter that
+runs as another `PostToolUse` hook can count as part of the edit. Sediment can also
 record Rejected edits and Retry linkages.
 
 ### Codex
@@ -130,7 +132,7 @@ If the roots point to different repositories, the hook skips the Session mark.
 
 ### pi
 
-Use pi 0.84.1+ with Node 24.5–24.x or 22.20–22.x. Check the extension in
+Use pi 0.84.1+ with Node 22.20 or later. Check the extension in
 `~/.pi/agent/settings.json`. Run `pi` or, for a managed gateway,
 `pi --provider sediment --model '<model ID>'`. Successful and failed `edit`
 and `write` calls mark Sessions.
@@ -171,7 +173,9 @@ covers first-party deliveries only. It cannot replay vendor OTLP logs.
 
 ## Opt in to transcript capture
 
-`--transcripts` sends applied text and observed file contents at Session end.
+`--transcripts` sends applied and removed text and observed file contents at
+Session end. For deletions it also sends up to 4 KiB of text on each side.
+After an upgrade, reinstall with the flag to add the post-edit hook.
 Reinstall with the flag, reload `env.sh` and restart the agent. With `--no-env`,
 supply `SEDIMENT_EVENTS_ENDPOINT` and `SEDIMENT_INGEST_TOKEN`, plus
 `SEDIMENT_PI_TRANSCRIPTS=1` for pi. Full model exchanges require
@@ -234,8 +238,12 @@ retention.
 With consent, set `SEDIMENT_DELIVERY_DIR` to the same absolute path for
 sender and worker. Let the sender create the private directory on persistent
 encrypted storage. Queued payloads can contain credentials and code. This
-buffer covers commit observations, pi decisions, transcripts and LiteLLM
-callbacks. Check native telemetry, Cursor hooks and webhooks separately.
+buffer covers commit observations, Cursor and pi decisions, transcripts and
+LiteLLM callbacks. Check native telemetry and webhooks separately.
+
+To replace recognized credentials before a payload is stored, also set
+`SEDIMENT_DELIVERY_REDACT=1`. Redaction can miss secrets, so keep the storage
+private. Training skips messages that contain a replaced credential.
 
 - Run `sediment delivery replay --watch` as the sender under a supervisor.
   In a foreground test, press Ctrl+C to stop after the current request.
@@ -249,6 +257,10 @@ callbacks. Check native telemetry, Cursor hooks and webhooks separately.
   directory access. For blocked entries, fix credentials or API errors,
   stop the worker and run `sediment delivery replay --retry-blocked` until
   none remain. Restart the worker.
+- If receipts count `invalid_record`, the server rejected every event in a
+  payload, or the stored copy failed its checksum. Replay doesn't retry
+  either one. For a rejection, find the reasons in the sender's
+  `delivery_rejected` log line and upgrade the client or fix its settings.
 - Before upgrading, drain with the old CLI and stop replay. Use a new
   directory when moving from buffer version 1 to 2.
 

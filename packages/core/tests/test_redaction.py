@@ -738,3 +738,36 @@ def test_clone_url_without_userinfo_is_unchanged(clone_url: str) -> None:
 
     assert redacted == push
     assert counts == Counter()
+
+
+def test_sender_redaction_leaves_an_audited_change() -> None:
+    # A sender that redacts before it buffers sends the marker and no audit.
+    fact = _inference_call(
+        input_messages=[
+            InferenceMessage(role="user", parts=[TextPart(content="untouched")]),
+            InferenceMessage(
+                role="user",
+                parts=[TextPart(content=f"key {REDACTION_MARKER} {REDACTION_MARKER}")],
+            ),
+        ],
+        output_messages=[
+            InferenceMessage(
+                role="assistant",
+                parts=[
+                    ToolCallPart(
+                        id="t", name="Write", arguments={"a": [REDACTION_MARKER]}
+                    )
+                ],
+            )
+        ],
+        raw={"echo": REDACTION_MARKER},
+    )
+    redacted, _ = redact_fact(fact)
+    assert redacted.input_messages == fact.input_messages
+    assert [(e.location, e.count) for e in redacted.ingest_transformations] == [
+        ("/input_messages/1/parts/0/content", 2),
+        ("/output_messages/0/parts/0/arguments", 1),
+    ]
+    again, counts = redact_fact(redacted)
+    assert again == redacted
+    assert not counts

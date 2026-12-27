@@ -46,9 +46,9 @@ _BLOCK = re.compile(rf"{HOOK_BLOCK_BEGIN}(.*?)# <<< sediment-attribution <<<\n?"
 _SHELL = re.compile(
     r"^#!\s*(?:\S*/)?(?:env\s+(?:-\S+\s+)*(?:\S*/)?)?(?:ba|da|a|k|z)?sh(?:\s|$)"
 )
-_LEGACY = ("prepare-commit-msg", "pre-push")
 
 CLAUDE_MATCHER = "Edit|MultiEdit|Write|NotebookEdit|Bash"
+_SNAPSHOT_MATCHER = "Edit|Write|MultiEdit"
 _MODULE = " -m sediment_cli.transcript "
 _STRICT = ConfigDict(strict=True, hide_input_in_errors=True)
 _OBJECT = TypeAdapter(dict[str, object], config=_STRICT)
@@ -57,18 +57,23 @@ _CLAUDE_DIR = "/Library/Application Support/ClaudeCode"
 _MANAGED = Path(_CLAUDE_DIR if sys.platform == "darwin" else "/etc/claude-code")
 _MANAGED /= "managed-settings.json"
 _PI_PATHS = (_PACKAGE / "_pi", _PACKAGE.parents[1] / "shims/pi")
-type Event = Literal["PostToolUse", "SessionEnd", "PreToolUse", "cursor", "pi"]
+type Event = Literal[
+    "PostToolUse", "SessionEnd", "PreToolUse", "PostSnapshot", "cursor", "pi"
+]
 type Edit = Literal["install", "remove"]
 type Action = Edit | Literal["check"]
 _EVENTS = {
     "PostToolUse": ("hook", "mark --tool "),
     "SessionEnd": ("transcript hook", "transcript --agent "),
     "PreToolUse": ("snapshot hook", "transcript snapshot --agent "),
+    # A second PostToolUse hook, beside the marker.
+    "PostSnapshot": ("post-edit snapshot hook", "transcript snapshot --agent "),
     "cursor": ("hooks", ""),
     "pi": ("extension", ""),
 }
 _LOGIN = "run sediment login <url> --capture --with-token"
 _DELIVERY = "SEDIMENT_DELIVERY_DIR"
+_REDACT = "SEDIMENT_DELIVERY_REDACT"
 _PI = "SEDIMENT_PI_TRANSCRIPTS"
 _ENDPOINT = "SEDIMENT_EVENTS_ENDPOINT"
 _INGEST = "SEDIMENT_INGEST_TOKEN"
@@ -234,6 +239,10 @@ def _is_our_hook(h: object) -> TypeGuard[_Command]:
     return isinstance(cmd, str) and bool(_OWNED.search(cmd.replace("\\", "/")))
 
 
+def _marks(command: str) -> bool:
+    return "mark --tool " in command
+
+
 @dataclass
 class Agent:
     name: Literal["claude-code", "codex", "cursor", "pi"]
@@ -267,10 +276,13 @@ class Agent:
             for blocks in (v for v in hooks.values() if isinstance(v, list)):
                 blocks[:] = filter(_keep, blocks)
             return bool(hooks)
-        blocks = _LIST.validate_python(hooks.get(self.event, []))
+        event = "PostToolUse" if self.event == "PostSnapshot" else self.event
+        blocks = _LIST.validate_python(hooks.get(event, []))
         groups = (b.get("hooks") for b in blocks if isinstance(b, dict))
-        ours = [h for g in groups if isinstance(g, list) for h in g if _is_our_hook(h)]
+        owned = [h for g in groups if isinstance(g, list) for h in g if _is_our_hook(h)]
         args = _EVENTS[self.event][1] + self.name
+        # The marker and the snapshot share PostToolUse. Neither replaces the other.
+        ours = [h for h in owned if _marks(h["command"]) == _marks(args)]
         if action == "check":
             cmds = (h["command"] for h in ours)
             target = " " + args
@@ -280,7 +292,7 @@ class Agent:
         if not ours:
             entry = dict(type="command", command=command)
             match = {"matcher": self.matcher} if self.matcher else {}
-            hooks[self.event] = [*blocks, {**match, "hooks": [entry]}]
+            hooks[event] = [*blocks, {**match, "hooks": [entry]}]
         for h in ours:
             h["command"] = command
         return bool(ours)
@@ -288,7 +300,8 @@ class Agent:
     def check(self, selected: bool = False, transcripts: bool = False) -> Finding:
         label = self.label
         paths = (*self.managed, self.path)
-        optional = self.event in ("PreToolUse", "SessionEnd") and not transcripts
+        opt_in = ("PreToolUse", "PostSnapshot", "SessionEnd")
+        optional = self.event in opt_in and not transcripts
         try:
             if not any(p.parent.exists() for p in paths):
                 _require(optional or not selected, "not detected")
@@ -380,7 +393,8 @@ def _agents() -> tuple[Agent, ...]:
         Agent("pi", home / ".pi/agent/settings.json", "pi"),
         Agent("claude-code", claude, "SessionEnd", managed=managed),
         Agent("codex", codex, "SessionEnd"),
-        Agent("claude-code", claude, "PreToolUse", "Edit|Write|MultiEdit", managed),
+        Agent("claude-code", claude, "PreToolUse", _SNAPSHOT_MATCHER, managed),
+        Agent("claude-code", claude, "PostSnapshot", _SNAPSHOT_MATCHER, managed),
     )
 
 
@@ -420,7 +434,8 @@ def _env_files() -> dict[Path, str]:
 def cmd_install_env(user_id: str | None, transcripts: bool = False) -> str:
     saved: dict[str, str] = {}
     with suppress(FileNotFoundError):
-        saved = git._read_env_file(git.ENV_FILE.expanduser(), (_DELIVERY, _PI))
+        keys = (_DELIVERY, _REDACT, _PI)
+        saved = git._read_env_file(git.ENV_FILE.expanduser(), keys)
     directory = os.getenv(_DELIVERY, saved.get(_DELIVERY, "")).strip()
     _require(not re.search(r"[\0\r\n]", directory), "delivery enrollment is invalid")
     if not (cfg := _capture_credentials()):
@@ -438,6 +453,7 @@ def cmd_install_env(user_id: str | None, transcripts: bool = False) -> str:
         OTEL_RESOURCE_ATTRIBUTES=user_id and f"user.id={user_id}",
         SEDIMENT_PI_TRANSCRIPTS="1" if transcripts or saved.get(_PI) == "1" else None,
         SEDIMENT_DELIVERY_DIR=directory,
+        SEDIMENT_DELIVERY_REDACT=os.getenv(_REDACT, saved.get(_REDACT, "")),
     )
     try:
         delivery.configured_destination("events", {_ENDPOINT: url})
@@ -543,7 +559,14 @@ def _doctor_repository(path: Path) -> Finding:
     name = f"repository[{path}]"
     try:
         if git._resolve_repo_slug(path):
-            git._stamp_settings(path)
+            _, identity = git._stamp_settings(path)
+            # Deferred: core imports the database driver.
+            from sediment_core import ForgeProvider
+
+            if (provider := identity["repository_provider"]) not in ForgeProvider:
+                supported = ", ".join(ForgeProvider)
+                detail = f"provider {provider} is unsupported. Use {supported}."
+                return "info", name, detail
             return "ok", name, "name and identity configured for commit observations"
     except git._Miss:
         return (
@@ -872,12 +895,7 @@ def doctor(
 def uninstall(repo: str, agents: bool) -> int:
     path = Path(repo).resolve()
     if git._git_dir(path) and (hooks := git._hooks_dir(path)):
-        removed = [
-            name
-            for name in ("post-commit", *_LEGACY)
-            if _remove_hook_block(hooks / name)
-        ]
-        if removed:
+        if _remove_hook_block(hooks / "post-commit"):
             print(ui.success(f"removed git hooks from {ui.path(hooks)}"))
         else:
             print("No Sediment Git hooks to remove.")
@@ -1037,8 +1055,6 @@ def install(
             print(ui.success(message))
         if _install_hook_block(hooks / "post-commit", _script_invocation("stamp")):
             print(ui.success(f"installed post-commit in {ui.path(hooks)}"))
-        for name in _LEGACY:
-            _remove_hook_block(hooks / name)
         directory = _enroll(not no_agents, not no_env, user_id, transcripts)
     except (tomllib.TOMLDecodeError, UnicodeError, OSError, RuntimeError, ImportError):
         return ui.fail("check file permissions and Codex TOML")

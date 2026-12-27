@@ -361,10 +361,26 @@ def _storable_json(value: object, counts: Counter[TransformationReason]) -> obje
     return value
 
 
-class _Audit:
-    """Collect transformations by safe location, with one total for the log."""
+def _count_markers(value: object) -> int:
+    if isinstance(value, str):
+        return value.count(REDACTION_MARKER)
+    if isinstance(value, dict):
+        return sum(map(_count_markers, value.values()))
+    if isinstance(value, (list, tuple)):
+        return sum(map(_count_markers, value))
+    return 0
 
-    def __init__(self) -> None:
+
+class _Audit:
+    """Collect transformations by safe location, with one total for the log.
+
+    A sender can redact content before it stores or sends it (ADR 0017). The
+    marker is the only trace of that, so ``content`` records one that no earlier
+    pass explains. Training then excludes the text like any other changed text.
+    """
+
+    def __init__(self, earlier: Iterable[IngestTransformation] = ()) -> None:
+        self.explained = {item.location for item in earlier}
         self.entries: list[IngestTransformation] = []
         self.totals: Counter[TransformationReason] = Counter()
 
@@ -382,6 +398,11 @@ class _Audit:
             for reason in TransformationReason
             if counts[reason]
         )
+
+    def content(self, location: str, value: object) -> None:
+        if location not in self.explained and (found := _count_markers(value)):
+            reason = TransformationReason.STRUCTURED_CREDENTIAL
+            self.record(location, Counter({reason: found}))
 
     def text(
         self,
@@ -419,6 +440,8 @@ def _transform_message(
     for index, part in enumerate(message.parts):
         path = f"{location}/parts/{index}"
         updates: dict[str, object]
+        for name in ("content", "arguments", "arguments_raw", "result"):
+            audit.content(f"{path}/{name}", getattr(part, name, None))
         if isinstance(part, (TextPart, ReasoningPart)):
             updates = {"content": audit.text(f"{path}/content", part.content, redact)}
         elif isinstance(part, ToolCallPart):
@@ -512,7 +535,7 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
     The copy's ``ingest_transformations`` says where each change happened. A
     second pass over a stored Fact changes and records nothing.
     """
-    audit = _Audit()
+    audit = _Audit(fact.ingest_transformations)
     updates: dict[str, object]
     if isinstance(fact, Push):
         updates = {
@@ -537,6 +560,7 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
             fields = ("proposed", "removed_text", "context_before", "context_after")
         for name in fields:
             if (value := getattr(fact, name)) is not None:
+                audit.content(f"/{name}", value)
                 updates[name] = audit.text(f"/{name}", value, _redact_text)
     updates["ingest_transformations"] = [*fact.ingest_transformations, *audit.entries]
     return cast(FactT, fact.model_copy(update=updates)), audit.totals

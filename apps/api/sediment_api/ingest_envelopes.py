@@ -84,3 +84,13 @@ class EventsIngestResponse:
             )
         ),
     ]
+    retryable_skips: Annotated[
+        int,
+        Field(
+            ge=0,
+            description=(
+                "Skipped events that the same request could store after a server "
+                "upgrade. The other skips are final, so don't resend them"
+            ),
+        ),
+    ]

@@ -833,14 +833,19 @@ def test_stamp_unconfigured_or_unresolved_repo_skips_softly(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "status"),
     [
-        b'{"stored":0,"duplicates":0,"skipped":1}',
-        b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1}}',
+        (b'{"stored":0,"duplicates":0,"skipped":1}', "pending"),
+        (b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1}}', "pending"),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1},'
+            b'"retryable_skips":0}',
+            "declined",
+        ),
     ],
 )
 def test_stamp_keeps_markers_when_every_event_is_skipped(
-    tmp_path: Path, cursor_decision_endpoint: str, body: bytes
+    tmp_path: Path, cursor_decision_endpoint: str, body: bytes, status: str
 ) -> None:
     repo = make_repo(tmp_path / "r")
     mark(repo, session="sess-skipped")
@@ -854,8 +859,63 @@ def test_stamp_keeps_markers_when_every_event_is_skipped(
     assert marker_file(repo).exists()
     assert "observation-skipped" in result.stderr
     [logged] = [e for e in log_entries(repo) if e["event"] == "observation-skipped"]
-    assert logged["delivery_status"] == "pending"
+    assert logged["delivery_status"] == status
     assert logged["session_ids"] == "sess-skipped"
+
+
+@pytest.mark.parametrize(
+    ("provider", "sent"),
+    [("github", True), (" GitHub ", True), ("gitlab", True), ("git/hub", False)],
+)
+def test_stamp_leaves_the_supported_providers_to_the_server(
+    tmp_path: Path, cursor_decision_endpoint: str, provider: str, sent: bool
+) -> None:
+    repo = make_repo(tmp_path / "r")
+    git(repo, "config", "sediment.repositoryProvider", provider)
+    mark(repo)
+    result = run_cli(
+        ["stamp"],
+        cwd=repo,
+        extra_env={"SEDIMENT_EVENTS_ENDPOINT": cursor_decision_endpoint},
+    )
+    assert result.returncode == 0, result.stderr
+    if not sent:
+        assert "stamp_repository_identity_unresolved" in result.stderr
+        assert _CursorDecisionCapture.requests == []
+        return
+    [(_, _, body)] = _CursorDecisionCapture.requests
+    [event] = body["events"]
+    assert event["repository_provider"] == provider.strip().lower()
+    assert "source_push_id" not in event
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_cursor_decision_survives_an_outage_in_the_buffer(
+    tmp_path: Path, managed: bool
+) -> None:
+    from sediment_cli import delivery
+
+    repo = make_repo(tmp_path / "r")
+    queue = tmp_path / "queue"
+    env = {
+        "SEDIMENT_EVENTS_ENDPOINT": "http://127.0.0.1:9",
+        "SEDIMENT_INGEST_TOKEN": "cursor-token",
+        "SEDIMENT_DELIVERY_DIR": str(queue),
+    }
+    args = ["cursor-hook"]
+    if managed:
+        env_file = tmp_path / "env.sh"
+        env_file.write_text("".join(f"export {k}={v}\n" for k, v in env.items()))
+        args += ["--env-file", str(env_file)]
+    result = run_cli(
+        args,
+        cwd=repo,
+        stdin=json.dumps(_cursor_payload(repo)),
+        extra_env={} if managed else env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "delivery failed" not in result.stderr
+    assert delivery.status(queue)["pending"] == 1
 
 
 @pytest.mark.parametrize(
@@ -1274,21 +1334,19 @@ def test_stamp_dedupes_duplicate_markers(
     assert events[0]["session_id"] == "sess-dup"
 
 
-def test_uninstall_removes_legacy_hooks_and_keeps_foreign_lines(tmp_path: Path) -> None:
+def test_install_and_uninstall_touch_only_post_commit(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r")
     hooks = hooks_dir(repo)
     hooks.mkdir(exist_ok=True)
+    foreign = "#!/bin/sh\necho keep-me\n"
     for name in ("prepare-commit-msg", "pre-push"):
-        (hooks / name).write_text(
-            "#!/bin/sh\necho keep-me\n# >>> sediment-attribution >>>\necho old\n# <<< sediment-attribution <<<\n"
-        )
+        (hooks / name).write_text(foreign)
     run_cli(["install", str(repo), "--no-agents"], cwd=repo)
-    for name in ("prepare-commit-msg", "pre-push"):
-        content = (hooks / name).read_text()
-        assert "keep-me" in content
-        assert "sediment-attribution" not in content
+    assert "sediment-attribution" in (hooks / "post-commit").read_text()
     run_cli(["uninstall", str(repo)], cwd=repo)
     assert "sediment-attribution" not in (hooks / "post-commit").read_text()
+    for name in ("prepare-commit-msg", "pre-push"):
+        assert (hooks / name).read_text() == foreign
 
 
 def test_uninstall_keeps_foreign_hook_sharing_our_block(tmp_path: Path) -> None:
@@ -2419,6 +2477,17 @@ def test_install_no_agents_help_names_every_supported_agent(tmp_path: Path) -> N
     assert "Claude Code, Codex, Cursor, and pi" in " ".join(result.stdout.split())
 
 
+def test_doctor_names_a_provider_that_the_server_would_decline(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    repo = installed_repo(tmp_path, home)
+    name = f"repository[{repo}]"
+    assert findings(doctor(repo, home, str(repo)))[name].startswith("ok")
+    git(repo, "config", "sediment.repositoryProvider", "gitlab")
+    finding = findings(doctor(repo, home, str(repo)))[name]
+    assert finding.startswith("info")
+    assert "gitlab is unsupported" in finding and "github" in finding
+
+
 def test_doctor_does_not_fail_for_an_agent_this_machine_lacks(tmp_path: Path) -> None:
     # install skips an undetected agent, so doctor must not call the
     # same machine broken — otherwise every Codex-less laptop exits 1 and
@@ -2648,6 +2717,7 @@ def test_doctor_with_no_repo_args_runs_machine_checks_only(tmp_path: Path) -> No
         "claude-code hook",
         "claude-code transcript hook",
         "claude-code snapshot hook",
+        "claude-code post-edit snapshot hook",
         "codex hook",
         "codex transcript hook",
         "cursor hooks",
@@ -3411,10 +3481,22 @@ def test_transcripts_flag_installs_snapshot_hook(tmp_path: Path) -> None:
     assert block["matcher"] == "Edit|Write|MultiEdit"
     assert "-m sediment_cli.transcript" in hook["command"]
     assert hook["command"].endswith("transcript snapshot --agent claude-code || true")
+    # The marker and the snapshot share PostToolUse. A reinstall keeps both.
+    for _ in range(2):
+        marker, post = settings["hooks"]["PostToolUse"]
+        assert "mark --tool claude-code" in marker["hooks"][0]["command"]
+        assert marker["matcher"] == capture.CLAUDE_MATCHER
+        assert post == block
+        run_cli(["install", str(repo), "--transcripts"], cwd=repo, extra_env=env)
+        settings = json.loads((home / ".claude" / "settings.json").read_text())
+    checks = findings(run_cli(["doctor"], cwd=repo, extra_env=env))
+    assert "present" in checks["claude-code hook"]
+    assert "present" in checks["claude-code post-edit snapshot hook"]
 
     run_cli(["uninstall", str(repo), "--agents"], cwd=repo, extra_env=env)
     settings = json.loads((home / ".claude" / "settings.json").read_text())
     assert settings["hooks"]["PreToolUse"] == []
+    assert settings["hooks"]["PostToolUse"] == []
 
 
 def test_transcript_fallback_is_independent_of_agent_repository(tmp_path):

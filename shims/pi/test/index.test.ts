@@ -58,18 +58,14 @@ test("the extension declines unsupported Node runtimes before registering captur
       "20.19.0",
       "22.17.0",
       "22.19.0",
-      "23.9.0",
-      "24.4.0",
-      "25.9.0",
-      "26.4.0",
-      "24.0.0-nightly",
+      "",
     ]) {
       Object.defineProperty(process.versions, "node", { ...version, value: node });
       const events: string[] = [];
       sedimentPi({ on: (event: string) => { events.push(event); } });
       assert.deepEqual(events, [], `Node ${node} must not enroll capture`);
     }
-    assert.equal(errors.length, 8);
+    assert.equal(errors.length, 4);
     assert.ok(errors.every((message) => message.includes("unsupported Node")));
   } finally {
     Object.defineProperty(process.versions, "node", version);
@@ -77,13 +73,15 @@ test("the extension declines unsupported Node runtimes before registering captur
   }
 });
 
-test("the extension accepts Node floors that ship OpenSSL 3.5", () => {
+test("the extension accepts every Node release from the floor", () => {
   const version = Object.getOwnPropertyDescriptor(process.versions, "node")!;
   const originalError = console.error;
   const errors: string[] = [];
   console.error = (message: string) => { errors.push(message); };
   try {
-    for (const node of ["22.20.0", "24.5.0"]) {
+    for (const node of [
+      "22.20.0", "23.0.0", "24.1.0", "24.5.0", "25.9.0", "26.4.0", "24.0.0-nightly",
+    ]) {
       Object.defineProperty(process.versions, "node", { ...version, value: node });
       const events: string[] = [];
       sedimentPi({ on: (event: string) => { events.push(event); } });
@@ -102,6 +100,9 @@ test("the extension accepts Node floors that ship OpenSSL 3.5", () => {
 test("authenticated decision capture rejects redirects", async () => {
   const previousEndpoint = process.env.SEDIMENT_EVENTS_ENDPOINT;
   const previousToken = process.env.SEDIMENT_INGEST_TOKEN;
+  // An enrolled developer machine would queue this record in its real buffer.
+  const previousDirectory = process.env.SEDIMENT_DELIVERY_DIR;
+  delete process.env.SEDIMENT_DELIVERY_DIR;
   const originalFetch = globalThis.fetch;
   const requests: RequestInit[] = [];
   process.env.SEDIMENT_EVENTS_ENDPOINT = "https://ingest.example.com";
@@ -136,6 +137,7 @@ test("authenticated decision capture rejects redirects", async () => {
     assert.equal(requests[0]?.redirect, "error");
   } finally {
     globalThis.fetch = originalFetch;
+    if (previousDirectory !== undefined) process.env.SEDIMENT_DELIVERY_DIR = previousDirectory;
     if (previousEndpoint === undefined) delete process.env.SEDIMENT_EVENTS_ENDPOINT;
     else process.env.SEDIMENT_EVENTS_ENDPOINT = previousEndpoint;
     if (previousToken === undefined) delete process.env.SEDIMENT_INGEST_TOKEN;

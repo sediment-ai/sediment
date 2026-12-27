@@ -315,7 +315,12 @@ def test_native_edit_observation_to_fact(client: TestClient) -> None:
     }
     resp = client.post("/v1/events", json=payload, headers=_auth())
     assert resp.status_code == 200
-    assert resp.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert resp.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     [observation] = _store().read_edit_observations(settings.org_id)
     assert (observation.session_id, observation.call_ref_id) == ("sess-eo", "toolu-eo")
     assert (observation.applied_text, observation.observed_file_text) == (
@@ -324,7 +329,12 @@ def test_native_edit_observation_to_fact(client: TestClient) -> None:
     )
     replay = client.post("/v1/events", json=payload, headers=_auth())
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 1,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert len(_store().read_edit_observations(settings.org_id)) == 1
 
 
@@ -361,7 +371,12 @@ def test_native_rejected_edit_to_fact(client: TestClient) -> None:
     }
     resp = client.post("/v1/events", json=payload, headers=_auth())
     assert resp.status_code == 200
-    assert resp.json() == {"stored": 2, "duplicates": 0, "skipped": {}}
+    assert resp.json() == {
+        "stored": 2,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     [rejected] = _store().read_rejected_edits(settings.org_id)
     assert (rejected.session_id, rejected.call_ref_id) == ("sess-mix", "toolu-refused")
     assert rejected.proposed == "def worse(): ..."
@@ -370,7 +385,12 @@ def test_native_rejected_edit_to_fact(client: TestClient) -> None:
 
     replay = client.post("/v1/events", json=payload, headers=_auth())
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 0, "duplicates": 2, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 2,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert len(_store().read_rejected_edits(settings.org_id)) == 1
 
 
@@ -393,7 +413,12 @@ def test_native_retry_linkage_to_fact_and_redelivery(client: TestClient) -> None
 
     resp = client.post("/v1/events", json=payload, headers=_auth())
     assert resp.status_code == 200
-    assert resp.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
+    assert resp.json() == {
+        "stored": 1,
+        "duplicates": 0,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     [linkage] = _store().read_retry_linkages(settings.org_id)
     assert linkage.session_id == "sess-retry"
     assert linkage.rejected_call_id == "toolu-rejected"
@@ -403,7 +428,12 @@ def test_native_retry_linkage_to_fact_and_redelivery(client: TestClient) -> None
 
     replay = client.post("/v1/events", json=payload, headers=_auth())
     assert replay.status_code == 200
-    assert replay.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
+    assert replay.json() == {
+        "stored": 0,
+        "duplicates": 1,
+        "skipped": {},
+        "retryable_skips": 0,
+    }
     assert len(_store().read_retry_linkages(settings.org_id)) == 1
 
 

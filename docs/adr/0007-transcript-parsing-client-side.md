@@ -43,11 +43,43 @@ typed call reference, `tool_name`, `operation`, `file_path` and
 - `operation` is `create`, `replace`, `delete` or `rename`. A write whose source
   doesn't say whether the file existed is a `replace`.
 - `removed_text` holds the text that the edit replaced, when the source has it.
+  A replacement with nothing in its place is a `delete`. The extractor omits
+  removed text over 256 KiB and keeps the rest of the event.
 - `context_before` and `context_after` hold at most 4 KiB of surrounding text
   each. `context_coverage` says whether that context is `complete`, `partial` or
   `unknown`. `unknown` says nothing about the file.
+- `source_event_id` names a refusal by the ID of its transcript entry, when that
+  entry holds one result. An Edit observation has none. The extractor makes the
+  reading, and the edit's own ID would turn a second reading into a conflict.
 - `observed_at` dates one reading of the file. A later reading is another Fact.
   Derivations score the latest reading of each part.
+
+### Deletion context
+
+The extractor sends context only with a deletion. It comes from the patch that the
+harness recorded: `structuredPatch` for Claude Code, `details.patch` for pi and the
+diff for Codex. A span counts only when removing it from the patch's old text gives
+exactly the new text. This check doesn't depend on how a tool matches text.
+
+Context from a patch is always `partial`, because a patch doesn't say where the
+file ends. Several hunks, a repeated span or a patch that disagrees leave coverage
+`unknown`. So does a file indented with tabs in Claude Code, whose patches can show
+tabs as spaces. `emission_summary` on stderr counts deletions without context and
+observations without external line counts under `unknown_evidence`. An edit without
+a source time is skipped and reported as `event_time_unknown`.
+
+### External line counts
+
+Two Claude Code hooks hash the file's lines, before and after each edit. Earlier
+versions ran only the first hook and predicted the result from the tool's input. The
+prediction repeated the tool's matching rules and was wrong when they changed. The
+second hook reads what is on disk.
+
+A window runs from one edit's second reading to the next edit's first reading. The
+last window ends at Session end. Without a second reading, or when two edits
+overlap, the file has no counts. A change that lands before the second reading, such
+as a formatter that runs as another `PostToolUse` hook, counts as part of the edit.
+Only hashes reach the local cache.
 
 ### Scores from a vendor
 
@@ -84,8 +116,9 @@ The client validates that explicit endpoint before it reads or sends a bearer
 token. Remote endpoints require HTTPS. Plain HTTP is limited to literal
 `localhost`, IPv4 loopback addresses, and `[::1]`. The client rejects redirects
 so a server can't forward an authenticated capture request to another origin.
-Basic redaction remains a PostgreSQL storage-seam operation; the client doesn't
-apply or redefine it.
+Basic redaction is a PostgreSQL storage-seam operation. A sender can also apply the
+same rules before it buffers a payload
+([ADR 0017](0017-sender-transport-replay.md#redaction-before-storage)).
 
 ## Consequences
 
@@ -100,7 +133,8 @@ apply or redefine it.
   observation and distinguishes members by `file_path`, matching the
   Developer decision fan-out. A Claude Code MultiEdit keeps that parent id
   on every `edits[]` member under one `file_path` and distinguishes members
-  by `edit_part_index`. NotebookEdit pairs one cell per call under
+  by `edit_part_index`, for applied and refused calls. A pi `edit` with several
+  spans does the same. NotebookEdit pairs one cell per call under
   `file_path=notebook_path` (applied `delete` skips observations; a refused
   delete still ships a `RejectedEdit`).
 - Retry linkage extraction extends the client extractor rather than sending
