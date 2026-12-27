@@ -160,7 +160,9 @@ Claude Code refusals need no result. A Codex shell command needs a complete
 The worker holds pending decisions and scrubbed results in memory. Several
 verdicts can share a result without extending its lifetime. If no result
 arrives within 15 minutes, the credential's next export stores the verdict
-without a file path. An unmatched shell decision expires instead. Limits are
+without a file path. If a complete export of that call arrives later, its
+file decisions are stored too, and Attribution ignores the one without a path.
+An unmatched shell decision expires instead. Limits are
 2,048 entries, 512 KiB per entry and 8 MiB total. The worker evicts results
 before decisions. A worker restart loses pending decisions, and so does
 eviction once decisions alone exceed the limits. If storage

@@ -107,8 +107,8 @@ def _tool_call_input(arguments: object) -> dict[str, object] | None:
     keeps its ID, null arguments and the original unparsed value.
     """
     if isinstance(arguments, str):
-        if not arguments.strip():
-            return {}  # OpenAI-shape spelling of a call without arguments
+        if not arguments:
+            return {}  # OpenAI spells a call without arguments this way
         try:
             arguments = json.loads(arguments)
         except (TypeError, ValueError, RecursionError):
@@ -162,11 +162,14 @@ def _tool_part(
     name: object,
     arguments: object,
     degraded: dict[str, int],
+    *,
+    structured: bool = False,
 ) -> ToolCallPart | None:
+    """``structured`` marks a field that carries an object, not encoded JSON."""
     if not _usable_id(call_id):
         degraded["missing_id"] += 1
         return None
-    parsed = _tool_call_input(arguments)
+    parsed = None if structured and arguments == "" else _tool_call_input(arguments)
     if parsed is None:
         degraded["malformed_arguments"] += 1
     return ToolCallPart(
@@ -234,6 +237,7 @@ def _message_part(
             block.get("name"),
             block.get("input", block.get("arguments")),
             degraded,
+            structured="input" in block,
         )
     if part_type in {"tool_result", "tool_call_response"}:
         call_id = block.get("tool_use_id", block.get("id"))

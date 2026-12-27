@@ -1900,3 +1900,46 @@ def test_restore_returns_decisions_that_failed_to_store() -> None:
     now[0] = 61.0
     cache.restore(failed_export())
     assert _export(cache) == [("late", None)]
+
+
+@pytest.mark.parametrize("reuse", ["complete", "result_only"])
+def test_restored_decision_keeps_the_result_that_it_matched(reuse) -> None:
+    now = [0.0]
+    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
+    _export(cache, _cx_patch_decision())
+    with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as failed:
+        parse_otlp_logs(_cx_batch(_cx_patch_result()), org_id=ORG, batch=failed)
+
+    # Another export reuses the call ID before the failure comes back.
+    other = "*** Begin Patch\n*** Delete File: unrelated.py\n*** End Patch"
+    records = [_cx_patch_result(patch=other)]
+    if reuse == "complete":
+        records.insert(0, _cx_patch_decision(note="another call"))
+    _export(cache, *records)
+
+    cache.restore(failed)
+    assert _export(cache) == [("k", "calc.py"), ("k", "util.py")]
+    now[0] = 61.0
+    assert _export(cache) == []
+
+
+def test_restored_decisions_respect_the_entry_limit() -> None:
+    cache = ToolExportCorrelator(max_entry_bytes=3000)
+    _export(cache, _cx_patch_decision(note="x" * 2000))
+    with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as failed:
+        result = _cx_patch_result(patch=_V4A_TWO_FILES + "x" * 2000)
+        parse_otlp_logs(_cx_batch(result), org_id=ORG, batch=failed)
+    _export(cache, _cx_patch_decision(note="y" * 2000))
+    cache.restore(failed)
+    assert all(entry.size <= 3000 for entry in cache._waiting.values())
+    # The context didn't fit. The verdict did.
+    assert _export(cache) == [("k", None)]
+
+
+def test_ordinary_split_replay_adds_no_pathless_decision() -> None:
+    cache = ToolExportCorrelator()
+    verdict, result = _cx_patch_decision(), _cx_patch_result()
+    rows = []
+    for records in ([verdict], [result], [verdict], [result], [verdict, result]):
+        rows += _export(cache, *records)
+    assert set(rows) == {("k", "calc.py"), ("k", "util.py")}

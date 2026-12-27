@@ -449,15 +449,31 @@ def test_unrepresentable_identity_fields_degrade_instead_of_raising(bad: str) ->
     )
 
 
-@pytest.mark.parametrize("empty", ["", " \n"])
-def test_empty_argument_string_is_a_call_without_arguments(empty: str) -> None:
+def test_empty_argument_string_is_a_call_without_arguments() -> None:
     # Providers spell a call without arguments as "" and echo it back as {}.
     payload = _tool_call_payload()
     message = payload["response"]["choices"][0]["message"]
-    message["tool_calls"][0]["function"]["arguments"] = empty
+    message["tool_calls"][0]["function"]["arguments"] = ""
     fact = LiteLLMAdapter().normalize(
         payload, session_id="s", user_id="u", org_id="acme"
     )
     [part] = fact.output_messages[0].parts
     assert (part.arguments, part.arguments_raw) == ({}, None)
     assert "malformed_arguments" not in fact.degradation_counts
+
+
+@pytest.mark.parametrize("field", ["input", "arguments"])
+def test_blank_tool_input_stays_malformed(field: str) -> None:
+    # "" means "no arguments" only where the wire carries encoded JSON.
+    blank = "" if field == "input" else " \n"
+    block = {"type": "tool_use", "id": "t", "name": "Edit", field: blank}
+    payload = {
+        "messages": [{"role": "assistant", "content": [block]}],
+        "response": {},
+    }
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="s", user_id="u", org_id="acme"
+    )
+    [part] = fact.input_messages[0].parts
+    assert (part.arguments, part.arguments_raw) == (None, blank)
+    assert fact.degradation_counts == {"malformed_arguments": 1}

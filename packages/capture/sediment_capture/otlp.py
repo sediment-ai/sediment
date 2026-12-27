@@ -49,6 +49,7 @@ Decision records require two fields:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -442,11 +443,14 @@ def _scrub_record(record: dict[str, object]) -> dict[str, object]:
     }
 
 
+# Expiry of an entry that waits for nothing more.
+_DUE = float("-inf")
 # Position of a decision that an earlier export delivered.
 _EARLIER_EXPORT = -1
 
 type _Record = tuple[dict[str, object], dict[str, object]]
-type _Key = tuple[str, str, str, str, str | None]
+# The last part separates decisions that failed to store from live entries.
+type _Key = tuple[str, str, str, str, str | None, int]
 
 
 @dataclass(frozen=True)
@@ -483,8 +487,9 @@ class _Batch:
     expired: dict[_Key, _Waiting]
     expiry: float
     limit: int
-    # Earlier exports' decisions that this batch used. See ``restore``.
-    consumed: dict[_Key, _Waiting]
+    # Earlier exports' decisions that this batch emitted, each with its result.
+    # See ``restore``.
+    consumed: list[tuple[_Key, tuple[_Record, ...], _Record | None]]
 
     @property
     def org_id(self) -> str:
@@ -533,6 +538,7 @@ class ToolExportCorrelator:
         self._limit = max_entry_bytes
         self._lock = threading.Lock()
         self._writers = [threading.Lock() for _ in range(64)]
+        self._attempts = itertools.count(1)
         self._waiting: OrderedDict[tuple[tuple[str, str, str], _Key], _Waiting] = (
             OrderedDict()
         )
@@ -580,13 +586,10 @@ class ToolExportCorrelator:
                 }
             expired = {k: v for k, v in original.items() if now >= v.expiry}
             pending = {k: v for k, v in original.items() if k not in expired}
-            batch = _Batch(scope, pending, expired, now + self._ttl, self._limit, {})
-            yield batch
-            batch.consumed = {
-                k: v
-                for k, v in original.items()
-                if v.decisions and pending.get(k) is not v
-            }
+            consumed = [(k, v.decisions, v.result) for k, v in expired.items()]
+            yield _Batch(
+                scope, pending, expired, now + self._ttl, self._limit, consumed
+            )
             with self._lock:
                 for key in original.keys() - pending.keys():
                     self._waiting.pop((scope, key), None)
@@ -597,21 +600,18 @@ class ToolExportCorrelator:
                 self._prune(self._clock())
 
     def restore(self, batch: _Batch) -> None:
-        """Return decisions from earlier exports after this batch failed to store.
+        """Hold earlier exports' decisions again after this batch failed to store.
 
         The sender retries the failed export only, so nothing else holds them.
+        Each keeps the context that it already matched, apart from newer entries
+        for its call ID, and goes out with the credential's next batch.
         """
         with self._writer(batch.scope), self._lock:
-            for key, entry in batch.consumed.items():
-                current = self._waiting.get((batch.scope, key))
-                if current is not None:
-                    entry = _waiting(
-                        key,
-                        entry.decisions + current.decisions,
-                        current.result or entry.result,
-                        entry.expiry,
-                    )
-                self._waiting[batch.scope, key] = entry
+            for key, decisions, result in batch.consumed:
+                entry = _waiting(key, decisions, result, _DUE)
+                if entry.size > self._limit:
+                    entry = _waiting(key, decisions, None, _DUE)
+                self._waiting[batch.scope, (*key[:5], next(self._attempts))] = entry
             self._prune(self._clock())
 
 
@@ -670,9 +670,14 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
         user = canonical_user_id(resource.get(_USER)) or canonical_user_id(
             attrs.get(_USER)
         )
-        key = (decision, session, call, tool, user)
+        key = (decision, session, call, tool, user, 0)
         clean = ({session_field: session, _USER: user}, _scrub_record(record))
         grouped.setdefault(key, []).append((pos, name == decision, clean))
+
+    def emit(key, old, decisions, match) -> None:
+        ready.extend((pos, row, match) for pos, row in decisions)
+        if batch and old and old.decisions:
+            batch.consumed.append((key, old.decisions, match))
 
     for key, items in grouped.items():
         old = batch.pending.pop(key, None) if batch else None
@@ -694,7 +699,7 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
                 # Neither input is proven, but the verdict on the call is.
                 logger.warning("otlp_ambiguous_tool_result")
                 if key[3] != _CX_SHELL_TOOL:
-                    ready.extend((pos, row, None) for pos, row in decisions)
+                    emit(key, old, decisions, None)
                 continue
             if key[3] == _CX_SHELL_TOOL and not _v4a_from_shell_arguments(context):
                 continue
@@ -703,7 +708,7 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
                 # the result, preserving its original expiry on every match.
                 same = old is not None and old.result == matched
                 batch.retain(key, (), matched, old.expiry if same else batch.expiry)
-            ready.extend((pos, row, matched) for pos, row in decisions)
+            emit(key, old, decisions, matched)
         elif not (
             batch
             and batch.retain(
@@ -713,7 +718,7 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
                 old.expiry if old else batch.expiry,
             )
         ):
-            ready.extend((pos, row, None) for pos, row in decisions)
+            emit(key, old, decisions, None)
     for pos, (resource, record), match in sorted(ready, key=lambda item: item[0]):
         yield (
             pos,
