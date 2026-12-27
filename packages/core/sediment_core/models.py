@@ -507,7 +507,7 @@ class ToolCallPart(BaseModel):
     name: str
     arguments: dict[str, Any] | None = Field(default_factory=dict)
     # Null arguments mark a malformed or missing object. Keep the wire value.
-    arguments_raw: Any = None
+    arguments_raw: Any = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ToolCallResponsePart(BaseModel):

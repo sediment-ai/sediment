@@ -479,8 +479,7 @@ _PINNED_EVAL_SESSIONS = 10
 # ── Group 4/5 content ──────────────────────────────────────────────────────
 
 # The wire shape an API-key-authed Claude Code session sends: Anthropic's
-# metadata.user_id is a JSON blob. session_identity.py condenses it to the
-# label below, so the envelope never carries raw JSON.
+# metadata.user_id is a JSON blob. The gateway extracts the full device ID.
 _P63_USER_BLOB = json.dumps(
     {
         "device_id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -488,11 +487,7 @@ _P63_USER_BLOB = json.dumps(
         "session_id": "107e8b22-0000-4000-8000-000000000063",
     }
 )
-# What ``_identity_label`` (sediment_capture/session_identity.py) makes of
-# that blob: the "device_" prefix plus the first 12 chars of device_id.
-# Spelled out here rather than imported — it is a private helper of the
-# resolver, and the pin is the wire value, not the implementation.
-_P63_USER_LABEL = "device_" + json.loads(_P63_USER_BLOB)["device_id"][:12]
+_P63_USER_LABEL = json.loads(_P63_USER_BLOB)["device_id"]
 _P63_SESSION = "107e8b22-0000-4000-8000-000000000063"
 
 _P63_ANOMALY = '''"""Spend-spike anomaly detector sketch (never shipped)."""
@@ -1083,8 +1078,7 @@ def _codex_payload(
     ``timeUnixNano`` stays ``"0"`` (the real time lives in
     ``observedTimeUnixNano``), and the per-file fan-out comes from the
     result's V4A patch ``arguments``. ``decision_only=True`` drops the
-    ``tool_result`` record — the redelivery shape whose missing arguments
-    collapse the fan to one ``file_path=None`` row."""
+    ``tool_result`` record to simulate a decision-only redelivery."""
     payload = _fixture("otlp/codex/accept_apply_patch.json")
     stamp = _otlp_stamp(observed_ns)
     for resource_logs in payload["resourceLogs"]:
@@ -1987,8 +1981,8 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
 
     Blob user_id: an API-key-authed Claude Code session's Anthropic
     ``metadata.user_id`` is a JSON blob. The identity resolver
-    (``session_identity.py``) extracts the session uuid and condenses the
-    blob to a short readable label (``device_<12 hex>``), so the stored
+    (``session_identity.py``) extracts the session UUID and full device
+    identifier shared with OTLP, so the stored
     InferenceCall never carries raw JSON in ``user_id``.
 
     Padded session id: ``NonEmptyId`` strips surrounding whitespace at
@@ -2001,14 +1995,14 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
         _P63_ANOMALY,
         prompt="sketch a spend-spike detector",
         tool_call_id="sim-call-63-blob",
-        user_id=_P63_USER_LABEL,  # what reaches the envelope today
+        user_id=_P63_USER_BLOB,
     )
     world.expect(
         "identity_pins_63",
         blob,
         attribution=None,
         true_link=False,
-        note="API-key-authed user_id JSON blob condensed to a device label (fixed)",
+        note="API-key user_id JSON preserves the complete device ID",
     )
 
     padded_session = "sess-sim-pad-61\n"
@@ -2045,7 +2039,6 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
     # blob's per-session uuid is nowhere in it).
     assert completions[blob].session_id == _P63_SESSION
     assert completions[blob].user_id == _P63_USER_LABEL
-    assert completions[blob].user_id == "device_e3b0c44298fc"
     assert _P63_SESSION not in completions[blob].user_id
 
     # NonEmptyId strips at construction, so the padded gateway spelling and
@@ -2061,11 +2054,7 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
 
 
 def scenario_codex_collapse(world: SimWorld) -> None:
-    """One Codex apply_patch call fans into per-file decision rows from
-    the V4A patch arguments; a decision-only redelivery (result lost across
-    a batch boundary) lands a subsumed row without a path as a distinct
-    fact; the derivation-layer join drops the subsumed row and keeps the
-    per-file pair. A full-batch redelivery collapses entirely (dedup)."""
+    """A Codex patch yields one decision per file, even after split replay."""
     conversation = "01900000-0000-7000-8000-000000000034"
     call_id = "call_sim34patch"
     observed_ns = _TIME_NS0 + 41_000_000_000
@@ -2103,24 +2092,19 @@ def scenario_codex_collapse(world: SimWorld) -> None:
         for d in fanned
     )
 
-    # The redelivery shape: decision without its result → one row without a path,
-    # stored as a distinct fact (facts first; the collapse is derivation-side).
+    # Neither a decision-only replay nor a complete replay adds a pathless row.
     world.fire_otlp(
         _codex_payload(conversation, call_id, observed_ns, decision_only=True)
     )
-    with_subsumed = codex_rows()
-    assert [d.file_path for d in with_subsumed] == [None, "calc.py", "util.py"]
-
-    # A FULL redelivery collapses on the natural key — still three rows.
+    assert codex_rows() == fanned
     world.fire_otlp(
         _codex_payload(conversation, call_id, observed_ns, arguments=_P34_ARGUMENTS)
     )
-    assert [d.file_path for d in codex_rows()] == [None, "calc.py", "util.py"]
+    assert codex_rows() == fanned
 
-    # The derivation join keeps the per-file rows and drops the subsumed one.
     with world.store() as store:
         completions = store.read_inference_calls(ORG)
-    joined = join_decisions_by_call_ref(completions, with_subsumed)
+    joined = join_decisions_by_call_ref(completions, fanned)
     assert sorted(d.file_path for d in joined[join_target]) == ["calc.py", "util.py"]
     assert {d.session_id for d in joined[join_target]} == {conversation}
     assert (
@@ -2165,8 +2149,7 @@ def scenario_copilot_survival_buckets(world: SimWorld) -> None:
     """Copilot graded survival at multiple delay buckets: three windows
     (0 / 5 s / 30 s), the first two sharing an identical ``timeUnixNano``
     (distinct measurements must not collapse as fake redeliveries), then an
-    identical-window redelivery that MUST collapse. The tied records report one
-    apply, so they share one implicit decision."""
+    identical-window redelivery that MUST collapse. These scores give no verdict."""
     session = "sess-sim-cop-1"
     request_id = "req-sim-cop-0001"
     tied_ns = _TIME_NS0 + 42_000_000_000
@@ -2212,11 +2195,10 @@ def scenario_copilot_survival_buckets(world: SimWorld) -> None:
         (5000, 0.8),
         (30_000, 0.5),
     ], rows
-    assert len(decisions) == 2
+    assert decisions == []
     assert all(
-        d.verdict_kind is DecisionVerdictKind.IMPLICIT_APPLY
-        and (d.call_ref_kind, d.call_ref_id) == ("model_call", request_id)
-        for d in decisions
+        (row.call_ref_kind, row.call_ref_id) == ("model_call", request_id)
+        for row in rows
     )
     # The timestamp tie really is a tie — and both measurements survived it.
     assert rows[0].occurred_at == rows[1].occurred_at
@@ -2569,7 +2551,7 @@ SCENARIOS = (
 # Exact fact totals over every scenario — update alongside scenarios.
 EXPECTED_TOTALS = {
     "inference_calls": 76,
-    "decisions": 14,
+    "decisions": 11,
     "edit_observations": 2,
     "vendor_retention_observations": 6,
     "pushes": 16,

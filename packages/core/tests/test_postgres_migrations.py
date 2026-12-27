@@ -524,8 +524,6 @@ def test_interning_refuses_facts_before_any_change(
     # Alembic commits each revision, so an older database must also stay put.
     database_url = postgres_database_factory(migrated=False)
     _upgrade_to_revision(database_url, revision)
-    if revision == "0021_typed_call_refs" and table == "inference_calls":
-        row = row.replace("call_alias_count, ", "").replace("0, now(),", "now(),")
     engine = create_engine(database_url)
     try:
         with engine.begin() as connection:

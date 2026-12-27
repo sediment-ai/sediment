@@ -113,7 +113,7 @@ _FILE = "copilot_chat.file.relative_path"
 _COMMIT = "github.copilot.git.commit_sha"
 _SESSION = "session.id"  # Copilot: resource scope; Claude Code: record scope
 _USER = "user.id"  # resource scope (from OTEL_RESOURCE_ATTRIBUTES, if set)
-# Account metadata is excluded from Claude Code and Codex raw provenance.
+# Account metadata is excluded from all vendors’ raw provenance.
 # Explicit user.id and the captured source content remain evidence.
 _ACCOUNT_IDENTITY_ATTRS = frozenset(
     {"user.email", "user.account_id", "user.account_uuid"}
@@ -399,12 +399,8 @@ _CC_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 _CC_EXPLICIT_SOURCES = frozenset(
     {"user_permanent", "user_temporary", "user_abort", "user_reject"}
 )
-# The automatic complement — the two sets are the closed vocabulary. A value
-# in neither maps to implicit (fail-safe: never a fabricated human gesture)
-# but logs, so new wire vocabulary — auto mode's classifier verdicts,
-# defaulting 2026-08-14 — is visible on day one. Compared raw, not
-# casefolded: every wire-verified value is lowercase snake_case, and the
-# Codex casefold exists only to absorb that wire's Capitalization quirk.
+# Classifier denials have their own verdict. Skip unknown sources and
+# log them so changes to the wire vocabulary are visible.
 _CC_IMPLICIT_SOURCES = frozenset({"config", "hook"})
 
 
@@ -609,7 +605,9 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
         results = [row for _, is_decision, row in items if not is_decision]
         if old:
             decisions[:0] = [(items[0][0], row) for row in old.decisions]
-            if old.result:
+            # A complete export supplies its own context, even if the
+            # sender reused a call ID from a previous complete export.
+            if old.result and not (decisions and results):
                 results.insert(0, old.result)
         if results:
             matched = results[0]
@@ -620,8 +618,13 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
                 _attrs(matched[1].get("attributes")).get("arguments")
             ):
                 continue
-            if not decisions and batch:
-                batch.retain(key, (), matched)
+            if batch:
+                # Later exports may carry another verdict on this call. Keep
+                # the result, preserving its original expiry on every match.
+                if old and old.result == matched:
+                    batch.pending[key] = old
+                else:
+                    batch.retain(key, (), matched)
             ready.extend((pos, row, matched) for pos, row in decisions)
         elif batch:
             batch.retain(key, tuple(row for _, row in decisions), None)
@@ -761,8 +764,7 @@ def _claude_code_decisions(
 
 # Codex CLI wires (captured live against Codex 0.142.5). Unlike Claude Code,
 # the namespaced name is a record ATTRIBUTE ("codex.tool_decision"), not the
-# body; decision/result pair by ``call_id``
-# within a batch. Two wire-format details the translator must handle (both
+# body. Two wire-format details the translator must handle (both
 # would otherwise corrupt or drop every Codex decision):
 #   - ``source`` is Capitalized on the wire ("Config"/"User"), so compare
 #     case-folded;
@@ -843,7 +845,11 @@ def _v4a_from_shell_arguments(arguments: object) -> str | None:
         if lines
         else None
     )
-    if not match or len(lines) < 5 or lines[-1] != match[2] or match[2] in lines[1:-1]:
+    if not match or len(lines) < 5:
+        return None
+    if "<<-" in lines[0]:
+        lines = [line.lstrip("\t") for line in lines]
+    if lines[-1] != match[2] or match[2] in lines[1:-1]:
         return None
     if lines[1] != "*** Begin Patch" or lines[-2] != "*** End Patch":
         return None
@@ -920,8 +926,6 @@ def _codex_decisions(
                     else "malformed_discriminator",
                 },
             )
-            # Codex sends timeUnixNano="0" (unset — _occurred_at maps it to None);
-            # the real event time is in observedTimeUnixNano.
             continue
         occurred = _occurred_at(record.get("timeUnixNano")) or _occurred_at(
             record.get("observedTimeUnixNano")

@@ -183,7 +183,7 @@ def test_responses_slo_preserves_message_text_and_tool_call_args() -> None:
     assert fact.input_messages[0].role == "developer"
 
 
-def test_responses_slo_undecodable_function_call_args_stay_only_in_raw() -> None:
+def test_responses_slo_undecodable_function_call_args_preserve_raw_input() -> None:
     payload = _responses_payload()
     calls = [
         i for i in payload["response"]["output"] if i.get("type") == "function_call"
@@ -193,6 +193,7 @@ def test_responses_slo_undecodable_function_call_args_stay_only_in_raw() -> None
         payload, session_id="s", user_id="u", org_id="acme"
     )
     assert fact.output_messages[1].parts[0].arguments is None
+    assert fact.output_messages[1].parts[0].arguments_raw == "{not json"
     assert fact.raw["response"]["output"][1]["arguments"] == "{not json"
 
 

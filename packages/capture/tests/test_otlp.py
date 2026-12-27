@@ -762,9 +762,7 @@ def test_cc_reject_has_no_file_path() -> None:
 def test_cc_unknown_source_is_declined_and_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # A source outside both vocabularies (auto mode may add one) stays
-    # fail-safe implicit — never a fabricated human gesture — but leaves a
-    # trail so the new wire value is noticed, not silently absorbed.
+    # An unknown source must not turn into a policy verdict.
     payload = _fixture("claude_code", "tool_decision_accept_config.json")
     for record in payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]:
         if record["body"]["stringValue"] == "claude_code.tool_decision":
@@ -1482,7 +1480,7 @@ def test_cx_shell_patch_correlates_across_batches_in_either_order(
 
     with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
         second = parse_otlp_logs(second_payload, org_id=ORG, batch=batch)
-    assert len(correlator) == 0
+    assert len(correlator) == 1  # result available for another verdict
     assert (
         second.records_received,
         second.records_translated,
@@ -1497,6 +1495,49 @@ def test_cx_shell_patch_correlates_across_batches_in_either_order(
         dumped = d.model_dump_json()
         assert "dev@example.com" not in dumped
         assert "acct-secret" not in dumped
+
+
+def test_complete_exports_keep_their_own_context_when_a_call_id_repeats():
+    from sediment_capture import ToolExportCorrelator
+
+    cache = ToolExportCorrelator()
+    for fixture in (
+        "tool_decision_accept_config.json",
+        "tool_decision_accept_user.json",
+    ):
+        payload = _fixture("claude_code", fixture)
+        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+            captured = parse_otlp_logs(payload, org_id=ORG, batch=batch)
+        [expected] = _translate(payload)
+        assert _fact_values(captured.decisions) == _fact_values([expected])
+
+
+@pytest.mark.parametrize("result_position", [0, 1, 2])
+def test_distinct_verdicts_share_result_until_original_expiry(result_position):
+    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
+
+    now = [0.0]
+    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
+    records = [
+        _cx_shell_decision(source="Config"),
+        _cx_shell_decision(observed_ns="1783542926478460000"),
+    ]
+    records.insert(result_position, _cx_shell_result(_cx_shell_patch_command()))
+    decisions = []
+    for index, record in enumerate(records):
+        now[0] = index * 10.0
+        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+            decisions.extend(
+                parse_otlp_logs(_cx_batch(record), org_id=ORG, batch=batch).decisions
+            )
+    assert [(d.verdict_kind.explicit, d.file_path) for d in decisions] == [
+        (False, "calc.py"),
+        (False, "util.py"),
+        (True, "calc.py"),
+        (True, "util.py"),
+    ]
+    now[0] = result_position * 10.0 + 60
+    assert len(cache) == 0
 
 
 def test_cx_shell_patch_isolates_sessions_and_credentials() -> None:
@@ -1579,6 +1620,7 @@ def test_cx_shell_patch_isolates_sessions_and_credentials() -> None:
     "command",
     [
         "sed -n 1,120p calc.py",
+        "apply_patch <<-'EOF'\n*** Begin Patch\n\tEOF\n*** Add File: a.py\n*** End Patch\nEOF",
         "echo apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH",
         "apply_patch <<'PATCH' && ls\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH",
         "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH\necho done",

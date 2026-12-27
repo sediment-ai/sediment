@@ -308,7 +308,7 @@ def test_whitespace_payload_identity_never_500s(client: TestClient) -> None:
 
 def test_gateway_and_otlp_share_full_device_key_and_separate_agent(client):
     device = "abcdef0123456789-full"
-    session = "mixed"
+    session = "11223344-5566-4778-899a-bbccddeeff00"
     payload = _payload(
         "gateway",
         end_user=json.dumps(dict(device_id=device, session_id=session)),

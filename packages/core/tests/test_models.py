@@ -948,6 +948,7 @@ WAIVED: dict[tuple[str, str], str] = {
     ("InferenceMessage", "finish_reason"): "provider output, not a join key",
     ("ReasoningPart", "content"): "content, byte-compared only within one session",
     ("TextPart", "content"): "content, byte-compared only within one session",
+    ("ToolCallPart", "arguments_raw"): "unparsed provider content, never a join key",
     ("ToolCallPart", "name"): "tool name, not a join or dedup key",
     ("ToolCallResponsePart", "result"): "provider-supplied structured content",
     # EditObservation
@@ -957,6 +958,9 @@ WAIVED: dict[tuple[str, str], str] = {
     ("EditObservation", "removed_text"): "content that the edit removed",
     ("EditObservation", "context_before"): "content before the removed span",
     ("EditObservation", "context_after"): "content after the removed span",
+    ("RejectedEdit", "removed_text"): "content proposed for removal",
+    ("RejectedEdit", "context_before"): "content before the proposed removal",
+    ("RejectedEdit", "context_after"): "content after the proposed removal",
     ("RejectedEdit", "proposed"): "content that a developer refused",
     ("EditObservation", "observed_file_text"): (
         'content — file content at session end; "" = file deleted'
