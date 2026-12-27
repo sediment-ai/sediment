@@ -1130,3 +1130,54 @@ def test_unknown_part_and_ambiguous_path_never_supply_a_decision_score():
     assert not result.derived
     files = [_removed(file_path=f"/{root}/app/math.py") for root in ("one", "two")]
     assert not derive_edit_retention([_decision()], files, four_gram_containment)
+
+
+def test_raw_free_reads_preserve_snapshot_audit_scores_and_exclusions():
+    decision = _decision()
+    late = _removed(
+        observation_id="late",
+        raw={"tool_name": "NotebookEdit"},
+        external_lines_added=1,
+        external_lines_removed=2,
+    )
+    early = late.model_copy(
+        update={
+            "observation_id": "early",
+            "observed_at": None,
+            "observed_file_text": "start\nold\nend\n",
+        }
+    )
+    notebook = _window(
+        "nb", 1, 10, tool_name="NotebookEdit", raw={"tool_name": "Write"}
+    )
+    items = [early, notebook, late]
+    stripped = [item.model_copy(update={"raw": {}}) for item in reversed(items)]
+    result = derive_edit_retention_result([decision], items, four_gram_containment)
+    assert result == derive_edit_retention_result(
+        [decision], stripped, four_gram_containment
+    )
+    assert result.derived[decision.decision_id].edit_retention_score == 1.0
+    [audit] = [
+        part for part in result.snapshots if part.key.call_ref == decision.call_ref
+    ]
+    assert audit.observation_ids == ("early", "late")
+    assert audit.selected_id == "late"
+    assert derive_fate_result(items, four_gram_containment) == derive_fate_result(
+        stripped, four_gram_containment
+    )
+    assert (
+        external_lines_after(items)
+        == external_lines_after(stripped)
+        == {_key("toolu-1"): (1, 2)}
+    )
+
+
+def test_missing_first_multiedit_part_and_missing_snapshot_are_counted():
+    decision = _decision()
+    part = _removed(edit_part_index=1, tool_name="MultiEdit")
+    result = derive_edit_retention_result([decision], [part], four_gram_containment)
+    assert result.skipped == {"incomplete_parts": 1}
+    assert not result.derived
+    absent = derive_edit_retention_result([decision], [], four_gram_containment)
+    assert absent.unmatched_decisions == 1
+    assert not absent.derived

@@ -1193,3 +1193,63 @@ def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
     assert push.before_sha is None
     assert push.commit_shas == shas
     assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)
+
+
+def test_deletion_snapshot_tie_withholds_training_until_quarantine(
+    ontology_facts, replay, tmp_path
+):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    # Leave the one implicit apply as the only possible source of eligibility.
+    facts = [
+        fact
+        for fact in ontology_facts
+        if not (
+            isinstance(fact, DeveloperDecision)
+            and fact.org_id == "alpha"
+            and fact.verdict_kind.applied
+        )
+    ]
+    applied = accept.model_copy(
+        update={"verdict_kind": DecisionVerdictKind.IMPLICIT_APPLY}
+    )
+    kept = EditObservation(
+        **_edit_values(applied, operation="delete"),
+        observation_id="kept",
+        observed_at=applied.occurred_at,
+        tool_name="Edit",
+        applied_text="",
+        removed_text="obsolete\n",
+        context_coverage="complete",
+        context_before="first\n",
+        context_after="last\n",
+        observed_file_text="first\nlast\n",
+    )
+    undone = kept.model_copy(
+        update={
+            "observation_id": "undone",
+            "observed_file_text": "first\nobsolete\nlast\n",
+        }
+    )
+    for index, order in enumerate(((kept, undone), (undone, kept))):
+        store, mirrors, tied = replay([*facts, applied, *order])
+        assert (
+            tied.skipped["attributed_completion.edit_retention.ambiguous_snapshot"] == 1
+        )
+        assert not any(row.edit_retentions for row in tied.attributed_completions)
+        assert _training(tied, mirrors, tmp_path / f"tied-{index}")["sft"][0] == b""
+
+        store.quarantine_fact(
+            "alpha", FactTable.EDIT_OBSERVATIONS, "undone", reason="test"
+        )
+        visible = _snapshot(store, mirrors, "alpha")
+        raw, _ = _training(visible, mirrors, tmp_path / f"visible-{index}")["sft"]
+        assert json.loads(raw)["metadata"]["eligibility_source"] == "edit_retention"
+        store.release_fact(
+            "alpha", FactTable.EDIT_OBSERVATIONS, "undone", reason="test"
+        )
+        released = _snapshot(store, mirrors, "alpha")
+        assert released.skipped == tied.skipped
+        assert (
+            _training(released, mirrors, tmp_path / f"released-{index}")["sft"][0]
+            == b""
+        )
