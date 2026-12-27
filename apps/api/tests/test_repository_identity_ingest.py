@@ -37,7 +37,7 @@ def _payload(kind):
     return payload
 
 
-def _post(client, kind, payload, *, delivery="delivery-1", valid=True):
+def _post(client, kind, payload, *, delivery="delivery-1", valid=True, secret=None):
     from sediment_api.config import settings
 
     event = "pull_request" if kind.startswith("pull_request") else kind
@@ -48,7 +48,7 @@ def _post(client, kind, payload, *, delivery="delivery-1", valid=True):
         "Host": "spoofed.example.test",
         "X-Forwarded-Host": "spoofed.example.test",
         "X-Hub-Signature-256": sign_payload(
-            body, settings.github_webhook_secret if valid else "incorrect"
+            body, (secret or settings.github_webhook_secret) if valid else "incorrect"
         ),
     }
     if delivery is not None:
@@ -390,3 +390,43 @@ def test_misrouted_event_with_external_links_is_skipped(client):
     )
     assert response.status_code == 200
     assert response.json()["skipped"] is True
+
+
+@pytest.mark.parametrize("kind", ["pull_request_merge", "pull_request_revision"])
+def test_signed_deleted_fork_keeps_boundary(client, kind):
+    payload = _payload(kind)
+    payload["pull_request"]["head"]["repo"] = None
+    assert _post(client, kind, payload).status_code == 200
+    [fact] = _facts(kind)
+    assert fact.head_repository_id is None and fact.head_repository_host is None
+
+
+def test_signed_hosts_are_independent_and_urls_only_constrain(client, monkeypatch):
+    from pydantic import SecretStr
+    from sediment_api.config import settings
+
+    host = "forge.example.test"
+    secret = "second-host-webhook-secret"
+    monkeypatch.setattr(settings, "github_webhook_secrets", {host: SecretStr(secret)})
+    monkeypatch.setattr(settings, "mirror_path", None)
+    public = _payload("push") | {"before": "0" * 40}
+    private = json.loads(json.dumps(public).replace("github.com", host))
+    assert _post(client, "push", private).status_code == 403
+    assert _post(client, "push", public, secret=secret).status_code == 403
+    assert not _facts("push")
+    assert _post(client, "push", public).status_code == 200
+    assert _post(client, "push", private, secret=secret).status_code == 200
+    pushes = _facts("push")
+    assert {p.repository_host for p in pushes} == {"github.com", host}
+    assert all(p.before_sha is None and p.commit_shas == [p.after_sha] for p in pushes)
+
+
+def test_signed_run_keeps_every_pr_and_ignores_updated_at(client):
+    payload = _payload("workflow_run")
+    payload["workflow_run"].update(
+        pull_requests=[{"number": 20}, {"number": 4}, {"number": True}, {"number": 20}],
+        updated_at="2026-01-02T00:00:00Z",
+    )
+    assert _post(client, "workflow_run", payload).status_code == 200
+    [run] = _facts("workflow_run")
+    assert run.pr_numbers == [4, 20] and run.occurred_at is None

@@ -170,6 +170,10 @@ def test_fresh_runtime_ingests_every_fact_and_operator_appends_quarantine(
     operator = connect(ROLES[2])
     role_module().validate_runtime_privileges(runtime)
     store = seed_every_fact(runtime)
+    [call] = store.read_inference_calls("acme")
+    assert call.actor_kind == "human" and call.degradation_counts == {}
+    [refusal] = store.read_rejected_edits("acme")
+    assert refusal.context_coverage == "unknown"
     op = FactStore(operator)
     op.quarantine_fact(
         "acme", FactTable.INFERENCE_CALLS, "inference-1", reason="review"
@@ -913,7 +917,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0021_typed_call_refs; "
+        "0022_capture_evidence; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

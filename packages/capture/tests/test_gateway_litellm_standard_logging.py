@@ -100,13 +100,14 @@ def test_call_id_from_litellm_call_id() -> None:
     assert fact.model_call_id == "200e6862-acd4-40fb-ae57-715310f5019a"
 
 
-def test_call_id_falls_back_to_response_id() -> None:
+def test_upstream_response_id_stays_separate() -> None:
     payload = _payload()
     del payload["litellm_call_id"]
     fact = LiteLLMAdapter().normalize(
         payload, session_id="s", user_id="u", org_id="acme-corp"
     )
-    assert fact.model_call_id == "chatcmpl-7abe6be1-e75b-4721-8f4f-05f10724854e"
+    assert fact.model_call_id is None
+    assert fact.upstream_response_id == "chatcmpl-7abe6be1-e75b-4721-8f4f-05f10724854e"
 
 
 def test_no_call_id_yields_keyless_inference_call() -> None:
@@ -182,7 +183,7 @@ def test_responses_slo_preserves_message_text_and_tool_call_args() -> None:
     assert fact.input_messages[0].role == "developer"
 
 
-def test_responses_slo_undecodable_function_call_args_stay_only_in_raw() -> None:
+def test_responses_slo_undecodable_function_call_args_preserve_raw_input() -> None:
     payload = _responses_payload()
     calls = [
         i for i in payload["response"]["output"] if i.get("type") == "function_call"
@@ -191,7 +192,8 @@ def test_responses_slo_undecodable_function_call_args_stay_only_in_raw() -> None
     fact = LiteLLMAdapter().normalize(
         payload, session_id="s", user_id="u", org_id="acme"
     )
-    assert fact.output_messages[1].parts[0].arguments == {}
+    assert fact.output_messages[1].parts[0].arguments is None
+    assert fact.output_messages[1].parts[0].arguments_raw == "{not json"
     assert fact.raw["response"]["output"][1]["arguments"] == "{not json"
 
 
@@ -344,7 +346,7 @@ def test_no_response_body_yields_empty_tool_calls() -> None:
     assert fact.output_messages == []
 
 
-def test_malformed_arguments_keep_the_call_with_empty_input(caplog) -> None:
+def test_malformed_arguments_keep_the_call_with_original_input(caplog) -> None:
     # The id is the join-critical field and must survive a malformed-arguments
     # edge; the raw string is never wrapped into input (it stays on raw until
     # storage-seam Basic redaction); the occurrence is counted, not silent.
@@ -356,12 +358,15 @@ def test_malformed_arguments_keep_the_call_with_empty_input(caplog) -> None:
             payload, session_id="s", user_id="u", org_id="acme"
         )
     assert fact.output_messages[0].parts == [
-        ToolCallPart(id="toolu_mock_00", name="Edit", arguments={})
+        ToolCallPart(
+            id="toolu_mock_00", name="Edit", arguments=None, arguments_raw="{not json"
+        )
     ]
+    assert fact.degradation_counts["malformed_arguments"] == 1
     assert "malformed_arguments=1" in caplog.text
 
 
-def test_non_object_json_arguments_also_degrade_to_empty_input() -> None:
+def test_non_object_json_arguments_also_keep_original_input() -> None:
     # Valid JSON that isn't an object (a bare array) is malformed too:
     # input carries a parsed argument object or nothing.
     payload = _tool_call_payload()
@@ -370,7 +375,7 @@ def test_non_object_json_arguments_also_degrade_to_empty_input() -> None:
     fact = LiteLLMAdapter().normalize(
         payload, session_id="s", user_id="u", org_id="acme"
     )
-    assert fact.output_messages[0].parts[0].arguments == {}
+    assert fact.output_messages[0].parts[0].arguments is None
 
 
 def test_non_string_call_id_falls_back_to_usable_item_id() -> None:
@@ -433,7 +438,8 @@ def test_unrepresentable_identity_fields_degrade_instead_of_raising(bad: str) ->
     fact = LiteLLMAdapter().normalize(
         payload, session_id="s", user_id="u", org_id="acme"
     )
-    assert fact.model_call_id == "chatcmpl-fallback"
+    assert fact.model_call_id is None
+    assert fact.upstream_response_id == "chatcmpl-fallback"
     assert fact.model == "claude-ok"
     assert fact.model_provider is None
     assert not any(
@@ -441,3 +447,33 @@ def test_unrepresentable_identity_fields_degrade_instead_of_raising(bad: str) ->
         for message in fact.output_messages
         for part in message.parts
     )
+
+
+def test_empty_argument_string_is_a_call_without_arguments() -> None:
+    # Providers spell a call without arguments as "" and echo it back as {}.
+    payload = _tool_call_payload()
+    message = payload["response"]["choices"][0]["message"]
+    message["tool_calls"][0]["function"]["arguments"] = ""
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="s", user_id="u", org_id="acme"
+    )
+    [part] = fact.output_messages[0].parts
+    assert (part.arguments, part.arguments_raw) == ({}, None)
+    assert "malformed_arguments" not in fact.degradation_counts
+
+
+@pytest.mark.parametrize("field", ["input", "arguments"])
+def test_blank_tool_input_stays_malformed(field: str) -> None:
+    # "" means "no arguments" only where the wire carries encoded JSON.
+    blank = "" if field == "input" else " \n"
+    block = {"type": "tool_use", "id": "t", "name": "Edit", field: blank}
+    payload = {
+        "messages": [{"role": "assistant", "content": [block]}],
+        "response": {},
+    }
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="s", user_id="u", org_id="acme"
+    )
+    [part] = fact.input_messages[0].parts
+    assert (part.arguments, part.arguments_raw) == (None, blank)
+    assert fact.degradation_counts == {"malformed_arguments": 1}

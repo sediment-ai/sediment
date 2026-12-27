@@ -314,3 +314,18 @@ def test_container_image_pins_one_uvicorn_worker():
         line for line in dockerfile.read_text().splitlines() if line.startswith("CMD ")
     )
     assert '"--workers", "1"' in command
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        {"github.com": "a" * 24},
+        {"git.example": "a" * 24, "GIT.EXAMPLE": "b" * 24},
+        {"git.example": "a" * 24, "mirror.example": "a" * 24},
+        {"git.example": STRONG["github_webhook_secret"]},
+        {"git.example": "short"},
+    ],
+)
+def test_webhook_bindings_reject_ambiguous_hosts_or_secrets(bindings):
+    with pytest.raises(ValidationError):
+        Settings(org_id="acme", github_webhook_secrets=bindings, **STRONG)

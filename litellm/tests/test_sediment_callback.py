@@ -146,7 +146,8 @@ def test_fallback_does_not_invent_a_provider_call_id() -> None:
         call = LiteLLMAdapter().normalize(
             payload, session_id="session-real", user_id=None, org_id="test"
         )
-        assert call.model_call_id == expected
+        assert call.model_call_id is None
+        assert call.upstream_response_id == expected
 
 
 def test_exceptions_are_swallowed(monkeypatch, caplog) -> None:

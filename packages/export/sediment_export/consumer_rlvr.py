@@ -154,6 +154,8 @@ def _native_items(
                     }
                 )
             elif isinstance(part, ToolCallPart) and message.role == "assistant":
+                if part.arguments is None:
+                    raise TrainerMappingError("unsupported_role_part")
                 if part.id in tool_names:
                     raise TrainerMappingError("duplicate_tool_call_id")
                 tool_names[part.id] = part.name

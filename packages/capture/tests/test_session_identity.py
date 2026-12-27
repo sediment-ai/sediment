@@ -21,7 +21,7 @@ import pytest
 
 from sediment_capture import SessionIdentity, resolve_identity
 from sediment_capture.session_identity import (
-    _agent_from_sediment_headers,
+    fleet_agent_id,
     _identity_label,
     _session_from_codex_headers,
     _session_from_identity,
@@ -77,11 +77,8 @@ def test_junk_session_headers_are_refused(value: str) -> None:
     assert _session_from_sediment_headers(_meta({"x-sediment-session": value})) == ""
 
 
-def test_agent_header_labels_the_user() -> None:
-    assert (
-        _agent_from_sediment_headers(_meta({"x-sediment-agent": "docs"}))
-        == "agent:docs"
-    )
+def test_agent_header_labels_the_agent() -> None:
+    assert fleet_agent_id({"metadata": _meta({"x-sediment-agent": "docs"})}) == "docs"
 
 
 def test_absent_headers_degrade_to_empty() -> None:
@@ -89,7 +86,7 @@ def test_absent_headers_degrade_to_empty() -> None:
         _session_from_sediment_headers(None, {}, {"requester_custom_headers": "junk"})
         == ""
     )
-    assert _agent_from_sediment_headers(None, {}) == ""
+    assert fleet_agent_id({}) is None
 
 
 def test_identity_suffix_extracts_the_trailing_session_uuid() -> None:
@@ -118,7 +115,7 @@ def test_json_blob_identity_condenses_to_a_device_label() -> None:
     blob = json.dumps(
         {"device_id": "d3adbeefcafe1234", "account_uuid": "", "session_id": "s"}
     )
-    assert _identity_label(blob) == "device_d3adbeefcafe"
+    assert _identity_label(blob) == "d3adbeefcafe1234"
 
 
 def test_blob_without_a_device_falls_back_to_the_account_field() -> None:
@@ -256,7 +253,7 @@ def test_json_blob_end_user_is_condensed_not_stored_raw() -> None:
         "end_user": blob,
         "metadata": _meta({"x-sediment-session": SESSION}),
     }
-    assert resolve_identity(payload).user_id == "device_d3adbeefcafe"
+    assert resolve_identity(payload).user_id == "d3adbeefcafe1234"
 
 
 def test_json_blob_end_user_resolves_the_api_key_session() -> None:
@@ -269,7 +266,7 @@ def test_json_blob_end_user_resolves_the_api_key_session() -> None:
     )
     assert resolve_identity({"end_user": blob}) == SessionIdentity(
         session_id=CC_SESSION,
-        user_id="device_d3adbeefcafe",
+        user_id="d3adbeefcafe1234",
         source="identity_json",
     )
 
@@ -284,12 +281,12 @@ def test_metadata_user_id_beats_end_user() -> None:
     assert resolve_identity(payload).user_id == "dev-meta"
 
 
-def test_agent_header_fills_a_user_id_every_other_source_left_blank() -> None:
+def test_agent_header_never_fills_a_user_id() -> None:
     payload = {
         "metadata": _meta({"x-sediment-session": SESSION, "x-sediment-agent": "docs"})
     }
     assert resolve_identity(payload) == SessionIdentity(
-        session_id=SESSION, user_id="agent:docs", source="sediment_header"
+        session_id=SESSION, user_id=None, agent_id="docs", source="sediment_header"
     )
 
 
@@ -326,7 +323,7 @@ def test_non_string_metadata_falls_through_to_captured_header(invalid, nested):
     target = meta.setdefault("requester_metadata", {}) if nested else meta
     target.update(session_id=invalid, user_id=invalid)
     assert resolve_identity({"metadata": meta, "end_user": invalid}) == SessionIdentity(
-        session_id=SESSION, user_id="agent:docs", source="sediment_header"
+        session_id=SESSION, user_id=None, agent_id="docs", source="sediment_header"
     )
     meta.pop("requester_custom_headers")
     assert resolve_identity({"metadata": meta, "end_user": invalid}) is None
@@ -354,3 +351,7 @@ def test_non_string_agent_and_device_labels_are_absent():
         _identity_label(json.dumps({"device_id": ["device"], "account_uuid": "acct"}))
         == "account_acct"
     )
+
+
+def test_deeply_nested_identity_json_supplies_no_session():
+    assert resolve_identity({"end_user": "[" * 200_000, "metadata": {}}) is None

@@ -294,7 +294,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0021_typed_call_refs"
+    assert postgres_migrations.HEAD_REVISION == "0022_capture_evidence"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -484,6 +484,7 @@ def _schema(database_url: str) -> list[tuple]:
         "0018_repository_interning",
         "0019_fact_clocks_attestation",
         "0020_session_identity",
+        "0021_typed_call_refs",
     ],
 )
 def test_forward_revisions_upgrade_an_empty_database(
@@ -549,6 +550,7 @@ def test_interning_refuses_facts_before_any_change(
         "0018_repository_interning",
         "0019_fact_clocks_attestation",
         "0020_session_identity",
+        "0021_typed_call_refs",
     ],
 )
 @pytest.mark.parametrize(
@@ -581,6 +583,8 @@ def test_reset_revisions_refuse_populated_database_unchanged(
             "captured_at, raw) VALUES ('call', 'acme', 'session', 'litellm', "
             "'[]', '[]', 0, now(), now(), '{}')"
         )
+    if revision == "0021_typed_call_refs" and table == "inference_calls":
+        row = row.replace("call_alias_count, ", "").replace("0, now(),", "now(),")
     engine = create_engine(database_url)
     try:
         with engine.begin() as connection:

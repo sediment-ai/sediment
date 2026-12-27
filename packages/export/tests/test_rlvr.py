@@ -725,6 +725,7 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
             "id": "toolu_9",
             "name": "write_file",
             "arguments": {"path": "cart.py"},
+            "arguments_raw": None,
         }
     ]
     assert turns[0]["decisions"] == []
@@ -963,6 +964,7 @@ def test_structured_message_and_tool_call_project_without_legacy_flattening() ->
             "id": "tool-1",
             "name": "Write",
             "arguments": {"path": "app.py", "content": "x=1"},
+            "arguments_raw": None,
         }
     ]
 

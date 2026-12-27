@@ -53,8 +53,20 @@ typed call reference, `tool_name`, `operation`, `file_path` and
 
 Copilot reports its own retention scores and no text. Each score is a
 `VendorRetentionObservation` with its metric and measurement window. It isn't a
-decision. The automatic apply that it describes stays a separate
-`implicit_apply` Developer decision.
+decision. Only a separate feedback or inline completion record can supply
+a Copilot verdict. Capture removes account attributes from both kinds of record.
+
+Native edit and refusal events share the same bounded deletion context.
+On a refusal, `removed_text` describes the proposed removal. It supplies
+no evidence that the change reached disk. Capture trims space, tab, CR and LF
+at path boundaries on native events. A local commit observation accepts
+neither a Push ID nor an attestation. The API supplies `client_self_asserted`.
+
+Claude and Codex tool exports can split one edit across requests. The
+[receiver](../capture/local.md#split-tool-exports) matches the two halves
+within one credential and Session. A shell decision needs a standalone
+apply_patch heredoc as evidence. An unfamiliar decision source supplies no
+verdict. Capture counts the record as untranslated.
 
 A Developer decision carries no score. `derive_edit_retention` returns one
 `EditRetention` for each scored decision, with the source and observation IDs. A

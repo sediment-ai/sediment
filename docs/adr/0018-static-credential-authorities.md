@@ -44,7 +44,9 @@ claim into a signed delivery. Only the platform can assert a randomized
 Compute allocation. Storage persists the source as `attestation` (ADR 0032).
 
 One deployment pairs `SEDIMENT_GITHUB_WEBHOOK_SECRET` with
-`SEDIMENT_GITHUB_HOST` (default `github.com`). Verify the raw body before
+`SEDIMENT_GITHUB_HOST` (default `github.com`). Additional hosts use the
+`SEDIMENT_GITHUB_WEBHOOK_SECRETS` map. Each secret belongs to exactly one host,
+and only one signature match authenticates a webhook. Verify the raw body before
 examining the event. Reject conflicting forge hosts or URLs before storage,
 including nested repository references. Check only the links that
 identify a repository, commit, run or pull request (`url`, `html_url`,

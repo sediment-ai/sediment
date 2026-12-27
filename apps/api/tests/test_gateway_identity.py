@@ -119,7 +119,7 @@ def test_claude_api_key_identity_json_stores_under_its_real_session(
     assert resp.json()["stored"] is True
     [call] = _store().read_inference_calls(settings.org_id)
     assert call.session_id == session_id
-    assert call.user_id == "device_d3adbeefcafe"
+    assert call.user_id == "d3adbeefcafe1234"
 
 
 def test_gateway_credentials_never_reach_postgresql(client: TestClient) -> None:
@@ -304,3 +304,83 @@ def test_whitespace_payload_identity_never_500s(client: TestClient) -> None:
     assert resp.json()["stored"] is True
     c = _store().read_inference_calls(settings.org_id)[0]
     assert (c.session_id, c.user_id) == ("sess-ws-ok", None)
+
+
+def test_gateway_and_otlp_share_full_device_key_and_separate_agent(client):
+    device = "abcdef0123456789-full"
+    session = "11223344-5566-4778-899a-bbccddeeff00"
+    payload = _payload(
+        "gateway",
+        end_user=json.dumps(dict(device_id=device, session_id=session)),
+        response={
+            "id": "upstream",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "invoke",
+                                "type": "function",
+                                "function": {"name": "Edit", "arguments": "{broken"},
+                            }
+                        ],
+                    }
+                }
+            ],
+        },
+    )
+    for item in (
+        payload,
+        _payload(
+            "fleet",
+            metadata={
+                "requester_custom_headers": {
+                    "x-sediment-session": session,
+                    "x-sediment-agent": device,
+                }
+            },
+        ),
+    ):
+        assert client.post(
+            "/ingest/gateway",
+            json={"provider": "litellm", "payload": item},
+            headers=_auth(),
+        ).json()["stored"]
+    attrs = {
+        "session.id": session,
+        "user.id": device,
+        "tool_name": "Edit",
+        "tool_use_id": "invoke",
+        "decision": "reject",
+        "source": "user_reject",
+    }
+    record = {
+        "timeUnixNano": "1783542925478460000",
+        "body": {"stringValue": "claude_code.tool_decision"},
+        "attributes": [
+            {"key": k, "value": {"stringValue": v}} for k, v in attrs.items()
+        ],
+    }
+    assert (
+        client.post(
+            "/v1/logs",
+            json={"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]},
+            headers={"Authorization": "Bearer test-ingest-token-3a7e-9d21"},
+        ).status_code
+        == 200
+    )
+    store = _store()
+    calls = {c.actor_kind: c for c in store.read_inference_calls(settings.org_id)}
+    human = calls["human"]
+    assert (human.model_call_id, human.upstream_response_id) == ("gateway", "upstream")
+    part = human.output_messages[0].parts[0]
+    assert part.arguments is None and part.arguments_raw == "{broken"
+    assert human.degradation_counts == {"malformed_arguments": 1}
+    assert (
+        calls["fleet_agent"].user_id is None and calls["fleet_agent"].agent_id == device
+    )
+    [observed] = store.read_decisions(settings.org_id)
+    [metadata] = store.read_sessions(settings.org_id)
+    assert metadata.user_id == human.user_id == observed.user_id == device
+    assert not metadata.user_id_conflict

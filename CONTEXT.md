@@ -20,10 +20,10 @@ When the source says the event happened, or null when it doesn't say. _Avoid:_ f
 The aggregate root for developer Facts. The table holds only the organization and Session ID. Visible Facts determine whether a Session exists, its earliest and latest receipt times and its user. Multiple known users clear `user_id` and set `user_id_conflict` until the conflict leaves the visible evidence. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
-A frozen Derivation run for offline export. [Bundle v8](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities and evidence for the repositories it names.
+A frozen Derivation run for offline export. [Bundle v9](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities and evidence for the repositories it names.
 
 ### Inference call (`InferenceCall`)
-One model exchange with ordered, typed input and output messages. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
+One model exchange with ordered, typed input and output messages. `actor_kind` distinguishes a human from a fleet agent. Only `user_id` supplies a Session user. The fleet name stays in `agent_id`. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
 
 ### Basic redaction
 The storage guard replaces recognized keys and bearer credentials with `[REDACTED_CREDENTIAL]`. Review sensitive content separately. _Avoid:_ "secret scanner" — the fixed patterns don't claim comprehensive secret detection.
@@ -32,13 +32,13 @@ The storage guard replaces recognized keys and bearer credentials with `[REDACTE
 The audit of one change that capture made to content: a redaction, or a replacement for a value that PostgreSQL can't store. Changed content doesn't train. _Avoid:_ copying the original value into it.
 
 ### Model call id (`model_call_id`)
-The model service's identifier for an Inference call. When present, it supports deduplication within its Session. _Avoid:_ `call_id`, which doesn't say which namespace it means.
+The gateway's identifier for an Inference call. The upstream service reports a separate `upstream_response_id`. When present, it supports deduplication within its Session. _Avoid:_ `call_id`, which doesn't say which namespace it means.
 
 ### Call reference (`call_ref_kind`, `call_ref_id`)
 A pointer from a decision or an edit to one call in the same Session. The kind is `model_call` or `tool_call`. It attaches only when exactly one visible call in the Session has that ID in that namespace. _Avoid:_ guessing a missing kind; matching equal text across namespaces or Sessions; narrowing to a cohort before checking uniqueness.
 
 ### Tool-call part (`ToolCallPart`)
-An ordered response part with `type="tool_call"`, `id`, `name`, and `arguments`. _Avoid:_ "function call" (the OpenAI wire name for one source shape, not the normalized part), `input` on the canonical contract.
+An ordered response part with `type="tool_call"`, `id`, `name`, and `arguments`. Null arguments mark a malformed or missing object. `arguments_raw` retains the supplied value and `degradation_counts` records the loss on the Inference call. _Avoid:_ "function call" (the OpenAI wire name for one source shape, not the normalized part), `input` on the canonical contract.
 
 ### Reasoning part (`ReasoningPart`)
 A readable `type="reasoning"` part with `content`. Opaque continuation data stays separate. _Avoid:_ provider wire names such as "thinking block" for the canonical part, and treating opaque continuation state as readable content.

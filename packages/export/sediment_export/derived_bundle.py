@@ -20,7 +20,8 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypeVar, cast, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, TypeVar, Union, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -112,7 +113,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 8
+_BUNDLE_SCHEMA_VERSION = 9
 _IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -299,7 +300,7 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[8]
+    bundle_schema_version: Literal[9]
     record_encoding: Literal["sediment-record-json-v1"]
     identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]
@@ -1284,6 +1285,9 @@ def _protocol_depth(annotation: object) -> int | None:
         return _PROTOCOL_DEPTH
     if Any in get_args(annotation):
         return _PROTOCOL_DEPTH + 1
+    if get_origin(annotation) in (Union, UnionType):
+        depths = map(_protocol_depth, get_args(annotation))
+        return max((depth for depth in depths if depth is not None), default=None)
     return None
 
 

@@ -36,6 +36,7 @@ _CLIENT_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 # unthrottled online guesser (see docs/adr/0018) meaningfully more than a
 # short word does.
 _MIN_SECRET_LENGTH = 24
+_FORGE_HOST = TypeAdapter(ForgeHost)
 _RETRIEVAL_GRANT_BYTES_LIMIT = 16 * 1024
 
 
@@ -113,6 +114,38 @@ class Settings(BaseSettings):
 
     # Trusted provider namespace, never derived from webhook headers or URLs.
     github_host: ForgeHost = "github.com"
+    github_webhook_secrets: Annotated[dict[ForgeHost, SecretStr], NoDecode] = Field(
+        default_factory=dict, repr=False
+    )
+
+    @field_validator("github_webhook_secrets", mode="before")
+    @classmethod
+    def _parse_forge_secrets(cls, value):
+        def bindings(pairs):
+            result = {}
+            for name, secret in pairs:
+                host = _FORGE_HOST.validate_python(name)
+                if host in result:
+                    raise ValueError("duplicate GitHub host")
+                result[host] = secret
+            return result
+
+        if isinstance(value, str):
+            value = json.loads(value, object_pairs_hook=bindings)
+        if not isinstance(value, dict):
+            raise ValueError("expected GitHub hosts mapped to webhook secrets")
+        return bindings(value.items())
+
+    @field_validator("github_webhook_secrets")
+    @classmethod
+    def _validate_forge_secrets(cls, value):
+        for secret in value.values():
+            token = secret.get_secret_value()
+            if len(token) < _MIN_SECRET_LENGTH or any(
+                not 33 <= ord(c) <= 126 for c in token
+            ):
+                raise ValueError("invalid GitHub webhook secret")
+        return value
 
     # Fail-closed escape hatch. False (the production default) means
     # validate_production_security() enforces real secrets; set
@@ -240,10 +273,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _distinct_credentials(self) -> "Settings":
+        if self.github_host in self.github_webhook_secrets:
+            raise ValueError("duplicate GitHub host")
         secrets = [
             self.operator_token.get_secret_value(),
             self.api_bearer_token,
             self.github_webhook_secret,
+            *(key.get_secret_value() for key in self.github_webhook_secrets.values()),
             *(entry.token.get_secret_value() for entry in self.ingest_tokens.values()),
         ]
         active = [secret for secret in secrets if secret]
@@ -279,6 +315,7 @@ class Settings(BaseSettings):
             self.operator_token.get_secret_value(),
             self.api_bearer_token,
             self.github_webhook_secret,
+            *(key.get_secret_value() for key in self.github_webhook_secrets.values()),
             *(entry.token.get_secret_value() for entry in self.ingest_tokens.values()),
         }
         if token in other_secrets:

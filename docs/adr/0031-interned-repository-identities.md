@@ -25,6 +25,13 @@ for pull requests. Three problems followed:
 
 ## Decision
 
+### Select the forge from its signature
+
+Each configured webhook secret binds one forge host. Verify it before reading
+the payload and check nested identity URLs against that host (ADR 0018).
+The same repository number on two hosts names two Repository identities.
+A deleted fork leaves the head identity absent in merges and revisions.
+
 ### Store each identity once
 
 `repositories` holds one immutable row per
@@ -111,7 +118,7 @@ These rules keep their meaning:
 Migration `0018_repository_interning` recreates the six tables and moves no
 data. It refuses a database that holds any Fact, Session or Quarantine record,
 before any pending migration changes the schema. See
-[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-through-0021).
+[Start fresh for migration 0018](../operate/maintain.md#start-fresh-for-migrations-0018-through-0022).
 
 ## Consequences
 

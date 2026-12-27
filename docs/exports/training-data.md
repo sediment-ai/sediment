@@ -81,7 +81,7 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v6. Rebuild older bundles from Facts.
+Use bundle v9. Rebuild older bundles from Facts.
 The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.

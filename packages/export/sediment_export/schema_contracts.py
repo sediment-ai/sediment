@@ -139,14 +139,14 @@ CONTRACT_GROUPS: tuple[
         "state (ADR 0001).",
         (
             _contract(
-                InferenceCall, "facts", "inference-call", "One model call.", version=4
+                InferenceCall, "facts", "inference-call", "One model call.", version=5
             ),
             _contract(
                 InferenceMessage,
                 "facts",
                 "inference-message",
                 "One ordered message in an inference call.",
-                version=2,
+                version=3,
             ),
             _contract(TextPart, "facts", "text-part", "One plain-text part."),
             _contract(
@@ -160,7 +160,7 @@ CONTRACT_GROUPS: tuple[
                 "facts",
                 "tool-call-part",
                 "One tool invocation requested by the model.",
-                version=2,
+                version=3,
             ),
             _contract(
                 ToolCallResponsePart,
@@ -187,14 +187,14 @@ CONTRACT_GROUPS: tuple[
                 "facts",
                 "edit-observation",
                 "One applied edit and later file observation.",
-                version=6,
+                version=7,
             ),
             _contract(
                 RejectedEdit,
                 "facts",
                 "rejected-edit",
                 "One refused AI edit.",
-                version=5,
+                version=6,
             ),
             _contract(
                 RetryLinkage,
@@ -310,7 +310,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "rollout",
                 "One canonical session trajectory.",
-                version=8,
+                version=9,
             ),
             _contract(
                 CommitRef,
@@ -324,7 +324,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "turn",
                 "One rollout turn.",
-                version=5,
+                version=6,
             ),
             _contract(
                 CIResolution,
@@ -537,28 +537,28 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "rlvr-inference-message",
                 "One RLVR trajectory message.",
-                version=2,
+                version=3,
             ),
             _contract(
                 RLVRTurnRow,
                 "training-rows",
                 "rlvr-turn",
                 "One RLVR trajectory turn.",
-                version=4,
+                version=5,
             ),
             _contract(
                 NemoGymResponsesCreateParams,
                 "training-rows",
                 "nemo-gym-responses-create-params",
                 "One NeMo Gym segment input.",
-                version=2,
+                version=3,
             ),
             _contract(
                 NemoGymResponse,
                 "training-rows",
                 "nemo-gym-response",
                 "One NeMo Gym response trajectory.",
-                version=4,
+                version=5,
             ),
             _contract(
                 SedimentTaskRow,
@@ -572,7 +572,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "sediment-rlvr-rollout",
                 "One Sediment RLVR rollout segment.",
-                version=8,
+                version=9,
             ),
             _contract(
                 SWEBenchTaskRow,
@@ -593,14 +593,14 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "nemo-gym-rollout",
                 "One NeMo Gym rollout mapping.",
-                version=8,
+                version=9,
             ),
             _contract(
                 NemoGymMetadata,
                 "training-rows",
                 "nemo-gym-metadata",
                 "Sediment evidence for one NeMo Gym rollout.",
-                version=8,
+                version=9,
             ),
         ),
     ),
@@ -613,7 +613,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-bundle",
                 "manifest",
                 "The top-level derived-bundle manifest.",
-                version=8,
+                version=9,
             ),
             _contract(
                 InferenceCallIdentity,

@@ -177,6 +177,8 @@ class TrainerConversation:
 
 
 def _tool_call(part: ToolCallPart) -> TrainerToolCall:
+    if part.arguments is None:
+        raise TrainerMappingError("unsupported_role_part")
     return {
         "id": part.id,
         "type": "function",

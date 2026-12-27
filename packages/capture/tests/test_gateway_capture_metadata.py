@@ -65,7 +65,7 @@ def test_provider_completion_time_is_kept_or_absent(end, expected):
     assert call.occurred_at == expected
 
 
-def test_stamped_capture_preserves_response_id_fallback():
+def test_stamped_capture_preserves_upstream_id():
     call = LiteLLMAdapter().normalize(
         {"response": {"id": "native-response"}},
         session_id="session",
@@ -74,7 +74,8 @@ def test_stamped_capture_preserves_response_id_fallback():
         capture_id=CAPTURE_ID,
         observed_at=BOUNDARY,
     )
-    assert call.model_call_id == "native-response"
+    assert call.model_call_id is None
+    assert call.upstream_response_id == "native-response"
 
 
 @pytest.mark.parametrize(

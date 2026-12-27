@@ -5,6 +5,13 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from random import Random
+from pathlib import Path
+from sediment_capture import (
+    ToolExportCorrelator,
+    parse_otlp_logs,
+    parse_push,
+    validate_native_events,
+)
 from threading import Barrier
 
 import pytest
@@ -1061,3 +1068,128 @@ def test_a_cohort_cannot_make_an_ambiguous_reference_unique(ontology_facts, repl
             for row in bundle.attributed_completions
             for decision in row.decisions
         )
+
+
+def test_capture_preserves_keyless_writes_and_declines_forged_provenance(
+    postgres_store,
+):
+    write = dict(
+        kind="developer_decision",
+        session_id="one",
+        agent_harness="cursor",
+        tool_name="Write",
+        verdict_kind="implicit_apply",
+    )
+    keyed = dict(write, source_event_id="evt")
+    edge = dict(
+        kind="session_commit_observation",
+        session_id="one",
+        repo="example/project",
+        repository_provider="github",
+        repository_host="github.com",
+        repository_id="42",
+        commit_sha="f" * 40,
+    )
+    capture = validate_native_events(
+        [
+            write,
+            write,
+            keyed,
+            keyed,
+            dict(write, session_id=""),
+            dict(edge, attestation="forge_hmac"),
+            dict(edge, source_push_id="bogus"),
+            edge,
+        ],
+        org_id="alpha",
+    )
+    assert capture.skips == {"invalid_event": 3}
+    [obs] = capture.session_commit_observations
+    assert postgres_store.store_session_commit_observation(
+        obs, source=AttestationSource.CLIENT
+    )
+    [stored] = postgres_store.read_session_commit_observations("alpha")
+    assert stored.attestation is AttestationSource.CLIENT
+    receipts = postgres_store.store_session_facts(
+        capture.decisions, source=AttestationSource.CLIENT
+    )
+    assert [r.stored for r in receipts] == [True, True, True, False]
+    assert len({r.fact_id for r in receipts}) == 3
+    assert all(
+        d.call_ref is None and d.occurred_at is None
+        for d in postgres_store.read_decisions("alpha")
+    )
+
+
+@pytest.mark.parametrize(
+    ("vendor", "fixture"),
+    [("codex", "accept_user_explicit"), ("claude_code", "tool_decision_accept_user")],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_split_tool_exports_match_one_delivery(
+    postgres_store, vendor, fixture, reverse
+):
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "capture/tests/fixtures/otlp"
+        / vendor
+        / f"{fixture}.json"
+    )
+    payload = json.loads(path.read_text())
+    [expected] = parse_otlp_logs(payload, org_id="alpha").decisions
+    [resource] = payload["resourceLogs"]
+    [scope] = resource["scopeLogs"]
+    records = scope["logRecords"]
+    assert len(records) == 2
+    cache = ToolExportCorrelator()
+    for order in (records[::-1] if reverse else records, records):
+        for record in order:
+            split = {
+                "resourceLogs": [
+                    dict(resource, scopeLogs=[dict(scope, logRecords=[record])])
+                ]
+            }
+            with cache.batch(
+                org_id="alpha", credential=("ingest:client", "alice")
+            ) as batch:
+                facts = parse_otlp_logs(split, org_id="alpha", batch=batch).decisions
+                postgres_store.store_session_facts(
+                    facts, source=AttestationSource.CLIENT
+                )
+        [row] = postgres_store.read_decisions("alpha")
+        assert row.file_path and row.call_ref_kind == "tool_call"
+        assert row == expected.model_copy(
+            update={"decision_id": row.decision_id, "captured_at": row.captured_at}
+        )
+
+
+@pytest.mark.parametrize(
+    ("listed", "total", "coverage"),
+    [
+        (0, 0, "complete"),
+        (2047, 2047, "complete"),
+        (2048, 2048, "unknown"),
+        (2048, 2049, "partial"),
+        (2047, 2048, "partial"),
+        (2048, None, "unknown"),
+    ],
+)
+def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
+    shas = [f"{number + 1:040x}" for number in range(listed)]
+    payload = dict(
+        ref="refs/heads/main",
+        before="0" * 40,
+        after=shas[-1] if shas else "a" * 40,
+        repository={"id": 42, "full_name": "acme/project"},
+        commits=[{"id": sha} for sha in shas],
+    )
+    if total is not None:
+        payload["size"] = total
+    for first in (True, False):
+        push = parse_push(payload, org_id="alpha")
+        assert push is not None
+        assert postgres_store.store_push(push) is first
+    [push] = postgres_store.read_pushes("alpha")
+    assert push.before_sha is None
+    assert push.commit_shas == shas
+    assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)

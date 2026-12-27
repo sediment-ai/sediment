@@ -422,10 +422,11 @@ paths:
       tags:
       - otlp
       summary: External vendor OTLP log records (Claude Code, Codex and Copilot).
-      description: 'Stores Developer decisions, and the retention scores that Copilot
-        reports. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`,
-        which means full success. Per-record dedup is invisible to the exporter: a
-        redelivered record is counted in the server log, never reported back.'
+      description: 'Stores Developer decisions, and separate Copilot retention scores.
+        Split tool exports require the same worker and credential within 15 minutes.
+        Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which
+        means full success. Per-record dedup is invisible to the exporter: a redelivered
+        record is counted in the server log, never reported back.'
       operationId: ingest_otlp_logs_v1_logs_post
       responses:
         '200':
@@ -442,6 +443,9 @@ paths:
         '400':
           description: The body is not JSON, or not a JSON object — 400 so the exporter
             drops it instead of retrying.
+        '422':
+          description: A top-level field tries to set verified request metadata, such
+            as `org_id` or `source`.
         '401':
           description: Missing or invalid credentials
           content:
@@ -3663,9 +3667,13 @@ components:
           type: string
           title: Name
         arguments:
-          additionalProperties: true
-          type: object
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Arguments
+        arguments_raw:
+          title: Arguments Raw
       type: object
       required:
       - id
@@ -4020,6 +4028,27 @@ components:
           title: Tool Name
         operation:
           $ref: '#/components/schemas/EditOperation'
+        removed_text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Removed Text
+        context_before:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context Before
+        context_after:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context After
+        context_coverage:
+          $ref: '#/components/schemas/EditContextCoverage'
+          default: unknown
         file_path:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: File Path
@@ -4043,27 +4072,6 @@ components:
         applied_text:
           title: Applied Text
           type: string
-        removed_text:
-          anyOf:
-          - type: string
-          - type: 'null'
-          default: null
-          title: Removed Text
-        context_before:
-          anyOf:
-          - type: string
-          - type: 'null'
-          default: null
-          title: Context Before
-        context_after:
-          anyOf:
-          - type: string
-          - type: 'null'
-          default: null
-          title: Context After
-        context_coverage:
-          $ref: '#/components/schemas/EditContextCoverage'
-          default: unknown
         observed_file_text:
           title: Observed File Text
           type: string
@@ -4156,6 +4164,27 @@ components:
           title: Tool Name
         operation:
           $ref: '#/components/schemas/EditOperation'
+        removed_text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Removed Text
+        context_before:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context Before
+        context_after:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Context After
+        context_coverage:
+          $ref: '#/components/schemas/EditContextCoverage'
+          default: unknown
         file_path:
           pattern: ^[^\u0000\uD800-\uDFFF]*$
           title: File Path

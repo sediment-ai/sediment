@@ -18,7 +18,7 @@ import hashlib
 import hmac
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import TypeAdapter, ValidationError
@@ -150,19 +150,12 @@ def verify_signature(
     return hmac.compare_digest(expected.encode(), (signature_header or "").encode())
 
 
-def _coerce_str(value: object) -> str:
-    """Best-effort string for a webhook field. Real forges send strings; this
-    keeps a crafted, signature-valid non-string (e.g. ``"after": 123``) from
-    raising a pydantic ValidationError at fact construction — a malformed
-    payload must skip or degrade, never raise."""
-    if value is None:
-        return ""
-    return value if isinstance(value, str) else str(value)
+def _required_text(value: object) -> str:
+    """Required string fields use their schema's empty value when malformed."""
+    return value if isinstance(value, str) else ""
 
 
 def _str_or_none(value: object) -> str | None:
-    """None-default sibling of ``_coerce_str`` for ``str | None`` fields:
-    a non-string drops to None (absent), never to a fabricated string."""
     return value if isinstance(value, str) else None
 
 
@@ -204,9 +197,50 @@ def _repo_slug_or_absent(value: object) -> str | None:
     has no usable shape. The missing-repo warnings downstream are the trail; a
     junk repo must degrade, never raise at fact construction."""
     try:
-        return normalize_repo_slug(_coerce_str(value))
+        return normalize_repo_slug(_required_text(value))
     except ValueError:
         return None
+
+
+def _push_commits(payload: dict[str, object], head: str) -> dict[str, object]:
+    """GitHub caps commits at 2,048. distinct_size counts a different population.
+
+    A list without the pushed head can't be complete. Only a declared total of
+    zero explains an empty one: a new branch and a forced rewind also send none.
+    """
+    entries = payload.get("commits")
+    size = payload.get("size")
+    total = size if type(size) is int and 0 <= size <= _INT64_MAX else None
+    commits: list[str] = []
+    if isinstance(entries, list):
+        for item in entries:
+            try:
+                sha = normalize_commit_sha(
+                    _required_text(item.get("id") if isinstance(item, dict) else None)
+                )
+            except ValueError:
+                continue
+            if sha.strip("0"):
+                commits.append(sha)
+    count = len(commits)
+    coverage = "unknown"
+    if total is not None and total < count:
+        # The contradictory total cannot bound the observed evidence.
+        total = None
+    elif total is not None and total > count:
+        coverage = "partial"
+    elif isinstance(entries, list):
+        if len(entries) != count or len(set(commits)) != count:
+            if total is None:
+                coverage = "partial"
+        elif count < 2048 and (
+            (head in commits and ("size" not in payload or total is not None))
+            or total == 0
+        ):
+            coverage = "complete"
+    return dict(
+        commit_shas=commits, commit_coverage=coverage, declared_commit_count=total
+    )
 
 
 def parse_push_result(
@@ -219,16 +253,16 @@ def parse_push_result(
     fact. Returns ``(None, reason)`` when repository identity is absent or
     malformed.
     """
-    ref = _coerce_str(payload.get("ref"))
+    ref = _required_text(payload.get("ref"))
     if not ref.startswith("refs/heads/"):
         return None, None
     if not payload.get("after"):  # None / "" / 0 / False → nothing to correlate
         return None, None
-    after = _coerce_str(payload.get("after"))
+    after = _required_text(payload.get("after"))
     # Branch deletion: the documented `deleted` flag (exact bool — a crafted
     # string like "false" must not skip a real push) plus the all-zeros sha
     # backstop, hash-size agnostic (40 for SHA-1, 64 for SHA-256).
-    if payload.get("deleted") is True or after.strip("0") == "":
+    if payload.get("deleted") is True or (after and after.strip("0") == ""):
         return None, None
 
     # A malformed sha must skip-and-warn, never raise: both shas are
@@ -236,7 +270,7 @@ def parse_push_result(
     # signature-valid payload would otherwise 500 at construction.
     # You cannot 422 a webhook into correctness.
     try:
-        before = normalize_commit_sha(_coerce_str(payload.get("before")))
+        before = normalize_commit_sha(_required_text(payload.get("before")))
         after = normalize_commit_sha(after)
     except ValueError:
         logger.warning("push_invalid_sha", extra={"org_id": org_id, "ref": ref})
@@ -261,12 +295,13 @@ def parse_push_result(
                 **identity,
                 provider=ForgeProvider.GITHUB,
                 repo=repo,
-                clone_url=_coerce_str(repository.get("clone_url")),
+                clone_url=_required_text(repository.get("clone_url")),
                 ref=ref,
                 # GitHub sends all zeros when the push created the branch.
                 before_sha=before if before.strip("0") else None,
                 after_sha=after,
                 forced=payload.get("forced") is True,
+                **_push_commits(payload, after),
             ),
             None,
         )
@@ -531,6 +566,20 @@ def parse_pull_request_revision(
         return None, PullRequestRevisionSkipReason.INVALID_BOUNDARY
 
 
+def _completion_time(run: dict[str, object]) -> datetime | None:
+    """Only an explicit completion timestamp qualifies. Standard runs omit it."""
+    value = _str_or_none(run.get("completed_at"))
+    if value is None:
+        return None
+    try:
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is not None:
+            return result.astimezone(UTC)
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
 def parse_workflow_run_result(
     payload: dict[str, object],
     *,
@@ -557,7 +606,7 @@ def parse_workflow_run_result(
     # to store a CIOutcome that could never join a commit — the failure
     # surfaced months later as a coverage gap, not an error.
     try:
-        head_sha = normalize_commit_sha(_coerce_str(run.get("head_sha")))
+        head_sha = normalize_commit_sha(_required_text(run.get("head_sha")))
     except ValueError:
         logger.warning(
             "workflow_run_invalid_sha",
@@ -591,9 +640,9 @@ def parse_workflow_run_result(
                 run_attempt=_positive_int_or_none(run.get("run_attempt")),
                 repo=repo,
                 commit_sha=head_sha,
-                branch=_coerce_str(run.get("head_branch")),
+                branch=_required_text(run.get("head_branch")),
                 result=_RESULT_MAP.get(conclusion or "", CIResult.UNKNOWN),
-                workflow_name=_coerce_str(run.get("name")),
+                workflow_name=_required_text(run.get("name")),
                 workflow_id=_github_id_or_none(run.get("workflow_id")),
                 # Whitespace-only degrades to absent: the model strips, and a
                 # stored "" is a different spelling of None that the comment on
@@ -606,6 +655,7 @@ def parse_workflow_run_result(
                 # GitHub Actions runs on the forge instance that signed this.
                 ci_instance_host=identity["repository_host"],
                 pr_numbers=_pull_request_numbers(run),
+                occurred_at=_completion_time(run),
                 raw=run,
             ),
             None,

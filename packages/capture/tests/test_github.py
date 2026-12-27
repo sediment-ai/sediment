@@ -167,7 +167,7 @@ def test_non_string_scalar_fields_do_not_raise() -> None:
     run["conclusion"] = {"nested": "dict"}
     outcome = parse_workflow_run(payload, org_id="acme-corp")
     assert outcome is not None
-    assert outcome.workflow_name == "7"  # str fields coerce
+    assert outcome.workflow_name == outcome.branch == ""
     assert outcome.workflow_path is None  # str-or-None fields drop non-strings
     assert outcome.run_url is None
     assert outcome.result is CIResult.UNKNOWN
@@ -287,3 +287,22 @@ def test_pr_common_kwargs_preserves_distinct_error_messages() -> None:
             source_event_id=None,
             kind="revision",
         )
+
+
+def test_only_a_provider_completion_clock_dates_the_result():
+    payload = _payload()
+    run = payload["workflow_run"]
+    run.update(
+        updated_at="2025-01-01T00:00:00Z",
+        pull_requests=[{"number": 8}, {"number": 2}, {}],
+    )
+    for value in (None, "invalid", "2025-01-01", 123):
+        run["completed_at"] = value
+        outcome = parse_workflow_run(payload, org_id="acme")
+        assert outcome.occurred_at is None
+        assert outcome.pr_numbers == [2, 8]
+    run["completed_at"] = "2026-12-18T14:02:00+01:00"
+    assert (
+        parse_workflow_run(payload, org_id="acme").occurred_at.isoformat()
+        == "2026-12-18T13:02:00+00:00"
+    )

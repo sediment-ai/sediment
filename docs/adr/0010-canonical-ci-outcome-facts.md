@@ -49,7 +49,11 @@ field.
 `source_event_type`, `source_spec_version`, and `source_event_id` preserve the
 source contract when the sender supplies it. GitHub workflow-run capture uses
 `github.workflow_run.completed` as the event type and keeps the complete
-workflow-run object in Basic-redacted `raw`.
+workflow-run object in Basic-redacted `raw`. Capture retains every valid
+number in `workflow_run.pull_requests`. Only an explicit, timezone-aware
+`workflow_run.completed_at` can supply the provider completion instant.
+The standard GitHub run payload omits that field, so `occurred_at` usually
+stays null. A start, update or receipt time cannot date completion.
 
 `POST /ingest/ci` requires the sender to declare the normalized `provider` and
 provider-issued `run_id`. Sediment does not infer either value from `run_url`.

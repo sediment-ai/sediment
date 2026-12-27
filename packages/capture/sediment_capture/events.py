@@ -98,7 +98,7 @@ def _bounded_context(value: str) -> str:
 def _stripped_file_path(value: str) -> str:
     value = trim_identity(value)
     if not value:
-        raise ValueError("retry linkage file path must be non-empty")
+        raise ValueError("event file path must be non-empty")
     return value
 
 
@@ -128,7 +128,7 @@ BoundedContext = Annotated[str, AfterValidator(_bounded_context)]
 BoundedInt = Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
 OptionalUserId = Annotated[NonEmptyId | None, BeforeValidator(_absent_optional_id)]
 OptionalCount = Annotated[BoundedInt | None, BeforeValidator(_absent_optional_count)]
-RetryFilePath = Annotated[ScalarIdentity, AfterValidator(_stripped_file_path)]
+EventFilePath = Annotated[ScalarIdentity, AfterValidator(_stripped_file_path)]
 
 
 class _EventModel(BaseModel):
@@ -148,7 +148,7 @@ class DeveloperDecisionEvent(_AgentEventModel):
     source_event_id: NonEmptyId | None = None
     verdict_kind: DecisionVerdictKind
     interaction_mode: InteractionMode = InteractionMode.AGENT
-    file_path: NonEmptyScalar | None = None
+    file_path: EventFilePath | None = None
     tool_name: NonEmptyScalar | None = None
     commit_sha: CommitSha | None = None
     call_ref_kind: CallRefKind | None = None
@@ -172,7 +172,11 @@ class _EditEventModel(_AgentEventModel):
     call_ref_id: NonEmptyId
     tool_name: NonEmptyScalar | None = None
     operation: EditOperation
-    file_path: NonEmptyScalar
+    removed_text: BoundedText | None = None
+    context_before: BoundedContext | None = None
+    context_after: BoundedContext | None = None
+    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
+    file_path: EventFilePath
     edit_part_index: BoundedInt | None = None
     occurred_at: UtcRepresentableDatetime
 
@@ -182,10 +186,6 @@ class EditObservationEvent(_EditEventModel):
 
     kind: Literal["edit_observation"]
     applied_text: BoundedText
-    removed_text: BoundedText | None = None
-    context_before: BoundedContext | None = None
-    context_after: BoundedContext | None = None
-    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
     observed_file_text: BoundedText
     observed_at: UtcRepresentableDatetime | None = None
     external_lines_added: OptionalCount = None
@@ -203,7 +203,7 @@ class RetryLinkageEvent(_AgentEventModel):
     """One rejected edit call and the accepted retry that followed it."""
 
     kind: Literal["retry_linkage"]
-    file_path: RetryFilePath
+    file_path: EventFilePath
     tool_name: NonEmptyId
     rejected_call_id: NonEmptyId
     accepted_call_id: NonEmptyId

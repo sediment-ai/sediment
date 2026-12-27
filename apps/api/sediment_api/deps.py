@@ -352,11 +352,21 @@ async def read_verified_webhook(
     pre-auth read is bounded.
     """
     body_bytes = await _read_body_capped(request, MAX_BODY_BYTES)
-    host = settings.github_host
-    if not verify_signature(
-        body_bytes, signature or "", settings.github_webhook_secret
-    ):
+    bindings = {
+        settings.github_host: settings.github_webhook_secret,
+        **{
+            host: key.get_secret_value()
+            for host, key in settings.github_webhook_secrets.items()
+        },
+    }
+    matches = [
+        host
+        for host, secret in bindings.items()
+        if verify_signature(body_bytes, signature or "", secret)
+    ]
+    if len(matches) != 1:
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    host = matches[0]
     try:
         payload = json.loads(body_bytes)
     except (ValueError, RecursionError):
