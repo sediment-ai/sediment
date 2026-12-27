@@ -27,7 +27,8 @@ readable content only. Provider signatures, encrypted reasoning, and
 `redacted_thinking` remain in Basic-redacted `raw`. Structured arguments and
 results remain structured. If a tool supplies malformed arguments,
 `arguments` is null and `arguments_raw` preserves the wire value subject to
-Basic redaction. A valid empty object stays an empty object. Trainer mappings
+Basic redaction. A valid empty object stays an empty object, and an empty
+string means a call without arguments. Trainer mappings
 that require an object decline the malformed part. The Fact records
 `degradation_counts` across both message lists.
 

@@ -80,11 +80,16 @@ async def ingest_otlp_logs(
         )
 
     def store_export():
-        with request.app.state.tool_exports.batch(
+        exports = request.app.state.tool_exports
+        with exports.batch(
             org_id=settings.org_id, credential=(identity.authority, identity.client_id)
         ) as batch:
             capture = parse_otlp_logs(payload, org_id=settings.org_id, batch=batch)
+        try:
             return capture, _store_translated(store, capture, source)
+        except BaseException:
+            exports.restore(batch)
+            raise
 
     capture, receipts = await run_in_threadpool(store_export)
     record_counts = {

@@ -14,7 +14,11 @@ from typing import Any
 
 import pytest
 
-from sediment_capture import parse_otlp_decisions, parse_otlp_logs
+from sediment_capture import (
+    ToolExportCorrelator,
+    parse_otlp_decisions,
+    parse_otlp_logs,
+)
 from sediment_core import AgentHarness, DecisionVerdictKind, InteractionMode
 
 FIXTURES = Path(__file__).parent / "fixtures" / "otlp"
@@ -1320,7 +1324,7 @@ def test_otlp_whitespace_record_session_falls_back_to_resource_and_rejects_bool_
             "call_id": "call-1",
             "tool_name": "apply_patch",
             "decision": "denied",
-            "source": "auto_reviewer",
+            "source": "AutomatedReviewer",
         }
     )
     payload = _cx_batch(record, resource={"conversation.id": "conv-resource"})
@@ -1745,3 +1749,154 @@ def test_copilot_scrubs_account_fields_on_all_facts(fixture):
         "private-account" not in row.model_dump_json() for row in facts
     )
     assert "private-account" in json.dumps(payload)
+
+
+def _cx_patch_decision(call_id: str = "k", **attrs: object) -> dict[str, Any]:
+    return _cx_record(
+        **{
+            "event.name": "codex.tool_decision",
+            "tool_name": "apply_patch",
+            "conversation.id": "conv-1",
+            "call_id": call_id,
+            "decision": "approved",
+            "source": "User",
+            **attrs,
+        }
+    )
+
+
+def _cx_patch_result(
+    call_id: str = "k", *, patch: str = _V4A_TWO_FILES, observed_ns: str = "2000000000"
+) -> dict[str, Any]:
+    record = _cx_record(
+        **{
+            "event.name": "codex.tool_result",
+            "tool_name": "apply_patch",
+            "conversation.id": "conv-1",
+            "call_id": call_id,
+            "arguments": patch,
+        }
+    )
+    record["observedTimeUnixNano"] = observed_ns
+    return record
+
+
+def _export(cache, *records, client="dev-a") -> list[tuple[str | None, str | None]]:
+    with cache.batch(org_id=ORG, credential=("ingest", client)) as batch:
+        capture = parse_otlp_logs(_cx_batch(*records), org_id=ORG, batch=batch)
+    assert capture.records_translated <= len(records)
+    return [(d.call_ref_id, d.file_path) for d in capture.decisions]
+
+
+@pytest.mark.parametrize(
+    ("decision", "kind"),
+    [
+        ("approved", DecisionVerdictKind.IMPLICIT_APPLY),
+        ("denied", DecisionVerdictKind.AUTO_CLASSIFIER_DENY),
+    ],
+)
+def test_cx_automated_reviewer_verdicts_are_captured(decision, kind) -> None:
+    # The spelling that codex-rs ToolDecisionSource puts on the wire.
+    facts = _translate(
+        _cx_batch(
+            _cx_patch_decision(decision=decision, source="AutomatedReviewer"),
+            _cx_patch_result(),
+        )
+    )
+    assert [(d.verdict_kind, d.file_path) for d in facts] == [
+        (kind, "calc.py"),
+        (kind, "util.py"),
+    ]
+
+
+@pytest.mark.parametrize("decision", ["approved", "denied"])
+@pytest.mark.parametrize("order", ["together", "decision_first", "result_first"])
+def test_cx_patch_verdict_keeps_every_file(decision, order) -> None:
+    cache = ToolExportCorrelator()
+    verdict, result = _cx_patch_decision(decision=decision), _cx_patch_result()
+    if order == "together":
+        rows = _export(cache, verdict, result)
+    else:
+        first, second = (
+            (verdict, result) if order == "decision_first" else (result, verdict)
+        )
+        assert _export(cache, first) == []
+        rows = _export(cache, second)
+    assert rows == [("k", "calc.py"), ("k", "util.py")]
+
+
+def test_repeated_results_match_when_only_their_clock_differs() -> None:
+    cache = ToolExportCorrelator()
+    assert _export(cache, _cx_patch_decision()) == []
+    rows = _export(
+        cache, _cx_patch_result(), _cx_patch_result(observed_ns="3000000000")
+    )
+    assert rows == [("k", "calc.py"), ("k", "util.py")]
+
+
+def test_conflicting_results_keep_the_verdict_without_a_path() -> None:
+    cache = ToolExportCorrelator()
+    assert _export(cache, _cx_patch_decision()) == []
+    other = "*** Begin Patch\n*** Delete File: other.py\n*** End Patch"
+    assert _export(cache, _cx_patch_result(), _cx_patch_result(patch=other)) == [
+        ("k", None)
+    ]
+
+
+def test_redelivered_decision_does_not_outgrow_its_entry() -> None:
+    cache = ToolExportCorrelator(max_entry_bytes=3000)
+    large = _cx_patch_decision(note="x" * 2000)
+    assert _export(cache, large) == _export(cache, large) == []
+    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
+
+
+def test_oversized_decision_is_stored_at_once() -> None:
+    cache = ToolExportCorrelator(max_entry_bytes=1000)
+    assert _export(cache, _cx_patch_decision(note="x" * 2000)) == [("k", None)]
+    assert len(cache) == 0
+
+
+def test_another_clients_results_do_not_evict_a_waiting_decision() -> None:
+    cache = ToolExportCorrelator(max_entries=3)
+    assert _export(cache, _cx_patch_decision()) == []
+    for number in range(5):
+        call = f"b{number}"
+        _export(cache, _cx_patch_decision(call), _cx_patch_result(call), client="b")
+    assert len(cache) == 3
+    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
+
+
+def test_expired_decision_goes_out_with_its_own_credentials_next_export() -> None:
+    now = [0.0]
+    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
+    shell = _cx_shell_decision(call_id="unproven")
+    assert _export(cache, _cx_patch_decision(), shell) == []
+    now[0] = 61.0
+    assert _export(cache, client="b") == []
+    assert _export(cache) == [("k", None)]
+    assert _export(cache) == []
+    assert len(cache) == 0
+
+
+def test_restore_returns_decisions_that_failed_to_store() -> None:
+    now = [0.0]
+    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
+
+    def failed_export(*records):
+        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+            facts = parse_otlp_logs(_cx_batch(*records), org_id=ORG, batch=batch)
+        assert facts.decisions
+        return batch
+
+    _export(cache, _cx_patch_decision())
+    batch = failed_export(_cx_patch_result())
+    # Another verdict on the call can store before the failure comes back.
+    later = _cx_patch_decision(decision="denied")
+    assert len(_export(cache, later)) == 2
+    cache.restore(batch)
+    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
+
+    _export(cache, _cx_patch_decision("late"))
+    now[0] = 61.0
+    cache.restore(failed_export())
+    assert _export(cache) == [("late", None)]

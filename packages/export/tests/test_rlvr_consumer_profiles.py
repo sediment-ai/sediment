@@ -265,3 +265,23 @@ def test_direct_nemo_adapter_rejects_mismatched_lookup(fault):
     )
     with pytest.raises(CompatibilityError):
         adapt_nemo_rows(rows, calls, config)
+
+
+def test_nemo_declines_malformed_tool_arguments(monkeypatch):
+    from sediment_core import ToolCallPart
+    from sediment_export.consumer_rlvr import ConsumerSettings, adapt_nemo_rows
+
+    monkeypatch.setitem(
+        _trajectory.__globals__,
+        "tool_call",
+        lambda call_id, name, _: ToolCallPart(
+            id=call_id, name=name, arguments=None, arguments_raw='{"path": "a.py'
+        ),
+    )
+    rows, calls = _trajectory()
+    config = ConsumerSettings.model_validate(
+        {"nemo": {"parallel_tool_calls": False, "tool_choice": "auto", "tools": []}}
+    )
+    adapted = adapt_nemo_rows(rows, calls, config)
+    assert adapted.rows == []
+    assert adapted.skipped == {"unsupported_role_part": 1}

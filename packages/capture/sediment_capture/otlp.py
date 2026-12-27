@@ -442,6 +442,9 @@ def _scrub_record(record: dict[str, object]) -> dict[str, object]:
     }
 
 
+# Position of a decision that an earlier export delivered.
+_EARLIER_EXPORT = -1
+
 type _Record = tuple[dict[str, object], dict[str, object]]
 type _Key = tuple[str, str, str, str, str | None]
 
@@ -454,31 +457,56 @@ class _Waiting:
     result: _Record | None
 
 
+def _storable(key: _Key, entry: _Waiting) -> bool:
+    """Whether an expired entry still proves a verdict on an edit.
+
+    A shell command without its result could be anything, so it proves nothing.
+    """
+    return bool(entry.decisions) and (
+        key[3] != _CX_SHELL_TOOL or entry.result is not None
+    )
+
+
 @dataclass
 class _Batch:
-    org_id: str
+    scope: tuple[str, str, str]
     pending: dict[_Key, _Waiting]
+    expired: dict[_Key, _Waiting]
     expiry: float
     limit: int
+    # Earlier exports' decisions that this batch used. See ``restore``.
+    consumed: dict[_Key, _Waiting]
+
+    @property
+    def org_id(self) -> str:
+        return self.scope[0]
 
     def retain(
-        self, key: _Key, decisions: tuple[_Record, ...], result: _Record | None
-    ) -> None:
+        self,
+        key: _Key,
+        decisions: Sequence[_Record],
+        result: _Record | None,
+        expiry: float,
+    ) -> bool:
+        """Hold an entry, collapsing redelivered decisions. False if oversized."""
         try:
-            size = len(json.dumps((key, decisions, result), separators=(",", ":")))
+            unique = {json.dumps(row): row for row in decisions}
+            size = len(json.dumps((key, result))) + sum(map(len, unique))
         except (ValueError, RecursionError):
             size = self.limit + 1
-        if size <= self.limit:
-            self.pending[key] = _Waiting(self.expiry, size, decisions, result)
-        else:
+        if size > self.limit:
             logger.warning("otlp_pending_oversized", extra={"org_id": self.org_id})
+            return False
+        self.pending[key] = _Waiting(expiry, size, tuple(unique.values()), result)
+        return True
 
 
 class ToolExportCorrelator:
-    """Stage scrubbed halves until the corresponding Fact transaction succeeds.
+    """Match the scrubbed halves of a tool call across exports.
 
-    Serialize each credential's batches in a worker thread. Other credentials
-    can store concurrently. Only a successful batch publishes its changes.
+    A batch reads and publishes one credential's entries under its lock.
+    Store the Facts after the batch closes, so that a slow database never
+    holds the lock, and call ``restore`` if storage fails.
     """
 
     def __init__(
@@ -501,23 +529,31 @@ class ToolExportCorrelator:
             OrderedDict()
         )
 
+    def _writer(self, scope: tuple[str, str, str]) -> threading.Lock:
+        return self._writers[hash(scope) % len(self._writers)]
+
     def _prune(self, now: float) -> None:
+        """Drop expired context, then enforce the limits, oldest entry first.
+
+        An expired decision stays for its credential's next batch to store.
+        Results go before decisions: a result only adds context to a verdict,
+        and most of them already matched one.
+        """
+        for (scope, key), entry in list(self._waiting.items()):
+            if now >= entry.expiry and not _storable(key, entry):
+                del self._waiting[scope, key]
         size = sum(entry.size for entry in self._waiting.values())
-        for key, entry in list(self._waiting.items()):
-            if (
-                now >= entry.expiry
-                or size > self._max_bytes
-                or len(self._waiting) > self._max_entries
-            ):
-                del self._waiting[key]
-                size -= entry.size
-                logger.info(
-                    "otlp_pending_evicted",
-                    extra={
-                        "expired": now >= entry.expiry,
-                        "count": len(entry.decisions) or 1,
-                    },
-                )
+        lost = 0
+        for owner, entry in sorted(
+            self._waiting.items(), key=lambda item: bool(item[1].decisions)
+        ):
+            if size <= self._max_bytes and len(self._waiting) <= self._max_entries:
+                break
+            del self._waiting[owner]
+            size -= entry.size
+            lost += len(entry.decisions)
+        if lost:
+            logger.warning("otlp_pending_decisions_evicted", extra={"count": lost})
 
     def __len__(self) -> int:
         with self._lock:
@@ -527,15 +563,22 @@ class ToolExportCorrelator:
     @contextmanager
     def batch(self, *, org_id: str, credential: tuple[str, str]) -> Iterator[_Batch]:
         scope = (org_id, *credential)
-        with self._writers[hash(scope) % len(self._writers)]:
+        with self._writer(scope):
             with self._lock:
                 now = self._clock()
                 self._prune(now)
                 original = {
                     k: v for (owner, k), v in self._waiting.items() if owner == scope
                 }
-            pending = original.copy()
-            yield _Batch(org_id, pending, now + self._ttl, self._limit)
+            expired = {k: v for k, v in original.items() if now >= v.expiry}
+            pending = {k: v for k, v in original.items() if k not in expired}
+            batch = _Batch(scope, pending, expired, now + self._ttl, self._limit, {})
+            yield batch
+            batch.consumed = {
+                k: v
+                for k, v in original.items()
+                if v.decisions and pending.get(k) is not v
+            }
             with self._lock:
                 for key in original.keys() - pending.keys():
                     self._waiting.pop((scope, key), None)
@@ -544,6 +587,26 @@ class ToolExportCorrelator:
                         self._waiting[scope, key] = value
                         self._waiting.move_to_end((scope, key))
                 self._prune(self._clock())
+
+    def restore(self, batch: _Batch) -> None:
+        """Return decisions from earlier exports after this batch failed to store.
+
+        The sender retries the failed export only, so nothing else holds them.
+        """
+        with self._writer(batch.scope), self._lock:
+            for key, entry in batch.consumed.items():
+                current = self._waiting.get((batch.scope, key))
+                if current is not None:
+                    added = tuple(
+                        row for row in current.decisions if row not in entry.decisions
+                    )
+                    entry = _Waiting(
+                        entry.expiry,
+                        entry.size + current.size,
+                        entry.decisions + added,
+                        current.result or entry.result,
+                    )
+                self._waiting[batch.scope, key] = entry
 
 
 def _tool_records(payload, *, codex: bool, batch: _Batch | None):
@@ -554,8 +617,17 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
     decision, result = (
         (_CX_DECISION, _CX_RESULT) if codex else (_CC_DECISION, _CC_RESULT)
     )
+    evidence = "arguments" if codex else "tool_input"
+    # Claude Code emits no result for a refusal. Codex reports one for every call.
+    awaited = _CX_ACCEPT | _CX_REJECT if codex else {"accept"}
     grouped: dict[_Key, list[tuple[int, bool, _Record]]] = {}
-    ready = []
+    # No result came in time. The verdict stands without its file path.
+    ready = [
+        (_EARLIER_EXPORT, row, entry.result)
+        for key, entry in (batch.expired.items() if batch else ())
+        if key[0] == decision
+        for row in entry.decisions
+    ]
     for pos, (resource, record) in enumerate(_iter_records(payload)):
         attrs = _attrs(record.get("attributes"))
         name = attrs.get("event.name") if codex else _body(record)
@@ -576,18 +648,15 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
         valid_tool = isinstance(tool, str) and tool in (
             (_CX_PATCH_TOOL, _CX_SHELL_TOOL) if codex else _CC_EDIT_TOOLS
         )
-        # Rejections have no result. Only shell decisions need result evidence
-        # even for a rejection, to prove that the command was an edit.
-        accepted = (
-            attrs.get("decision") in ("approved", "approved_for_session")
-            if codex
-            else attrs.get("decision") == "accept"
+        verdict = attrs.get("decision")
+        waits = tool == _CX_SHELL_TOOL or (
+            isinstance(verdict, str) and verdict in awaited
         )
         if (
             not session
             or not call
             or not valid_tool
-            or (name == decision and not accepted and tool != _CX_SHELL_TOOL)
+            or (name == decision and not waits)
         ):
             if name == decision:
                 ready.append((pos, (resource, record), None))
@@ -611,24 +680,33 @@ def _tool_records(payload, *, codex: bool, batch: _Batch | None):
                 results.insert(0, old.result)
         if results:
             matched = results[0]
-            if any(row != matched for row in results):
-                logger.warning("otlp_ambiguous_tool_result")
-                continue
-            if key[3] == _CX_SHELL_TOOL and not _v4a_from_shell_arguments(
-                _attrs(matched[1].get("attributes")).get("arguments")
+            context = _attrs(matched[1].get("attributes")).get(evidence)
+            if any(
+                _attrs(row[1].get("attributes")).get(evidence) != context
+                for row in results
             ):
+                # Neither input is proven, but the verdict on the call is.
+                logger.warning("otlp_ambiguous_tool_result")
+                if key[3] != _CX_SHELL_TOOL:
+                    ready.extend((pos, row, None) for pos, row in decisions)
+                continue
+            if key[3] == _CX_SHELL_TOOL and not _v4a_from_shell_arguments(context):
                 continue
             if batch:
                 # Later exports may carry another verdict on this call. Keep
                 # the result, preserving its original expiry on every match.
-                if old and old.result == matched:
-                    batch.pending[key] = old
-                else:
-                    batch.retain(key, (), matched)
+                same = old is not None and old.result == matched
+                batch.retain(key, (), matched, old.expiry if same else batch.expiry)
             ready.extend((pos, row, matched) for pos, row in decisions)
-        elif batch:
-            batch.retain(key, tuple(row for _, row in decisions), None)
-        else:
+        elif not (
+            batch
+            and batch.retain(
+                key,
+                [row for _, row in decisions],
+                None,
+                old.expiry if old else batch.expiry,
+            )
+        ):
             ready.extend((pos, row, None) for pos, row in decisions)
     for pos, (resource, record), match in sorted(ready, key=lambda item: item[0]):
         yield (
@@ -782,6 +860,8 @@ _CX_SHELL_TOOL = "exec_command"
 # tools, so they skip with otlp_record_unknown_decision, not a quiet-list.
 _CX_ACCEPT = frozenset({"approved", "approved_for_session"})
 _CX_REJECT = frozenset({"denied", "abort"})
+# codex-rs ToolDecisionSource::AutomatedReviewer, casefolded.
+_CX_REVIEWER = "automatedreviewer"
 
 
 def _cx_scrub(attrs: object) -> object:
@@ -908,11 +988,9 @@ def _codex_decisions(
         normalized_source = source.casefold() if isinstance(source, str) else None
         explicit = normalized_source == "user"
         call_id = _id_or_none(attrs.get("call_id"))
-        classifier = not accepted and normalized_source in (
-            "auto_reviewer",
-            "auto_classifier",
-        )
-        if not classifier and normalized_source not in ("user", "config", "hook"):
+        reviewer = normalized_source == _CX_REVIEWER
+        classifier = reviewer and not accepted
+        if not reviewer and normalized_source not in ("user", "config", "hook"):
             logger.warning(
                 "otlp_record_unknown_source",
                 extra={
@@ -1045,6 +1123,7 @@ def parse_otlp_logs(
     facts = _translate(
         records, org_id=org_id, batch=batch, _translated_records=translated
     )
+    translated.discard(_EARLIER_EXPORT)
     return OTLPCaptureResult(
         decisions=[fact for fact in facts if isinstance(fact, DeveloperDecision)],
         vendor_retention_observations=[

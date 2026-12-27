@@ -93,7 +93,7 @@ PostgreSQL deduplicates the structural tuple.
 ## 4. Inference calls — gateway request headers
 
 In `before_provider_headers`, send the real Session UUID as `x-sediment-session`.
-`x-sediment-agent` supplies `agent:<name>` only when stronger sources lack a user.
+`x-sediment-agent` supplies `agent_id` and never a user.
 Keep `shims/pi/lib/provider.ts` and fleet `models.json` consistent.
 
 ## 5. Inference calls — gateway envelope
@@ -113,8 +113,8 @@ prepares them once; the adapter derives an organization-scoped Fact ID and prese
 the observation instant. Legacy envelopes retain receiver-time behavior. Database
 uniqueness owns dedup; duplicate receipts name the retained Fact. Contradictory
 primary/natural identities return content-free 409 `inference_call_identity_conflict`.
-The callback preserves `litellm_call_id`; the server uses the response ID only as
-its existing fallback. Neither source present means `model_call_id` stays absent.
+The callback preserves `litellm_call_id`; it alone supplies
+`model_call_id`. The response ID goes to `upstream_response_id`.
 
 Privacy: The server receives a payload before it can skip a missing Session identifier.
 The server rejects non-string identity carriers and tries lower-priority sources.

@@ -154,13 +154,16 @@ and inline completion records when verifying decision counts.
 Send Claude and Codex OTLP logs for one credential to the same API worker.
 A decision and its tool result can arrive in either order. The worker matches
 the tenant, credential, agent harness, Session, user, tool and tool-call ID.
-Native refusals need no result. A Codex shell command needs a complete
+Claude Code refusals need no result. A Codex shell command needs a complete
 `apply_patch` heredoc before it can count as an edit.
 
-The worker holds pending decisions and scrubbed results in memory for up to
-15 minutes. Several verdicts can share a result without extending its lifetime.
-Limits are 2,048 entries, 512 KiB per entry and 8 MiB total. Expiry, eviction, a
-worker restart or a missing result can lose an unmatched approval. If storage
+The worker holds pending decisions and scrubbed results in memory. Several
+verdicts can share a result without extending its lifetime. If no result
+arrives within 15 minutes, the credential's next export stores the verdict
+without a file path. An unmatched shell decision expires instead. Limits are
+2,048 entries, 512 KiB per entry and 8 MiB total. The worker evicts results
+before decisions. A worker restart loses pending decisions, and so does
+eviction once decisions alone exceed the limits. If storage
 fails, retry the failed export. The sender buffer at `SEDIMENT_DELIVERY_DIR`
 covers first-party deliveries only. It cannot replay vendor OTLP logs.
 

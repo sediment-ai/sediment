@@ -447,3 +447,17 @@ def test_unrepresentable_identity_fields_degrade_instead_of_raising(bad: str) ->
         for message in fact.output_messages
         for part in message.parts
     )
+
+
+@pytest.mark.parametrize("empty", ["", " \n"])
+def test_empty_argument_string_is_a_call_without_arguments(empty: str) -> None:
+    # Providers spell a call without arguments as "" and echo it back as {}.
+    payload = _tool_call_payload()
+    message = payload["response"]["choices"][0]["message"]
+    message["tool_calls"][0]["function"]["arguments"] = empty
+    fact = LiteLLMAdapter().normalize(
+        payload, session_id="s", user_id="u", org_id="acme"
+    )
+    [part] = fact.output_messages[0].parts
+    assert (part.arguments, part.arguments_raw) == ({}, None)
+    assert "malformed_arguments" not in fact.degradation_counts

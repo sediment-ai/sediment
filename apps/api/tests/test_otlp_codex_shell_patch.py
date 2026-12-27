@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import pytest
@@ -301,3 +303,34 @@ def test_otlp_split_codex_shell_patch_rolls_back_pending_decision_on_storage_fai
     assert retried.status_code == 200
     rows = app.state.fact_store.read_decisions(settings.org_id)
     assert {r.file_path for r in rows} == {"calc.py", "util.py"}
+
+
+def test_slow_storage_does_not_block_the_credentials_next_export(
+    client, monkeypatch
+) -> None:
+    store_type = type(app.state.fact_store)
+    original = store_type.store_session_facts
+    storing, release = threading.Event(), threading.Event()
+
+    def store_facts(self, facts, **kwargs):
+        if any(fact.call_ref_id == "slow" for fact in facts):
+            storing.set()
+            assert release.wait(30)
+        return original(self, facts, **kwargs)
+
+    monkeypatch.setattr(store_type, "store_session_facts", store_facts)
+
+    def export(call_id):
+        payload = _otlp_payload(
+            _decision_record(call_id=call_id), _result_record(call_id=call_id)
+        )
+        return client.post("/v1/logs", json=payload, headers=INGEST_AUTH).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        slow = pool.submit(export, "slow")
+        try:
+            assert storing.wait(30)
+            assert pool.submit(export, "fast").result(timeout=10) == 200
+        finally:
+            release.set()
+        assert slow.result(timeout=30) == 200

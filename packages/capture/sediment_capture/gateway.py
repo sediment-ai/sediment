@@ -107,6 +107,8 @@ def _tool_call_input(arguments: object) -> dict[str, object] | None:
     keeps its ID, null arguments and the original unparsed value.
     """
     if isinstance(arguments, str):
+        if not arguments.strip():
+            return {}  # OpenAI-shape spelling of a call without arguments
         try:
             arguments = json.loads(arguments)
         except (TypeError, ValueError, RecursionError):
