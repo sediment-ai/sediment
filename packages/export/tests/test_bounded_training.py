@@ -251,14 +251,6 @@ def test_diff_sft_processes_complete_commits_then_restores_global_order(
                 attribution_source=None,
                 repository_identity=None,
                 source_push_id=None,
-                decisions=[
-                    member.decisions[0].model_copy(
-                        update={
-                            "decision_id": "abandoned-decision",
-                            "verdict_kind": DecisionVerdictKind.EXPLICIT_ACCEPT,
-                        }
-                    )
-                ],
                 abandonment=SessionAbandonment(
                     org_id=member.org_id,
                     session_id=member.session_id,
