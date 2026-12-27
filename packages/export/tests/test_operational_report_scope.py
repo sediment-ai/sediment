@@ -87,6 +87,7 @@ def test_scoped_reports_ignore_unrelated_facts(
 def test_ci_diagnostics_match_complete_population(postgres_store):
     from sediment_core import CIOutcome, FactTable
     from sediment_derive import read_repository_context, derive_ci_resolution_result
+    from sediment_derive.ci_resolution import report_ci_counts
     from sim.capacity_storage import ci_history
     from sim.capacity_capture import ORG
     from sim.capacity_workload import START
@@ -120,10 +121,12 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
             expected = derive_ci_resolution_result(
                 snapshot.read_ci_outcomes(ORG), repository_context=context
             )
-            assert snapshot.report_ci_counts(ORG, START) == expected.skipped
-            assert snapshot.report_ci_counts(ORG, START, sources_only=True) == {
-                "repository_identity_absent": 1
-            }
+            assert (
+                report_ci_counts(snapshot, ORG, START).by_unit() == expected.by_unit()
+            )
+            assert report_ci_counts(
+                snapshot, ORG, START, sources_only=True
+            ).outcome_skips == {"repository_identity_absent": 1}
 
 
 @pytest.mark.parametrize(

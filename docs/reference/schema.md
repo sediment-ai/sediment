@@ -32,7 +32,7 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 |---|---|
 | Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
-| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`CIWorkflowResolution`](#ciworkflowresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
+| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
@@ -524,7 +524,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/repos
 
 One coverage-aware operational lifecycle report.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/accepted-work-lifecycle/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/accepted-work-lifecycle/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -648,7 +648,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/turn/
 
 One attempt-aware commit CI resolution.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/ci-resolution/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-resolution/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/ci-resolution/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-resolution/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -658,23 +658,26 @@ Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/ci-re
 | `verdict` | [`CIResult`](#ciresult) or null | The resolved pass or failure; null means no directional verdict. |
 | `reliability` | number or null | Trust in the resolved verdict, bounded to [0, 1]. |
 | `suspected_flake` | boolean | Whether the lineage contains both passing and failing verdict attempts. |
-| `workflow_resolutions` | array of [`CIWorkflowResolution`](#ciworkflowresolution) | Attempt-aware resolutions for the commit's workflows. |
+| `workflow_resolutions` | array of [`WorkflowCIResolution`](#workflowciresolution) | Attempt-aware resolutions for the commit's workflows. |
 | `source_outcome_ids` | array of string | Every CI outcome id that contributed to the resolution. |
 | `verdict_outcome_ids` | array of string | The final semantic verdict outcome id from each workflow lineage. |
 | `non_verdict_outcome_ids` | array of string | The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence. |
-| `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 
-### CIWorkflowResolution
+### WorkflowCIResolution
 
 One attempt-aware workflow resolution.
 
-Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/ci-workflow-resolution/v3.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-workflow-resolution/v3.json`.
+Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/ci-workflow-resolution/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-workflow-resolution/v4.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `provider` | [`CIProvider`](#ciprovider) | Which system this fact came from. |
+| `ci_instance_host` | string or null | Host of the CI system, which can differ from the forge; null when the sender names none. |
 | `run_id` | string | The provider-issued pipeline-run identity. |
+| `verdict_occurred_at` | string (RFC 3339) or null | Provider completion time for the selected binary attempt, when supplied. |
+| `attestations` | array of [`AttestationSource`](#attestationsource) | Distinct verified sources reporting this run. Each attempt supplies at most one vote. |
 | `workflow_id` | string or null | The provider-issued workflow definition identity, when supplied. |
 | `workflow_name` | string | The CI workflow's display name. |
 | `workflow_path` | string or null | The workflow definition's repo-relative path — the stable identity a display name does not give you. Null when unreported. |
@@ -715,7 +718,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/recov
 
 One red-to-green recovery sample.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/recovery-sample/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/recovery-sample/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/recovery-sample/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/recovery-sample/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -731,7 +734,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/recov
 | `recovery_diff` | string | The unified diff from the failing commit to the fixing one. |
 | `failed_inference_call_ids` | array of string | Inference calls attributed to the failing commit. |
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
-| `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional failed-side enrichment source records, ordered by Inference call and Session ID. |
 | `fixed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional fixed-side enrichment source records, ordered by Inference call and Session ID. |
@@ -1132,7 +1135,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/diff-sft-
 
 One recovery training row.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/recovery-row/v4.json). ID: `https://sediment.so/schemas/training-rows/recovery-row/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/recovery-row/v5.json). ID: `https://sediment.so/schemas/training-rows/recovery-row/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1150,13 +1153,13 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/recovery-
 | `recovery_diff` | string | The unified diff from the failing commit to the fixing one. |
 | `failed_inference_call_ids` | array of string | Inference calls attributed to the failing commit. |
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
-| `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
+| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | The evaluation partition wins if any Session captured in the Recovery evidence hashes to eval. Without captured Session evidence, the row uses train. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Failed-side enrichment sources retained from the Recovery sample; empty when absent. |
 | `fixed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Fixed-side enrichment sources retained from the Recovery sample; empty when absent. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/recovery-row/v4.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `4` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/recovery-row/v5.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `5` | The positive integer version of the canonical row schema. |
 
 ### Verification
 
@@ -1231,7 +1234,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/nemo-gym-
 
 One Sediment RLVR task.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-rlvr-task/v6.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/sediment-rlvr-task/v7.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1251,14 +1254,14 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v6.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `6` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-task/v7.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `7` | The positive integer version of the canonical row schema. |
 
 ### SedimentRolloutRow
 
 One Sediment RLVR rollout segment.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/sediment-rlvr-rollout/v9.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/training-rows/sediment-rlvr-rollout/v10.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1278,14 +1281,14 @@ Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching emitted CI resolutions and source Rollout Session. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v9.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `9` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v10.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `10` | The positive integer version of the canonical row schema. |
 
 ### SWEBenchTaskRow
 
 One SWE-bench task.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench-task/v6.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/swe-bench-task/v7.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-task/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1300,7 +1303,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench
 
 Sediment evidence for one SWE-bench task.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench-metadata/v6.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/training-rows/swe-bench-metadata/v7.json). ID: `https://sediment.so/schemas/training-rows/swe-bench-metadata/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1315,14 +1318,14 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v6.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `6` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/swe-bench-task/v7.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `7` | The positive integer version of the canonical row schema. |
 
 ### NemoGymRolloutRow
 
 One NeMo Gym rollout mapping.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-rollout/v9.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/training-rows/nemo-gym-rollout/v10.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1335,7 +1338,7 @@ Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-
 
 Sediment evidence for one NeMo Gym rollout.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-metadata/v9.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/training-rows/nemo-gym-metadata/v10.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1354,8 +1357,8 @@ Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v9.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `9` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v10.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `10` | The positive integer version of the canonical row schema. |
 
 ## Derived bundle
 

@@ -152,9 +152,9 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 9
-    assert contracts[("training-rows", "sediment-rlvr-task")].version == 6
-    assert contracts[("training-rows", "swe-bench-task")].version == 6
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 10
+    assert contracts[("training-rows", "sediment-rlvr-task")].version == 7
+    assert contracts[("training-rows", "swe-bench-task")].version == 7
 
 
 def test_cursor_v2_contracts_preserve_published_v1_schemas() -> None:
@@ -173,16 +173,16 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 9
+    assert sediment_fields["schema_version"].default == 10
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v9.json"
+        "/training-rows/sediment-rlvr-rollout/v10.json"
     )
-    assert nemo_fields["schema_version"].default == 9
+    assert nemo_fields["schema_version"].default == 10
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v9.json"
+        "/training-rows/nemo-gym-rollout/v10.json"
     )
-    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 6
-    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 6
+    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 7
+    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 7
 
 
 def test_committed_catalog_matches_the_code_owned_registry() -> None:
@@ -481,13 +481,13 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         AttributionPolicy: "3",
         AttributedCompletionPolicy: "6",
         RolloutPolicy: "6",
-        RecoveryPolicy: "5",
+        RecoveryPolicy: "6",
         AbandonmentPolicy: "7",
         MergeRetentionPolicy: "3",
-        LifecycleReportPolicy: "3",
-        OutcomeReportPolicy: "5",
-        CIResolutionPolicy: "3",
-        LabelConfidencePolicy: "5",
+        LifecycleReportPolicy: "4",
+        OutcomeReportPolicy: "6",
+        CIResolutionPolicy: "4",
+        LabelConfidencePolicy: "6",
         FatePolicy: "2",
         AttributionSharePolicy: "2",
     }

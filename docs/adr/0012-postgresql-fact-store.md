@@ -66,6 +66,14 @@ does not reinterpret an opaque provider payload as a query contract.
 already-validated provider and typed output tool-call identifiers into a physical
 lookup table. PostgreSQL indexes those scalar copies without parsing content.
 
+### CI diagnostics
+
+The snapshot streams visible CI attempt fields in batches of 256. Sort
+coordinates keep all receipts for one provider run together, including
+contradictory claims. The database computes no CI verdict. Derive folds
+one run and one commit at a time with the same rules as full resolution.
+A source-only report can count missing repository names directly.
+
 ### Migrations and startup
 
 [ADR 0027](0027-postgresql-without-superuser.md) amends this section.

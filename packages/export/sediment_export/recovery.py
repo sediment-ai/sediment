@@ -62,13 +62,13 @@ from typing import Literal
 from sediment_core import CIOutcome, CIResult, FactStore, InferenceCall
 from sediment_derive import (
     MirrorManager,
-    Provenance,
     RecoverySample,
     Split,
     derive_recovery_result,
     read_repository_context,
     split_of,
 )
+from sediment_derive.ci_resolution import CIProvenance
 from sediment_derive.recovery import (
     RecoveryAttributionEvidence,
     RecoveryPolicy,
@@ -124,13 +124,13 @@ class RecoveryRow:
     recovery_diff: str
     failed_inference_call_ids: list[str]
     fixed_inference_call_ids: list[str]
-    provenance: Provenance
+    provenance: CIProvenance
     split: Split
     repository_identity: RepositoryIdentity
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     schema_id: Literal[RECOVERY_ROW_SCHEMA_ID] = RECOVERY_ROW_SCHEMA_ID
-    schema_version: Literal[4] = RECOVERY_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = RECOVERY_ROW_SCHEMA_VERSION
 
 
 @dataclass

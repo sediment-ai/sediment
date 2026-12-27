@@ -149,7 +149,7 @@ class LabelConfidencePolicy:
     # provenance discipline). Not yet threaded into any provenance string,
     # unlike the sibling policies, since LabelConfidencePolicy itself is not stored on a
     # AttributedCompletion.
-    policy_version: str = "5"
+    policy_version: str = "6"
 
     def __post_init__(self) -> None:
         for name in (

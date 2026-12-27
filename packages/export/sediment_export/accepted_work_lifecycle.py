@@ -77,7 +77,12 @@ from sediment_derive.attachment import (
     DecisionAttachmentSkipReason,
     join_decisions_by_call_ref_result,
 )
-from sediment_derive.ci_resolution import CIResolution, CIResolutionPolicy
+from sediment_derive.ci_resolution import (
+    CIResolution,
+    CIResolutionPolicy,
+    CIProvenance,
+    report_ci_counts,
+)
 from sediment_derive.diff import DiffSkipReason
 from sediment_derive.merge_retention import MergeRetentionPolicy, MergeRetentionResult
 from sediment_derive.survival import FatePolicy, FateResult
@@ -181,7 +186,7 @@ class LifecycleReportPolicy:
     """Presentation policy for the lifecycle artifact."""
 
     example_session_limit: PositiveInt = 10
-    policy_version: str = "3"
+    policy_version: str = "4"
 
 
 @dataclass(frozen=True)
@@ -325,7 +330,7 @@ class LifecycleProvenance:
     attribution: Provenance
     abandonment: Provenance
     fate: Provenance
-    ci_resolution: Provenance
+    ci_resolution: CIProvenance
     merge_retention: Provenance
 
 
@@ -1060,9 +1065,11 @@ def generate_accepted_work_lifecycle_report(
                 quarantine_revision=q_rev,
             )
             ci_source_skips = (
-                snapshot.report_ci_counts(org_id, boundary, sources_only=True)
+                report_ci_counts(
+                    snapshot, org_id, boundary, sources_only=True
+                ).outcome_skips
                 if scope
-                else ci.skipped
+                else ci.outcome_skips
             )
             retention = derive_merge_retention_result(
                 snapshot,
@@ -1259,8 +1266,11 @@ def generate_accepted_work_lifecycle_report(
             fate=fate.provenance,
             ci_resolution=ci.resolutions[0].provenance
             if ci.resolutions
-            else Provenance(
-                ci_policy.policy_version, quarantine_revision, ci_policy.digest
+            else CIProvenance(
+                ci_policy.policy_version,
+                quarantine_revision,
+                ci_policy.digest,
+                commit_verdict=ci_policy.commit_verdict,
             ),
             merge_retention=retention.provenance,
         ),

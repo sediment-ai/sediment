@@ -39,7 +39,7 @@ from sediment_derive import (
     Turn,
 )
 from sediment_derive.abandonment import AcceptedSessionOutcome
-from sediment_derive.ci_resolution import CIResolution, CIWorkflowResolution
+from sediment_derive.ci_resolution import CIResolution, WorkflowCIResolution
 from sediment_derive.compute_timing import ComputeArm, SessionComputeTiming
 from sediment_derive.merge_retention import MergeMembershipOutcome, MergeRetention
 from sediment_derive.survival import EditRetention, Fate
@@ -283,7 +283,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "accepted-work-lifecycle",
                 "One coverage-aware operational lifecycle report.",
-                version=4,
+                version=5,
             ),
             _contract(
                 Attribution,
@@ -331,14 +331,14 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "ci-resolution",
                 "One attempt-aware commit CI resolution.",
-                version=4,
+                version=5,
             ),
             _contract(
-                CIWorkflowResolution,
+                WorkflowCIResolution,
                 "derived-artifacts",
                 "ci-workflow-resolution",
                 "One attempt-aware workflow resolution.",
-                version=3,
+                version=4,
             ),
             _contract(
                 Provenance,
@@ -357,7 +357,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "recovery-sample",
                 "One red-to-green recovery sample.",
-                version=4,
+                version=5,
             ),
             _contract(
                 AcceptedSessionOutcome,
@@ -517,7 +517,7 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "recovery-row",
                 "One recovery training row.",
-                version=4,
+                version=5,
             ),
             _contract(
                 Verification,
@@ -565,42 +565,42 @@ CONTRACT_GROUPS: tuple[
                 "training-rows",
                 "sediment-rlvr-task",
                 "One Sediment RLVR task.",
-                version=6,
+                version=7,
             ),
             _contract(
                 SedimentRolloutRow,
                 "training-rows",
                 "sediment-rlvr-rollout",
                 "One Sediment RLVR rollout segment.",
-                version=9,
+                version=10,
             ),
             _contract(
                 SWEBenchTaskRow,
                 "training-rows",
                 "swe-bench-task",
                 "One SWE-bench task.",
-                version=6,
+                version=7,
             ),
             _contract(
                 SWEBenchMetadata,
                 "training-rows",
                 "swe-bench-metadata",
                 "Sediment evidence for one SWE-bench task.",
-                version=6,
+                version=7,
             ),
             _contract(
                 NemoGymRolloutRow,
                 "training-rows",
                 "nemo-gym-rollout",
                 "One NeMo Gym rollout mapping.",
-                version=9,
+                version=10,
             ),
             _contract(
                 NemoGymMetadata,
                 "training-rows",
                 "nemo-gym-metadata",
                 "Sediment evidence for one NeMo Gym rollout.",
-                version=9,
+                version=10,
             ),
         ),
     ),

@@ -153,10 +153,20 @@ commits and their ancestry.
 sediment export recovery --out "$OUT/recovery"
 ```
 
-Sediment pairs the last failure with the next pass on a descendant commit
-in the same provider and workflow. If both workflow IDs are absent, paths
-can establish lineage. Names alone can't. Check Derivation and row skips
-separately for same-commit reruns, ambiguous results, flakes and oversized diffs.
+Sediment pairs the last clean failure with the next clean pass on a
+descendant commit in the same repository, branch, CI instance and workflow.
+A workflow ID takes precedence over a path. Names alone cannot establish
+identity. A cancelled check can intervene. The patch spans the entire
+failed-to-fixed range. Delivery delays only affect which Facts are visible.
+Check skips for conflicting source times, ties, incomparable histories,
+flakes and oversized diffs.
+
+If lint passes while tests fail, a later tests pass can yield a Recovery
+pair. By default, `unanimous_only` leaves the mixed commit without a
+verdict. Python callers can pass
+`CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))`
+to label that commit failed. Both modes produce the same Recovery transition.
+Inspect `provenance.commit_verdict` for the selected mode and version.
 
 ## RLVR
 

@@ -124,7 +124,7 @@ case to the PR that implements it. Extend the listed tests as each change lands.
 | #599 | Verify keyless events, forged provenance, split exports and Push coverage. | `packages/export/tests/test_ontology_contract.py`, `packages/capture/tests/test_otlp.py` |
 | #600 | Replay hook and pi deliveries with repeated references, retries and keyless observations. | `cli/tests/test_transcript.py`, `shims/pi/test/delivery.test.ts` |
 | #603 | Keep earlier snapshots stable after late delivery. Count declines for partial Push lists. | `packages/export/tests/test_repository_identity_assembly.py`, `packages/derive/tests/test_derive_attribution.py` |
-| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py` |
+| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py`, `packages/export/tests/test_ontology_contract.py` |
 | #602, #604 | Retain file and commit relationships without duplicating call rows. Pair two calls for DPO and exclude policy denials from human labels. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_objective_evidence_recipes.py` |
 | #605 | Remove Mirrors and database access. Compare direct and offline SFT, DPO, diff-SFT, RLVR and Recovery bytes and decline counts. Reject rehashed contradictions. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_bundle_consistency.py` |
 

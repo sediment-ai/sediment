@@ -103,12 +103,18 @@ weight and must not infer that mapping from a reward or confidence value.
 Training-row schemas include recipe and source metadata. A change to default
 eligibility must preserve explicit recipe identity and its versioned semantics.
 
-Shared CI resolution is objective-neutral and needs no
-redesign under this decision. It produces recomputable evidence without
-choosing a training objective. Any RLVR target rewrite
-consumes that resolution. A rewrite that changes the RLVR row contract also
-identifies `rlvr_ci` and the resolved-CI reward source while keeping
-verification configuration and exact verifier evidence separate.
+### Commit verdict aggregation
+
+`CommitVerdictPolicy` v1 defaults to `unanimous_only`. Mixed binary
+workflows leave the commit unresolved. With explicit `any_failed_fails`,
+one failing workflow makes the commit fail. Both modes decline contradictory
+runs of the same workflow and leave a commit without binary results unlabeled.
+CI Provenance records the mode and version. The resolution digest covers
+both aggregation and reliability.
+
+Recovery reads individual checks under either mode. SFT keeps its workflow
+failure veto. Outcome DPO, RLVR and model reports use the selected aggregate.
+A choice of aggregate changes neither human labels nor the reward scale.
 
 ## Consequences
 

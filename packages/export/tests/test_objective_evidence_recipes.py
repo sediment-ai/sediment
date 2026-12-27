@@ -16,11 +16,17 @@ from sediment_core import (
 )
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
+    CIProvenance,
+)
 from sediment_derive.recovery import RECOVERY_SKIP_REASONS
 from sediment_derive.survival import EditRetention
 from sediment_export import (
     DPOPolicy,
     SFTPolicy,
+    LabelConfidencePolicy,
     project_dpo,
     project_recovery,
     project_sft,
@@ -301,7 +307,7 @@ def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
         recovery_diff="diff --git a/a.py b/a.py\n",
         failed_inference_call_ids=[],
         fixed_inference_call_ids=[],
-        provenance=Provenance(policy_version="3", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         repository_identity=IDENTITY,
     )
 
@@ -455,3 +461,30 @@ def test_sft_recipe_jsonl_is_byte_deterministic_under_shuffled_input(tmp_path) -
         for projection, path in zip((first, repeated, shuffled), paths, strict=True):
             write_jsonl(sft_to_export_rows(projection.rows), path, split_enabled=False)
         assert len({path.read_bytes() for path in paths}) == 1
+
+
+def test_explicit_any_failure_labels_dpo_without_changing_sft_veto():
+    mixed = _attributed(
+        "rejected",
+        decisions=[_decision(True)],
+        outcomes=[
+            _ci(CIResult.PASSED, run_id="lint", workflow="lint"),
+            _ci(CIResult.FAILED, run_id="tests", workflow="tests"),
+        ],
+    )
+    chosen = _attributed("chosen", outcomes=[_ci(CIResult.PASSED, run_id="ok")])
+    calls = {name: _call(name) for name in ("chosen", "rejected")}
+    for mode, count in (("unanimous_only", 0), ("any_failed_fails", 1)):
+        confidence = LabelConfidencePolicy(
+            ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+        )
+        sft = project_sft([mixed], calls, SFTPolicy(label_confidence=confidence))
+        assert not sft.rows and sft.skipped["resolved_ci_failure"] == 1
+        dpo = project_dpo(
+            [mixed, chosen],
+            calls,
+            DPOPolicy(recipe_id="dpo_outcome", label_confidence=confidence),
+        )
+        assert len(dpo.rows) == count
+        if count:
+            assert dpo.rows[0].metadata.rejected_label_source == "resolved_ci_fail"

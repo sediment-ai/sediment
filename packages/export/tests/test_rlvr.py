@@ -1109,6 +1109,7 @@ def test_every_emitted_resolver_skip_is_in_each_target_vocabulary(
         update={
             "outcome_id": "00000000-0000-4000-8000-000000000099",
             "run_id": "run/other-workflow",
+            "occurred_at": rollout.terminal_outcomes[0].captured_at,
             "result": CIResult.FAILED,
             "workflow_name": "Lint",
             "workflow_path": ".github/workflows/lint.yml",
@@ -1138,6 +1139,19 @@ def test_every_emitted_resolver_skip_is_in_each_target_vocabulary(
             rlvr_module.ROLLOUT_SKIP_REASONS,
         ),
     )
+
+    from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
+
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    [neutral] = export_api.project_nemo_gym_rollouts([ambiguous], commands).rows
+    assert "reward" not in neutral.body
+    [negative] = export_api.project_nemo_gym_rollouts(
+        [ambiguous], commands, policy
+    ).rows
+    assert negative.body["reward"] == 0.0
+    resolution = negative.body["metadata"]["ci_resolution"]
+    assert resolution["verdict"] == "failed"
+    assert resolution["provenance"]["commit_verdict"]["mode"] == "any_failed_fails"
 
     for projection, vocabulary in projections:
         assert projection.skipped["ambiguous_workflow_verdicts"] == 1

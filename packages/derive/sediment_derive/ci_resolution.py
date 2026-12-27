@@ -8,15 +8,19 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC
+from datetime import UTC, datetime
+from itertools import chain, groupby
 from typing import Literal
 
 from sediment_core import (
+    AttestationSource,
     BranchName,
     CIOutcome,
     CIProvider,
     CIResult,
     CommitSha,
+    ForgeHost,
+    UtcRepresentableDatetime,
     NonEmptyId,
     OrgId,
     RequiredRepoSlug,
@@ -31,7 +35,9 @@ from .repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
     RepositoryIdentitySkipReason,
+    RepositoryKey,
     commit_sort_key,
+    repository_identity_of,
 )
 
 _VERDICTS = frozenset({CIResult.PASSED, CIResult.FAILED})
@@ -51,15 +57,44 @@ CI_RESOLUTION_SKIP_REASONS: tuple[CIResolutionSkipReason, ...] = (
 
 
 @dataclass(frozen=True)
+class CommitVerdictPolicy:
+    """Aggregate independent workflow verdicts after resolving provider retries."""
+
+    mode: Literal["unanimous_only", "any_failed_fails"] = "unanimous_only"
+    policy_version: str = "1"
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("unanimous_only", "any_failed_fails"):
+            raise ValueError("unknown commit verdict mode")
+        if not isinstance(self.policy_version, str) or not self.policy_version.strip():
+            raise ValueError("commit verdict policy_version must be non-empty")
+
+    def aggregate(self, verdicts: set[CIResult], disputed: bool) -> CIResult | None:
+        if disputed:
+            return None
+        if self.mode == "any_failed_fails" and CIResult.FAILED in verdicts:
+            return CIResult.FAILED
+        return next(iter(verdicts)) if len(verdicts) == 1 else None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CIProvenance(Provenance):
+    commit_verdict: CommitVerdictPolicy
+
+
+@dataclass(frozen=True)
 class CIResolutionPolicy:
     """Versioned reliability policy for CI attempt resolution."""
 
     clean_reliability: float = 1.0
     suspected_flake_reliability: float = 0.0
     non_verdict_reliability: float = 1.0
-    policy_version: str = "3"
+    policy_version: str = "4"
+    commit_verdict: CommitVerdictPolicy = field(default_factory=CommitVerdictPolicy)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.commit_verdict, CommitVerdictPolicy):
+            raise ValueError("commit_verdict must be a CommitVerdictPolicy")
         for name in (
             "clean_reliability",
             "suspected_flake_reliability",
@@ -86,11 +121,42 @@ class CIResolutionPolicy:
 
 
 @dataclass(frozen=True)
-class CIWorkflowResolution:
+class WorkflowKey:
+    """One workflow definition within a repository lifetime and CI instance."""
+
+    repository: RepositoryKey
+    branch: BranchName
+    provider: CIProvider
+    ci_instance_host: ForgeHost | None
+    kind: Literal["id", "path"]
+    value: NonEmptyId
+
+    @classmethod
+    def of(
+        cls, repository: RepositoryKey, row: CIOutcome | WorkflowCIResolution
+    ) -> WorkflowKey | None:
+        definition = row.workflow_id or row.workflow_path
+        if not definition:
+            return None
+        return cls(
+            repository,
+            row.branch,
+            row.provider,
+            row.ci_instance_host,
+            "id" if row.workflow_id else "path",
+            definition,
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowCIResolution:
     """One provider run lineage after ordering its observable attempts."""
 
     provider: CIProvider
+    ci_instance_host: ForgeHost | None
     run_id: NonEmptyId
+    verdict_occurred_at: UtcRepresentableDatetime | None
+    attestations: tuple[AttestationSource, ...]
     workflow_id: NonEmptyId | None
     workflow_name: WorkflowName
     workflow_path: WorkflowName | None
@@ -113,24 +179,43 @@ class CIResolution:
     verdict: CIResult | None
     reliability: float | None
     suspected_flake: bool
-    workflow_resolutions: tuple[CIWorkflowResolution, ...]
+    workflow_resolutions: tuple[WorkflowCIResolution, ...]
     source_outcome_ids: tuple[NonEmptyId, ...]
     verdict_outcome_ids: tuple[NonEmptyId, ...]
     non_verdict_outcome_ids: tuple[NonEmptyId, ...]
-    provenance: Provenance
+    provenance: CIProvenance
     repository_identity: RepositoryIdentity
 
 
 @dataclass
-class CIResolutionResult:
-    """Commit resolutions and closed losses.
+class CIDiagnostics:
+    """Each reason belongs to exactly one unit."""
 
-    Repository reasons count source outcomes, conflicting identities count runs,
-    and ambiguous verdicts count commits. These units must not be added together.
-    """
+    outcome_skips: Counter[str] = field(default_factory=Counter)
+    run_skips: Counter[str] = field(default_factory=Counter)
+    commit_skips: Counter[str] = field(default_factory=Counter)
 
+    @property
+    def skipped(self) -> dict[str, int]:
+        """Disjoint reason lookup for projections with a flat wire contract."""
+        return {**self.outcome_skips, **self.run_skips, **self.commit_skips}
+
+    def by_unit(self) -> dict[str, dict[str, int]]:
+        return {
+            unit: dict(sorted(counts.items()))
+            for unit, counts in (
+                ("source_outcomes", self.outcome_skips),
+                ("runs", self.run_skips),
+                ("commits", self.commit_skips),
+            )
+            if counts
+        }
+
+
+@dataclass
+class CIResolutionResult(CIDiagnostics):
     resolutions: list[CIResolution] = field(default_factory=list)
-    skipped: Counter[str] = field(default_factory=Counter)
+    disputed_workflows: set[tuple[WorkflowKey, CommitSha]] = field(default_factory=set)
     conflicting_commit_keys: frozenset[CommitKey] = field(default_factory=frozenset)
     outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]] = field(
         default_factory=dict
@@ -151,7 +236,8 @@ def derive_ci_resolution_result(
     """
 
     policy = policy or CIResolutionPolicy()
-    provenance = Provenance(
+    provenance = CIProvenance(
+        commit_verdict=policy.commit_verdict,
         policy_version=policy.policy_version,
         quarantine_revision=quarantine_revision,
         policy_digest=policy.digest,
@@ -170,7 +256,7 @@ def derive_ci_resolution_result(
         outcomes,
         repository_context=repository_context,
     )
-    result.skipped.update(indexed.skipped)
+    result.outcome_skips.update(indexed.skipped)
     keys_by_source = defaultdict(set)
     for commit, sources in indexed.outcomes_by_commit.items():
         for outcome in sources:
@@ -184,38 +270,34 @@ def derive_ci_resolution_result(
         if source in indexed.declined_sources or not keys_by_source[source]:
             incomplete_runs.add(run_key)
 
-    by_commit: dict[CommitKey, list[CIWorkflowResolution]] = defaultdict(list)
-    for run_key in sorted(by_run):
-        if run_key in incomplete_runs:
-            continue
-        run_outcomes = by_run[run_key]
+    by_commit: dict[CommitKey, list[WorkflowCIResolution]] = defaultdict(list)
+    sources_by_commit = defaultdict(list)
+    for run_key, run_outcomes in by_run.items():
         keys = set().union(
             *(keys_by_source[(item.org_id, item.outcome_id)] for item in run_outcomes)
         )
-        identity = _run_identity(run_outcomes)
-        if identity is None or len(keys) != 1:
-            result.skipped["conflicting_run_identity"] += 1
-            result.conflicting_commit_keys |= keys
+        run_outcomes.sort(key=lambda row: row.run_attempt or 0)
+        run = _resolve_run(run_outcomes)
+        if run_key in incomplete_runs or run.conflict or len(keys) != 1:
+            if run_key not in incomplete_runs:
+                result.run_skips["conflicting_run_identity"] += 1
+                result.conflicting_commit_keys |= keys
+            for row in run_outcomes:
+                for key in keys_by_source[(row.org_id, row.outcome_id)]:
+                    if workflow := WorkflowKey.of(key.repository, row):
+                        result.disputed_workflows.add((workflow, row.commit_sha))
             continue
         commit = next(iter(keys))
-        # Preserve original Facts from complete consistent runs before any
-        # consumer narrows by commit. A non-verdict or flake remains evidence.
+        sources_by_commit[commit].extend(run_outcomes)
+        by_commit[commit].append(_resolve_workflow(run_outcomes, policy, run))
+
+    for commit, sources in sources_by_commit.items():
         result.outcomes_by_commit[commit] = tuple(
             sorted(
-                (*result.outcomes_by_commit.get(commit, ()), *run_outcomes),
+                sources,
                 key=lambda row: (row.captured_at.astimezone(UTC), row.outcome_id),
             )
         )
-        branch, workflow_id, workflow_name, workflow_path = identity
-        resolution = _resolve_workflow(
-            run_outcomes,
-            policy,
-            workflow_id=workflow_id,
-            workflow_name=workflow_name,
-            workflow_path=workflow_path,
-            branch=branch,
-        )
-        by_commit[commit].append(resolution)
 
     for commit in sorted(by_commit, key=commit_sort_key):
         repository = commit.repository
@@ -226,19 +308,15 @@ def derive_ci_resolution_result(
             else min(filter(None, (i.repo for i in result.outcomes_by_commit[commit])))
         )
         workflows = tuple(sorted(by_commit[commit], key=_workflow_key))
-        verdicts = {item.verdict for item in workflows if item.verdict is not None}
-        if len(verdicts) > 1:
-            verdict = None
-            reliability = None
-            result.skipped["ambiguous_workflow_verdicts"] += 1
-        elif verdicts:
-            verdict = next(iter(verdicts))
+        votes = _Votes()
+        for workflow in workflows:
+            votes.add(WorkflowKey.of(repository, workflow), workflow.verdict)
+        verdict = votes.resolve(policy.commit_verdict, result)
+        reliability = None
+        if verdict is not None:
             reliability = min(
                 item.reliability for item in workflows if item.reliability is not None
             )
-        else:
-            verdict = None
-            reliability = None
 
         result.resolutions.append(
             CIResolution(
@@ -277,53 +355,6 @@ def derive_ci_resolution_result(
     return result
 
 
-def _run_identity(
-    outcomes: list[CIOutcome],
-) -> (
-    tuple[
-        BranchName,
-        NonEmptyId | None,
-        WorkflowName,
-        WorkflowName | None,
-    ]
-    | None
-):
-    if len(outcomes) == 1:
-        outcome = outcomes[0]
-        return (
-            outcome.branch,
-            outcome.workflow_id or None,
-            outcome.workflow_name or "",
-            outcome.workflow_path or None,
-        )
-    branches = {outcome.branch for outcome in outcomes}
-    workflow_ids = {outcome.workflow_id for outcome in outcomes if outcome.workflow_id}
-    workflow_names = {
-        outcome.workflow_name for outcome in outcomes if outcome.workflow_name
-    }
-    workflow_paths = {
-        outcome.workflow_path for outcome in outcomes if outcome.workflow_path
-    }
-    if (
-        len(branches) != 1
-        or len(workflow_ids) > 1
-        or len(workflow_names) > 1
-        or len(workflow_paths) > 1
-    ):
-        return None
-    by_attempt = defaultdict(set)
-    for outcome in outcomes:
-        by_attempt[outcome.run_attempt or 0].add(outcome.result)
-    if any(len(results) > 1 for results in by_attempt.values()):
-        return None
-    return (
-        next(iter(branches)),
-        next(iter(workflow_ids), None),
-        next(iter(workflow_names), ""),
-        next(iter(workflow_paths), None),
-    )
-
-
 def _run_key(outcome: CIOutcome) -> tuple[str, ...]:
     # CI provider and repository provider are distinct captured namespaces. ID
     # stays outside this key: one run cannot claim two repository lifetimes.
@@ -338,62 +369,184 @@ def _run_key(outcome: CIOutcome) -> tuple[str, ...]:
     )
 
 
-def _resolve_workflow(
-    outcomes: list[CIOutcome],
-    policy: CIResolutionPolicy,
-    *,
-    workflow_id: NonEmptyId | None,
-    workflow_name: WorkflowName,
-    workflow_path: WorkflowName | None,
-    branch: BranchName,
-) -> CIWorkflowResolution:
-    # A same-attempt contradiction was declined above. The ID only selects a
-    # stable evidence representative among equivalent copies of that attempt.
-    ordered = sorted(
-        outcomes, key=lambda outcome: (outcome.run_attempt or 0, outcome.outcome_id)
+@dataclass(frozen=True)
+class _Run:
+    representative: CIOutcome
+    verdict: CIResult | None
+    suspected_flake: bool
+    missing_repo: int
+    conflict: bool
+
+
+def _resolve_run(ordered: Iterable[CIOutcome]) -> _Run:
+    """Fold one attempt-ordered provider run, preserving one vote per attempt."""
+    rows = iter(ordered)
+    first = next(rows)
+    selected = first
+    previous = first
+    binary = set()
+    missing = 0
+    conflict = False
+    instant = None
+    for row in chain((first,), rows):
+        missing += int(row.repo is None)
+        if (
+            row.repository_id,
+            row.commit_sha,
+            row.branch,
+            row.workflow_id,
+            row.workflow_path,
+            row.workflow_name,
+        ) != (
+            first.repository_id,
+            first.commit_sha,
+            first.branch,
+            first.workflow_id,
+            first.workflow_path,
+            first.workflow_name,
+        ):
+            conflict = True
+        if row.run_attempt != previous.run_attempt:
+            instant = None
+        elif row.result != previous.result:
+            conflict = True
+        if row.occurred_at is not None:
+            at = row.occurred_at.astimezone(UTC)
+            if instant is not None and instant != at:
+                conflict = True
+            instant = at
+        if row.result in _VERDICTS:
+            binary.add(row.result)
+            if selected.run_attempt != row.run_attempt or _source_rank(
+                row
+            ) < _source_rank(selected):
+                selected = row
+        previous = row
+    return _Run(
+        selected,
+        selected.result if binary else None,
+        len(binary) > 1,
+        missing,
+        conflict,
     )
-    verdict_outcomes = [outcome for outcome in ordered if outcome.result in _VERDICTS]
-    verdict = verdict_outcomes[-1].result if verdict_outcomes else None
-    observed_verdicts = {outcome.result for outcome in verdict_outcomes}
-    suspected_flake = len(observed_verdicts) > 1
-    non_verdicts = [outcome for outcome in ordered if outcome.result not in _VERDICTS]
-    reliability: float | None = None
-    if verdict is not None:
+
+
+def _source_rank(row: CIOutcome) -> tuple:
+    # Only equivalent copies of an already resolved attempt need a representative.
+    return (
+        row.occurred_at is None,
+        row.attestation != AttestationSource.FORGE,
+        row.attestation,
+        row.outcome_id,
+    )
+
+
+@dataclass
+class _Votes:
+    binary: set[CIResult] = field(default_factory=set)
+    previous: tuple[WorkflowKey, CIResult] | None = None
+    disputed: bool = False
+
+    def add(self, key: WorkflowKey | None, verdict: CIResult | None) -> None:
+        if verdict is None:
+            return
+        self.binary.add(verdict)
+        if key:
+            if (
+                self.previous
+                and self.previous[0] == key
+                and self.previous[1] != verdict
+            ):
+                self.disputed = True
+            self.previous = (key, verdict)
+
+    def resolve(
+        self, policy: CommitVerdictPolicy, diagnostics: CIDiagnostics
+    ) -> CIResult | None:
+        verdict = policy.aggregate(self.binary, self.disputed)
+        if self.binary and verdict is None:
+            diagnostics.commit_skips["ambiguous_workflow_verdicts"] += 1
+        return verdict
+
+
+def _resolve_workflow(
+    outcomes: list[CIOutcome], policy: CIResolutionPolicy, run: _Run
+) -> WorkflowCIResolution:
+    first = run.representative
+    non_verdicts = [row for row in outcomes if row.result not in _VERDICTS]
+    reliability = policy.non_verdict_reliability
+    if run.verdict is not None:
         reliability = (
             policy.suspected_flake_reliability
-            if suspected_flake
+            if run.suspected_flake
             else policy.clean_reliability
         )
         if non_verdicts:
             reliability = min(reliability, policy.non_verdict_reliability)
-    elif non_verdicts:
-        reliability = policy.non_verdict_reliability
-    first = outcomes[0]
-    return CIWorkflowResolution(
+    return WorkflowCIResolution(
         provider=first.provider,
+        ci_instance_host=first.ci_instance_host,
         run_id=first.run_id,
-        workflow_id=workflow_id,
-        workflow_name=workflow_name,
-        workflow_path=workflow_path,
-        branch=branch,
-        verdict=verdict,
+        workflow_id=first.workflow_id,
+        workflow_name=first.workflow_name,
+        workflow_path=first.workflow_path,
+        branch=first.branch,
+        verdict=run.verdict,
+        verdict_occurred_at=first.occurred_at if run.verdict else None,
+        attestations=tuple(sorted({row.attestation for row in outcomes})),
         reliability=reliability,
-        suspected_flake=suspected_flake,
-        source_outcome_ids=tuple(sorted(outcome.outcome_id for outcome in outcomes)),
-        verdict_outcome_id=(
-            verdict_outcomes[-1].outcome_id if verdict_outcomes else None
-        ),
-        non_verdict_outcome_ids=tuple(
-            sorted(outcome.outcome_id for outcome in non_verdicts)
-        ),
+        suspected_flake=run.suspected_flake,
+        source_outcome_ids=tuple(sorted(row.outcome_id for row in outcomes)),
+        verdict_outcome_id=first.outcome_id if run.verdict else None,
+        non_verdict_outcome_ids=tuple(sorted(row.outcome_id for row in non_verdicts)),
     )
 
 
-def _workflow_key(resolution: CIWorkflowResolution) -> tuple:
+def _workflow_key(resolution: WorkflowCIResolution) -> tuple:
     return (
         resolution.provider.value,
+        resolution.ci_instance_host or "",
+        resolution.branch,
         resolution.workflow_id or "",
         resolution.workflow_path or "",
         resolution.workflow_name,
         resolution.run_id,
     )
+
+
+def report_ci_counts(
+    snapshot,
+    org_id: OrgId,
+    as_of: datetime,
+    policy: CIResolutionPolicy | None = None,
+    *,
+    sources_only: bool = False,
+) -> CIDiagnostics:
+    """Fold complete visible runs and commits with constant application state."""
+    counts = CIDiagnostics()
+    if sources_only:
+        if missing := snapshot.count_unnamed_ci_outcomes(org_id, as_of):
+            counts.outcome_skips["repository_identity_absent"] = missing
+        return counts
+
+    aggregate = (policy or CIResolutionPolicy()).commit_verdict
+    current = None
+    votes = _Votes()
+    for _, attempts in groupby(snapshot.stream_ci_attempts(org_id, as_of), _run_key):
+        run = _resolve_run(attempts)
+        if run.missing_repo:
+            counts.outcome_skips["repository_identity_absent"] += run.missing_repo
+            continue
+        if run.conflict:
+            counts.run_skips["conflicting_run_identity"] += 1
+            continue
+        row = run.representative
+        repository = RepositoryKey(org_id, repository_identity_of(row))
+        commit = CommitKey(repository, row.commit_sha)
+        if current != commit:
+            votes.resolve(aggregate, counts)
+            current = commit
+            votes = _Votes()
+        votes.add(WorkflowKey.of(repository, row), run.verdict)
+    votes.resolve(aggregate, counts)
+    return counts

@@ -33,6 +33,7 @@ from sediment_core import (
     TextPart,
     ToolCallPart,
 )
+from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
 from sediment_derive import (
     MirrorManager,
     Provenance,
@@ -457,7 +458,7 @@ def test_direct_model_decisions_and_fates_need_no_attribution(builder, explicit)
         assert row.explicit_accept_fates == ({"unmodified": 1} if explicit else {})
         assert row.fates_with_external_changes == {"unmodified": 1}
         assert row.attributed_inference_calls == row.ci_linked == row.ci_passed == 0
-        assert row.provenance.policy_version == "5"
+        assert row.provenance.policy_version == "6"
         if expected is not None:
             assert report == expected
         expected = report
@@ -713,7 +714,7 @@ def _recovery_sample() -> RecoverySample:
         recovery_diff="diff --git a/a.py b/a.py\n",
         failed_inference_call_ids=[],
         fixed_inference_call_ids=[],
-        provenance=Provenance(policy_version="2", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         repository_identity=_repo_identity(REPO),
     )
 
@@ -777,7 +778,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=0,
         explicit_rejects=1,
         mean_similarity=(0.6 + 0.4) / 2,
-        provenance=Provenance(policy_version="5", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
         ci_failures_by_workflow={WORKFLOW_CI: 1},
         explicit_rejects_by_agent_harness={"claude-code": 1},
@@ -799,7 +800,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=0.8,
-        provenance=Provenance(policy_version="5", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
         session_commit_observation_ids=(f"observation/{REPO}/{_sha('sha1')}",),
     )

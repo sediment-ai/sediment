@@ -29,11 +29,15 @@ from sediment_core import (
 from sediment_core.store import FactStore
 from sediment_derive import (
     MirrorManager,
-    Provenance,
     RepositoryIdentity,
     RepositoryKey,
     derive_recovery_pairs,
     derive_recovery_result,
+)
+from sediment_derive.ci_resolution import (
+    CIProvenance,
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
 )
 from sediment_derive.mirror import MirrorError, RepoMirror
 from sediment_derive.recovery import RecoveryPolicy
@@ -164,7 +168,7 @@ def test_failed_then_passed_pairs_with_the_fixing_diff(
     assert s.recovery_diff == mirror.diff_range(failed_sha, fixed_sha)
     assert s.failed_inference_call_ids == []
     assert s.fixed_inference_call_ids == []
-    assert s.provenance == Provenance(policy_version="5", quarantine_revision=0)
+    assert s.provenance == CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy())
 
 
 @pytest.mark.parametrize(
@@ -260,46 +264,60 @@ def test_retried_pass_does_not_seed_a_phantom_recovery_pair(
     assert result.skipped["unreliable_ci_resolution"] == 1
 
 
-def test_ambiguous_commit_verdict_cannot_seed_recovery(
-    tmp_path: Path, postgres_store
-) -> None:
-    work = make_work_repo(tmp_path)
-    (work / "adder.py").write_text("def add(a, b):\n    return a - b\n")
-    failed_sha = commit_all(work, "add adder (buggy)")
-    (work / "adder.py").write_text("def add(a, b):\n    return a + b\n")
-    fixed_sha = commit_all(work, "fix adder")
-    mirrors = _mirror_repo(tmp_path, work)
-    store = postgres_store
-
-    store.store_ci_outcome(
-        _outcome(
-            failed_sha,
-            CIResult.FAILED,
-            minutes=0,
-            workflow_name="tests",
-        )
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_mixed_commit_mines_only_the_failed_workflow(tmp_path, postgres_store, mode):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for sha, minute in ((red, 2), (green, 1)):
+        for check in ("tests", "lint"):
+            result = (
+                CIResult.FAILED if sha == red and check == "tests" else CIResult.PASSED
+            )
+            postgres_store.store_ci_outcome(
+                _outcome(
+                    sha,
+                    result,
+                    minutes=minute,
+                    workflow_name=check,
+                    workflow_path=f"{check}.yml",
+                    run_id=f"{check}-{minute}",
+                )
+            )
+    policy = RecoveryPolicy(
+        ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
     )
-    store.store_ci_outcome(
-        _outcome(
-            failed_sha,
-            CIResult.PASSED,
-            minutes=0,
-            workflow_name="lint",
-        )
+    result = derive_recovery_result(postgres_store, mirrors, ORG, policy)
+    [pair] = result.pairs
+    assert (pair.failed_commit_sha, pair.fixed_commit_sha, pair.workflow_name) == (
+        red,
+        green,
+        "tests",
     )
-    store.store_ci_outcome(
-        _outcome(
-            fixed_sha,
-            CIResult.PASSED,
-            minutes=1,
-            workflow_name="tests",
-        )
+    assert pair.provenance.commit_verdict.mode == mode
+    assert not result.skipped
+
+
+@pytest.mark.parametrize("conflict", ["same_workflow", "tie", "clock", "equal"])
+def test_unresolved_transitions_have_reasons(tmp_path, postgres_store, conflict):
+    red, green, mirrors = _tied_repo(tmp_path)
+    failed = _outcome(red, CIResult.FAILED, minutes=1).model_copy(
+        update={"occurred_at": _at(2)}
     )
-
-    result = derive_recovery_result(store, mirrors, ORG)
-
-    assert result.pairs == []
-    assert result.skipped["ambiguous_workflow_verdicts"] == 1
+    fixed = _outcome(green, CIResult.PASSED, minutes=2).model_copy(
+        update={"occurred_at": _at({"clock": 1, "equal": 2}.get(conflict, 3))}
+    )
+    if conflict in ("same_workflow", "tie"):
+        other = CIResult.PASSED if conflict == "same_workflow" else CIResult.FAILED
+        postgres_store.store_ci_outcome(
+            _outcome(red, other, minutes=3).model_copy(update={"occurred_at": _at(2)})
+        )
+    postgres_store.store_ci_outcome(failed)
+    postgres_store.store_ci_outcome(fixed)
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert not result.pairs
+    reason = {"same_workflow": "workflow_conflict", "tie": "workflow_time_tie"}.get(
+        conflict, "source_time_conflict"
+    )
+    assert result.skipped == {reason: 1}
 
 
 def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
@@ -322,9 +340,9 @@ def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
     assert mirror is not None
     assert not mirror.is_ancestor(failed_sha, fixed_sha)
 
-    samples = derive_recovery_pairs(store, mirrors, ORG)
-
-    assert samples == []
+    result = derive_recovery_result(store, mirrors, ORG)
+    assert result.pairs == []
+    assert result.skipped == {"not_ancestor": 1}
 
 
 def test_oversized_diff_is_skipped_and_logged(
@@ -927,29 +945,21 @@ def _tied_repo(tmp_path: Path) -> tuple[str, str, MirrorManager]:
     return failed_sha, fixed_sha, _mirror_repo(tmp_path, work)
 
 
-# Pinned fact ids for the tied-timestamp tests: with random uuid4 ids the
-# (captured_at, outcome_id) tie-break makes red-before-green a coin flip per
-# test run, and a determinism assertion over zero pairs is vacuous. Pinning
-# the ids makes each test exercise one ordering on every run.
+# Exercise both identifier orders with no provider completion time.
 _ID_LO = "00000000-0000-4000-8000-000000000001"
 _ID_HI = "00000000-0000-4000-8000-000000000002"
 
 
-def test_determinism_tied_captured_at_red_first_derives_the_pair(
-    tmp_path: Path,
-    postgres_store_factory,
-) -> None:
-    """Red and green CI outcomes sharing an identical ``captured_at`` must
-    derive the same pairs across repeated runs and shuffled ingest order
-    (ADR 0001). The tie-break is ``(captured_at, outcome_id)``: with the red
-    fact's id sorting first, the pair derives — on every run, from either
-    ingest order."""
+@pytest.mark.parametrize("red_id,green_id", [(_ID_LO, _ID_HI), (_ID_HI, _ID_LO)])
+def test_missing_source_time_uses_ancestry_even_with_tied_receipts(
+    tmp_path, postgres_store_factory, red_id, green_id
+):
     failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
     failed = _outcome(failed_sha, CIResult.FAILED, minutes=0).model_copy(
-        update={"outcome_id": _ID_LO}
+        update={"outcome_id": red_id}
     )
     fixed = _outcome(fixed_sha, CIResult.PASSED, minutes=0).model_copy(
-        update={"outcome_id": _ID_HI}
+        update={"outcome_id": green_id}
     )
 
     # Same DB, two reads — must match, and the pair must actually derive.
@@ -967,36 +977,6 @@ def test_determinism_tied_captured_at_red_first_derives_the_pair(
     store_b.store_ci_outcome(failed)
     third = derive_recovery_pairs(store_b, mirrors, ORG)
     assert third == first
-
-
-def test_determinism_tied_captured_at_green_first_derives_no_pair(
-    tmp_path: Path,
-    postgres_store_factory,
-) -> None:
-    """The other side of the tie: when the green fact's id sorts first, the
-    ordering is PASSED-then-FAILED — no red-to-green transition, so no pair
-    derives. Zero is the deterministic answer for these facts — the pair's
-    existence under a tie is a pure function of fact identity — from either
-    ingest order."""
-    failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
-    failed = _outcome(failed_sha, CIResult.FAILED, minutes=0).model_copy(
-        update={"outcome_id": _ID_HI}
-    )
-    fixed = _outcome(fixed_sha, CIResult.PASSED, minutes=0).model_copy(
-        update={"outcome_id": _ID_LO}
-    )
-
-    _, store_a = postgres_store_factory()
-    store_a.store_ci_outcome(failed)
-    store_a.store_ci_outcome(fixed)
-    first = derive_recovery_pairs(store_a, mirrors, ORG)
-    assert first == derive_recovery_pairs(store_a, mirrors, ORG)
-    assert first == []
-
-    _, store_b = postgres_store_factory()
-    store_b.store_ci_outcome(fixed)
-    store_b.store_ci_outcome(failed)
-    assert derive_recovery_pairs(store_b, mirrors, ORG) == []
 
 
 @pytest.mark.parametrize(
@@ -1027,6 +1007,12 @@ def test_determinism_tied_captured_at_green_first_derives_no_pair(
         (
             {"workflow_id": "same", "workflow_path": "shared.yml"},
             {"workflow_path": "shared.yml"},
+            0,
+            0,
+        ),
+        (
+            {"workflow_id": "same", "ci_instance_host": "ci.example.com"},
+            {"workflow_id": "same", "ci_instance_host": "other.example.com"},
             0,
             0,
         ),
@@ -1078,7 +1064,7 @@ def test_recovery_definition_identity_matrix_is_deterministic(
 @pytest.mark.parametrize(
     "definition", [{"workflow_id": "known"}, {"workflow_path": "known.yml"}]
 )
-def test_recovery_uses_identity_retained_from_earlier_run_attempt(
+def test_recovery_declines_missing_identity_on_a_retry(
     tmp_path, postgres_store_factory, definition
 ):
     failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
@@ -1111,10 +1097,8 @@ def test_recovery_uses_identity_retained_from_earlier_run_attempt(
         for fact in facts:
             store.store_ci_outcome(fact)
         result = derive_recovery_result(store, mirrors, ORG)
-        assert len(result.pairs) == 1
-        assert result.pairs[0].failed_outcome_id == verdict.outcome_id
-        assert result.pairs[0].fixed_outcome_id == fixed.outcome_id
-        assert result.skipped == Counter()
+        assert result.pairs == []
+        assert result.skipped == {"conflicting_run_identity": 1}
         results.append(result)
     assert results[0] == results[1]
 
@@ -1139,5 +1123,8 @@ def test_recovery_clean_lineage_checks_precede_missing_definition(
     postgres_store.store_ci_outcome(_outcome(fixed_sha, CIResult.PASSED, minutes=3))
     result = derive_recovery_result(postgres_store, mirrors, ORG)
     assert result.pairs == []
-    reason = "ambiguous_workflow_verdicts" if ambiguous else "unreliable_ci_resolution"
-    assert result.skipped == Counter({reason: 1})
+    assert result.skipped == (
+        {"workflow_identity_absent": 2}
+        if ambiguous
+        else {"unreliable_ci_resolution": 1}
+    )

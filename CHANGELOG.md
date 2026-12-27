@@ -4,6 +4,12 @@
 
 ### Breaking changes
 
+- Re-export Recovery rows (v5), RLVR tasks (v7) and RLVR rollouts (v10).
+  CI Provenance includes the commit verdict Policy. Recovery follows Git
+  ancestry per workflow even when sibling checks disagree. Mixed verdicts
+  still leave the commit unresolved by default. No migration is needed for
+  this change (#601).
+
 - Start with a fresh PostgreSQL 17 database for `0022_capture_evidence`.
   Gateway calls separate fleet agents from users and upstream responses from
   gateway IDs. Malformed arguments retain their wire values and counts.

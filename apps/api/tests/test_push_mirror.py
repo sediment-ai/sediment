@@ -844,7 +844,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     == lifecycle.session_attrition.in_flight
                     == 0
                 ), case
-                assert lifecycle.provenance.lifecycle.policy_version == "3"
+                assert lifecycle.provenance.lifecycle.policy_version == "4"
             report = generate_operational_model_report(
                 population, mirrors, settings.org_id, scope
             )
@@ -852,7 +852,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             assert model.ci_linked == model.ci_passed == int(observed), case
             assert model.session_commit_unobserved == int(not observed), case
             assert model.explicit_accepts == 1
-            assert model.provenance.policy_version == "5"
+            assert model.provenance.policy_version == "6"
             # Version 1 training still accepts inferred recipe evidence. A
             # bundle built over all history legitimately includes late Facts.
             evidence = build_derived_bundle(population, mirrors, settings.org_id)

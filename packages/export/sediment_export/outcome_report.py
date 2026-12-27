@@ -60,6 +60,9 @@ from sediment_derive.ci_resolution import (
     CIResolution,
     CIResolutionPolicy,
     CIResolutionResult,
+    report_ci_counts,
+    CIProvenance,
+    WorkflowKey,
 )
 from sediment_derive.inference_call import (
     inference_fact_id,
@@ -133,7 +136,7 @@ class OutcomeReportPolicy:
     """Resolve CI once per repository commit."""
 
     ci_resolution: CIResolutionPolicy = field(default_factory=CIResolutionPolicy)
-    policy_version: str = "5"
+    policy_version: str = "6"
 
 
 @dataclass(frozen=True)
@@ -300,20 +303,6 @@ def _prepare_report_ci(
         if key is not None:
             resolutions[key] = resolution
     return _ReportCIPopulation(result, resolutions)
-
-
-def _report_ci_losses(skips: Mapping[str, int]) -> dict[str, dict[str, int]]:
-    units = {}
-    for reason, count in sorted(skips.items()):
-        unit = (
-            "runs"
-            if reason == "conflicting_run_identity"
-            else "commits"
-            if reason == "ambiguous_workflow_verdicts"
-            else "source_outcomes"
-        )
-        units.setdefault(unit, {})[reason] = count
-    return units
 
 
 def _ratio(numerator: int, denominator: int) -> float:
@@ -646,10 +635,8 @@ def _model_rows(
                     continue
                 workflow_key = (
                     commit,
-                    workflow.provider,
-                    workflow.workflow_id,
-                    workflow.workflow_path,
-                    workflow.workflow_name,
+                    WorkflowKey.of(commit.repository, workflow)
+                    or (workflow.provider, workflow.ci_instance_host, workflow.run_id),
                 )
                 # A generic /ingest/ci sender may omit the name; keying on ""
                 # would print an unlabeled "=N" row.
@@ -797,7 +784,8 @@ def build_model_report_result(
         now,
         policy.ci_resolution,
     )
-    provenance = Provenance(
+    provenance = CIProvenance(
+        commit_verdict=policy.ci_resolution.commit_verdict,
         policy_version=policy.policy_version,
         quarantine_revision=quarantine_revision,
         policy_digest=policy_digest,
@@ -849,7 +837,7 @@ def build_model_report_result(
             dict(sorted(fate_result.skipped.items())) if fate_result is not None else {}
         ),
         fate_provenance=fate_result.provenance if fate_result is not None else None,
-        ci_skipped=_report_ci_losses(ci_population.result.skipped),
+        ci_skipped=ci_population.result.by_unit(),
         repository_skipped=inputs.repository_skipped,
     )
 
@@ -1492,9 +1480,14 @@ def _assemble_model_report(
         fate_result=fate,
     )
     if evidence.sources is not None:
-        counts = snapshot.report_ci_counts(org_id, now)
-        result = replace(result, ci_skipped=_report_ci_losses(counts))
-        missing = counts.get("repository_identity_absent", 0) - sum(
+        counts = report_ci_counts(
+            snapshot,
+            org_id,
+            now,
+            (report_policy or OutcomeReportPolicy()).ci_resolution,
+        )
+        result = replace(result, ci_skipped=counts.by_unit())
+        missing = counts.outcome_skips.get("repository_identity_absent", 0) - sum(
             not item.repo for item in cohort.ci_population
         )
         if missing:

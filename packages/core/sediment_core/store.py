@@ -3808,119 +3808,81 @@ class _FactSnapshot(_FactReadMixin):
             label="CI outcome",
         )
 
-    def report_ci_counts(
-        self, org_id: OrgId, as_of: datetime, *, sources_only: bool = False
-    ) -> dict[str, int]:
-        """Global source, run and commit diagnostics in one row (ADR 0010).
+    def count_unnamed_ci_outcomes(self, org_id: OrgId, as_of: datetime) -> int:
+        """Count visible receipts without a repository slug."""
+        _require_aware(as_of, "as_of must be timezone-aware")
+        c = ci_outcomes.c
+        return (
+            self._connection.scalar(
+                select(func.count())
+                .select_from(ci_outcomes)
+                .where(
+                    *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                    c.captured_at <= as_of,
+                    c.repo.is_(None),
+                )
+            )
+            or 0
+        )
 
-        Independent sources can each report an attempt, so their results must
-        agree. A missing slug declines its entire run. Workflow identity ignores
-        empty optional fields.
+    def stream_ci_attempts(self, org_id: OrgId, as_of: datetime) -> Iterator[CIOutcome]:
+        """Keep runs contiguous even when their receipts name different commits.
+
+        Window minima are sort coordinates only. Every receipt retains its own
+        fields. Consistent runs arrive together by commit and workflow definition.
         """
         _require_aware(as_of, "as_of must be timezone-aware")
         c = ci_outcomes.c
-        conditions = (
-            *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
-            c.captured_at <= as_of,
-        )
+        namespace = _ci_run_namespace(c)
 
-        if sources_only:
-            absent = self._connection.scalar(
-                select(func.count())
-                .select_from(ci_outcomes)
-                .where(*conditions, c.repo.is_(None))
-            )
-            return {"repository_identity_absent": absent} if absent else {}
+        def coordinate(column):
+            return func.min(column).over(partition_by=namespace)
 
-        def varies(col):
-            return func.min(col) != func.max(col)
-
-        attempt = {
-            "partition_by": (*_ci_run_namespace(c), func.coalesce(c.run_attempt, 0))
-        }
-        receipts = (
+        statement = (
             select(
-                ci_outcomes,
-                func.coalesce(c.ci_instance_host, "").label("ci_instance"),
-                (
-                    func.min(c.result).over(**attempt)
-                    != func.max(c.result).over(**attempt)
-                ).label("contradictory"),
-            )
-            .where(*conditions)
-            .subquery("ci_receipts")
-        )
-        c = receipts.c
-        conflict = or_(
-            func.bool_or(c.contradictory),
-            *(
-                varies(col)
-                for col in (
-                    c.repository_id,
-                    c.commit_sha,
-                    c.branch,
-                    c.workflow_id,
-                    case((c.workflow_name != "", c.workflow_name)),
-                    func.nullif(c.workflow_path, ""),
-                )
-            ),
-        )
-
-        # Last verdict by attempt; non-verdict attempts never replace a verdict.
-        def latest(result):
-            return func.coalesce(
-                func.max(func.coalesce(c.run_attempt, 0)).filter(c.result == result), -1
-            )
-
-        passed, failed = latest("passed"), latest("failed")
-        verdict = case((passed > failed, 1), (failed > passed, 0))
-        runs = (
-            select(
+                c.org_id,
+                c.outcome_id,
                 c.repository_provider,
                 c.repository_host,
-                func.min(c.repository_id).label("repo_id"),
-                func.min(c.commit_sha).label("sha"),
-                func.count().filter(c.repo.is_(None)).label("absent"),
-                func.coalesce(conflict, False).label("conflict"),
-                verdict.label("verdict"),
-            )
-            .group_by(
-                c.repository_provider,
-                c.repository_host,
+                c.repository_id,
+                c.repo,
+                c.commit_sha,
+                c.branch,
                 c.provider,
-                c.ci_instance,
+                c.ci_instance_host,
                 c.run_id,
+                c.run_attempt,
+                c.workflow_id,
+                c.workflow_path,
+                c.workflow_name,
+                c.result,
+                c.attestation,
+                c.occurred_at,
+                c.captured_at,
             )
-            .cte("report_runs")
+            .where(
+                *_fact_conditions(org_id, FactTable.CI_OUTCOMES, False),
+                c.captured_at <= as_of,
+            )
+            .order_by(
+                c.repository_provider,
+                c.repository_host,
+                coordinate(c.repository_id),
+                coordinate(c.commit_sha),
+                c.provider,
+                c.ci_instance_host,
+                coordinate(c.branch),
+                coordinate(c.workflow_id),
+                coordinate(c.workflow_path),
+                c.run_id,
+                c.run_attempt.nulls_first(),
+            )
         )
-        r = runs.c
-        ambiguous = (
-            select(r.sha)
-            .where(r.absent == 0, ~r.conflict)
-            .group_by(r.repository_provider, r.repository_host, r.repo_id, r.sha)
-            .having(varies(r.verdict))
-            .subquery()
-        )
-        row = self._connection.execute(
-            select(
-                func.sum(r.absent),
-                func.count().filter(r.absent == 0, r.conflict),
-                select(func.count()).select_from(ambiguous).scalar_subquery(),
-            )
-        ).one()
-        return {
-            k: int(v)
-            for k, v in zip(
-                (
-                    "repository_identity_absent",
-                    "conflicting_run_identity",
-                    "ambiguous_workflow_verdicts",
-                ),
-                row,
-                strict=True,
-            )
-            if v
-        }
+        with self._connection.execute(
+            statement.execution_options(yield_per=256)
+        ) as rows:
+            for row in rows.mappings():
+                yield CIOutcome.model_validate(row)
 
     @contextmanager
     def stream_context_source(

@@ -11,7 +11,8 @@ from __future__ import annotations
 import pytest
 
 from sediment_core import InferenceCall
-from sediment_derive import Provenance, RecoverySample, RepositoryIdentity, split_of
+from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
+from sediment_derive import RecoverySample, RepositoryIdentity, split_of
 
 from sediment_export import ExportRow, project_recovery
 from sediment_export.recovery import to_export_rows as recovery_to_export_rows
@@ -55,7 +56,7 @@ def _sample(
         recovery_diff="diff --git a/f.py b/f.py\n@@ -1 +1 @@\n-bad\n+good\n",
         failed_inference_call_ids=list(failed_inference_call_ids),
         fixed_inference_call_ids=list(fixed_inference_call_ids),
-        provenance=Provenance(policy_version="1", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         repository_identity=IDENTITY,
     )
 
@@ -85,7 +86,7 @@ def test_row_carries_every_recovery_sample_field() -> None:
     assert row.recovery_diff == sample.recovery_diff
     assert row.failed_inference_call_ids == ["c-1"]
     assert row.fixed_inference_call_ids == ["c-2"]
-    assert row.provenance == Provenance(policy_version="1", quarantine_revision=0)
+    assert row.provenance == CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy())
 
     assert out.rows[0].failed_attribution_evidence == ()
     assert out.rows[0].fixed_attribution_evidence == ()
