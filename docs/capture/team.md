@@ -197,3 +197,8 @@ Stored Facts remain.
 
 5. [Uninstall local capture](local.md#uninstall-capture) in each clone.
    Remove the prefix after the last hook stops using it. Revoke unused Mirror credentials.
+
+## Route vendor logs
+
+Keep each credential on one API worker for [split tool exports](local.md#split-tool-exports).
+Use separate credentials for unrelated clients. A worker restart discards unmatched records.

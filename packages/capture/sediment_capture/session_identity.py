@@ -28,25 +28,9 @@ wire-verified forms):
    codex-cli 0.142.5). The id must look like a UUID so a junk header can't
    smuggle in a fake session (ADR 0002).
 4. The sediment-pi shim stamps an ``x-sediment-session`` header (validated as
-   non-empty printable non-whitespace ASCII) alongside the fleet models.json's
-   static ``x-sediment-agent`` header (``docs`` → user_id ``agent:docs``); the
-   agent header only fills a user_id every richer source left blank.
-
-No source yields a session id → ``None`` — absent, never guessed (ADR 0002:
-placeholder session ids are banned).
-
-Under API-key auth Claude Code's identity string is instead a JSON blob —
-``{"device_id": ..., "account_uuid": "", "session_id": ...}``. Forwarding it
-verbatim puts raw JSON in every stored inference call, so ``_identity_label``
-condenses it to a short readable label (truncated ``device_id``, the one
-field that is both populated and stable per developer). Session extraction
-is untouched — it runs first, over the identity string as it arrived. On
-source 2's string form the per-session suffix is stripped instead, so
-user_id stays stable across sessions.
-
-Deliberate delta from the callback: the ``kwargs["user"]`` fallback is
-dropped. LiteLLM lifts the request ``user`` into the SLO's ``end_user``,
-which the order above already covers.
+   non-empty printable non-whitespace ASCII) alongside a static
+   x-sediment-agent fleet ID, independent of user_id.
+Claude Code device IDs retain their full value to agree with OTLP user.id.
 """
 
 from __future__ import annotations
@@ -101,6 +85,11 @@ class SessionIdentity:
     session_id: str
     user_id: str | None
     source: str
+    agent_id: str | None = None
+
+    @property
+    def actor_kind(self) -> str:
+        return "fleet_agent" if self.agent_id else "human"
 
 
 def _session_from_identity(*candidates: object) -> str:
@@ -152,7 +141,7 @@ def _session_from_codex_headers(*metas: object) -> str:
     for headers in _custom_headers(metas):
         try:
             turn_meta = json.loads(headers.get("x-codex-turn-metadata") or "")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             continue
         if not isinstance(turn_meta, dict):
             continue
@@ -183,41 +172,34 @@ def _session_from_sediment_headers(*metas: object) -> str:
     return session if _HEADER_SESSION_ID.fullmatch(session) else ""
 
 
-def _agent_from_sediment_headers(*metas: object) -> str:
-    """``agent:<name>`` from the fleet's static ``x-sediment-agent`` header,
-    else ''. Only fills a user_id every richer source left blank."""
-    agent = _sediment_header(metas, "x-sediment-agent")
-    return f"agent:{agent}" if agent else ""
+def fleet_agent_id(payload: dict[str, object]) -> str | None:
+    return _sediment_header((payload.get("metadata"),), "x-sediment-agent") or None
 
 
-# Under API-key auth Claude Code sends metadata.user_id as a JSON blob —
-# {"device_id": ..., "account_uuid": "", "session_id": ...} — rather than the
-# user_<hash>_account_<uuid>_session_<uuid> string. Stored raw it is neither
-# readable nor a stable key, so we condense it to a short label. The fields
-# are tried in this order; session_id is deliberately absent, it changes
-# every session and would never be a stable user key.
-_IDENTITY_LABEL_FIELDS = (("device_id", "device"), ("account_uuid", "account"))
-# Enough of the field to stay unique across a tenant's devices, short enough
-# to read in a log line or a fact row.
-_IDENTITY_LABEL_LEN = 12
+def canonical_user_id(value: object) -> str | None:
+    """Keep the complete device key shared with OTLP, excluding Session suffixes."""
+    identity = _identity_text(value)
+    if not identity:
+        return None
+    return trim_identity(_SESSION_SUFFIX.sub("", _identity_label(identity))) or None
 
 
 def _identity_label(identity: str) -> str:
-    """A short readable label for an identity string that is really a JSON
+    """A stable identifier for an identity string that is really a JSON
     blob (see module doc), else the string unchanged. Fail-soft: a blob with
     no usable field yields '' and falls back to the caller's default;
     anything that is not a JSON object is left alone, so the identity-string
     form still reaches the session-suffix strip untouched."""
     try:
         parsed = json.loads(identity)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return identity
     if not isinstance(parsed, dict):
         return identity
-    for field, prefix in _IDENTITY_LABEL_FIELDS:
+    for field in ("device_id", "account_uuid"):
         value = _identity_text(parsed.get(field))
         if value:
-            return f"{prefix}_{value[:_IDENTITY_LABEL_LEN]}"
+            return value if field == "device_id" else f"account_{value}"
     return ""
 
 
@@ -271,17 +253,10 @@ def resolve_identity(payload: dict) -> SessionIdentity | None:
     if not session_id:
         return None
 
-    user_id = (
-        _meta_value(meta, "user_id", "")
-        or end_user
-        or (_agent_from_sediment_headers(meta))
+    user_id = canonical_user_id(_meta_value(meta, "user_id", "") or end_user)
+    return SessionIdentity(
+        session_id=session_id,
+        user_id=user_id,
+        source=source,
+        agent_id=fleet_agent_id(payload),
     )
-    # Under API-key auth the identity is a JSON blob rather than the suffixed
-    # string; condense it to a readable label. Otherwise the identity string
-    # embeds the per-session uuid — strip it so user_id stays stable for the
-    # same developer across sessions.
-    # Trim: the suffix strip can leave trailing separators/padding, and
-    # user_id feeds NonEmptyId at fact construction.
-    user_id = trim_identity(_SESSION_SUFFIX.sub("", _identity_label(user_id))) or None
-
-    return SessionIdentity(session_id=session_id, user_id=user_id, source=source)

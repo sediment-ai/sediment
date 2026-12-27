@@ -42,11 +42,17 @@ In `.env`, set `SEDIMENT_ORG_ID` to your organization and
 `SEDIMENT_ALLOWED_CLONE_HOSTS` to the Git hosts Mirrors may fetch
 (default `["github.com"]`). Keep `SEDIMENT_DEV_MODE=false`.
 
-**GitHub Enterprise only.** Webhooks use `SEDIMENT_GITHUB_HOST`, independent
+**GitHub webhooks.** The primary binding uses `SEDIMENT_GITHUB_HOST`, independent
 of the fetch list. Set it in `.env` to the checkout's `sediment.repositoryHost`
 without scheme or port. Compose passes the host to the API. Use a unique
 webhook secret for that host. A valid signature with a conflicting forge URL
 returns 403 before storage.
+
+For additional GitHub hosts, set `SEDIMENT_GITHUB_WEBHOOK_SECRETS` to a JSON
+object mapping each additional hostname to a distinct secret of at least
+24 printable ASCII characters without spaces. Omit the primary host from this
+map. Each signature selects one host. All hosts use the deployment organization.
+Restart the API after rotating or removing a binding.
 
 ### Assign ingest credentials
 

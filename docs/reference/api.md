@@ -276,7 +276,7 @@ Status codes:
 
 ## POST /v1/logs
 
-Stores Developer decisions, and the retention scores that Copilot reports. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
+Stores Developer decisions, and separate Copilot retention scores. Split tool exports require the same worker and credential within 15 minutes. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
 
 **Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 
@@ -893,15 +893,15 @@ Fields:
 | `call_ref_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `operation` | string | yes | What one edit does to the text it names: a file, a cell or a span.; one of `create`, `replace`, `delete`, `rename` |
+| `removed_text` | string or null | no | default `null` |
+| `context_before` | string or null | no | default `null` |
+| `context_after` | string or null | no | default `null` |
+| `context_coverage` | string | no | How much of the file around a removed span was captured.; one of `complete`, `partial`, `unknown`; default `"unknown"` |
 | `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 | `occurred_at` | string | yes | format `date-time` |
 | `kind` | string | yes | value `edit_observation` |
 | `applied_text` | string | yes | — |
-| `removed_text` | string or null | no | default `null` |
-| `context_before` | string or null | no | default `null` |
-| `context_after` | string or null | no | default `null` |
-| `context_coverage` | string | no | How much of the file around a removed span was captured.; one of `complete`, `partial`, `unknown`; default `"unknown"` |
 | `observed_file_text` | string | yes | — |
 | `observed_at` | string or null | no | default `null`; format `date-time` |
 | `external_lines_added` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
@@ -941,6 +941,10 @@ Fields:
 | `call_ref_id` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `tool_name` | string or null | no | default `null`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `operation` | string | yes | What one edit does to the text it names: a file, a cell or a span.; one of `create`, `replace`, `delete`, `rename` |
+| `removed_text` | string or null | no | default `null` |
+| `context_before` | string or null | no | default `null` |
+| `context_after` | string or null | no | default `null` |
+| `context_coverage` | string | no | How much of the file around a removed span was captured.; one of `complete`, `partial`, `unknown`; default `"unknown"` |
 | `file_path` | string | yes | pattern `^[^\u0000\uD800-\uDFFF]*$` |
 | `edit_part_index` | integer or null | no | default `null`; minimum `0`; maximum `9223372036854775807` |
 | `occurred_at` | string | yes | format `date-time` |

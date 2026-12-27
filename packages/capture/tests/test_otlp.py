@@ -355,27 +355,15 @@ def test_translate_inline_done_accept() -> None:
     assert done[0].call_ref_id is None  # inline.done carries no call_id
 
 
-def test_translate_edit_survival_implicit_accept() -> None:
-    decisions = _translate(_fixture("copilot", "edit_survival.json"))
-    surv = [d for d in decisions if not d.verdict_kind.explicit]
-    assert surv
-    assert all(d.verdict_kind.applied is True for d in surv)  # no_revert > 0
-    assert all(d.interaction_mode is InteractionMode.AGENT for d in surv)
+def test_translate_edit_survival_never_implies_acceptance() -> None:
+    assert _translate(_fixture("copilot", "edit_survival.json")) == []
 
 
 def _retention(payload: dict) -> dict[str, tuple[float, int | None]]:
-    """Score and window per metric, beside one unchanged implicit apply."""
     capture = parse_otlp_logs(payload, org_id=ORG)
-    [decision] = capture.decisions
-    assert decision.verdict_kind is DecisionVerdictKind.IMPLICIT_APPLY
+    assert capture.decisions == []
     rows = capture.vendor_retention_observations
-    for row in rows:
-        assert row.call_ref == decision.call_ref
-        assert (row.file_path, row.occurred_at) == (
-            decision.file_path,
-            decision.occurred_at,
-        )
-    assert capture.records_translated == 1
+    assert capture.records_translated == int(bool(rows))
     return {
         row.metric_kind.value: (row.score, row.observation_delay_ms) for row in rows
     }
@@ -444,7 +432,7 @@ def test_translate_survival_drops_only_a_hostile_window(window) -> None:
     }
 
 
-def test_translate_survival_without_a_request_keeps_the_apply(caplog) -> None:
+def test_translate_survival_without_a_request_is_counted(caplog) -> None:
     assert _retention(_survival(request_id="")) == {}
     assert "otlp_retention_missing_call_ref" in caplog.text
 
@@ -771,7 +759,7 @@ def test_cc_reject_has_no_file_path() -> None:
     assert d.raw["result"] is None
 
 
-def test_cc_unknown_source_is_implicit_and_logged(
+def test_cc_unknown_source_is_declined_and_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # A source outside both vocabularies (auto mode may add one) stays
@@ -784,9 +772,7 @@ def test_cc_unknown_source_is_implicit_and_logged(
                 if attr["key"] == "source":
                     attr["value"] = {"stringValue": "auto"}
     with caplog.at_level(logging.WARNING):
-        [d] = _translate(payload)
-    assert d.verdict_kind.applied is True
-    assert d.verdict_kind.explicit is False
+        assert _translate(payload) == []
     [warning] = [r for r in caplog.records if r.message == "otlp_record_unknown_source"]
     assert warning.decision_source == "auto"
 
@@ -1342,8 +1328,8 @@ def test_otlp_whitespace_record_session_falls_back_to_resource_and_rejects_bool_
     payload = _cx_batch(record, resource={"conversation.id": "conv-resource"})
     [decision] = _translate(payload)
     assert decision.session_id == "conv-resource"
-    assert decision.verdict_kind is DecisionVerdictKind.POLICY_DENY
-    assert any(r.message == "otlp_record_unknown_source" for r in caplog.records)
+    assert decision.verdict_kind is DecisionVerdictKind.AUTO_CLASSIFIER_DENY
+    assert not any(r.message == "otlp_record_unknown_source" for r in caplog.records)
 
     # Boolean inside OTLP intValue must not coerce into a valid score.
     bool_int_payload = {
@@ -1397,3 +1383,323 @@ def test_otlp_whitespace_record_session_falls_back_to_resource_and_rejects_bool_
         survival_rate_no_revert=None, survival_rate_four_gram=0.75
     )
     assert _retention(four_gram_only) == {"four_gram_symmetric": (0.75, 5000)}
+
+
+def _cx_shell_patch_command(diff: str = _V4A_TWO_FILES) -> str:
+    return f"apply_patch <<'PATCH'\n{diff}PATCH"
+
+
+def _cx_shell_decision(
+    *,
+    session_id: str = "conv-1",
+    call_id: str = "call_shell_1",
+    decision: str = "approved",
+    source: str = "User",
+    observed_ns: str = "1783542925478460000",
+    extra: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    attrs: dict[str, object] = {
+        "event.name": "codex.tool_decision",
+        "tool_name": "exec_command",
+        "conversation.id": session_id,
+        "call_id": call_id,
+        "decision": decision,
+        "source": source,
+        "user.email": "dev@example.com",
+        "user.account_id": "acct-secret",
+    }
+    if extra:
+        attrs.update(extra)
+    record = _cx_record(**attrs)
+    record["observedTimeUnixNano"] = observed_ns
+    return record
+
+
+def _cx_shell_result(
+    command: str,
+    *,
+    session_id: str = "conv-1",
+    call_id: str = "call_shell_1",
+    observed_ns: str = "1783542930999000000",
+) -> dict[str, Any]:
+    record = _cx_record(
+        **{
+            "event.name": "codex.tool_result",
+            "tool_name": "exec_command",
+            "conversation.id": session_id,
+            "call_id": call_id,
+            "arguments": json.dumps({"cmd": command}),
+            "user.email": "dev@example.com",
+            "user.account_id": "acct-secret",
+        }
+    )
+    record["observedTimeUnixNano"] = observed_ns
+    return record
+
+
+@pytest.mark.parametrize("decision_first", [True, False])
+@pytest.mark.parametrize(
+    ("verdict", "source", "expected_accepted", "expected_explicit"),
+    [
+        ("approved", "User", True, True),
+        ("approved_for_session", "Config", True, False),
+        ("denied", "User", False, True),
+        ("abort", "Config", False, False),
+    ],
+)
+def test_cx_shell_patch_correlates_across_batches_in_either_order(
+    decision_first: bool,
+    verdict: str,
+    source: str,
+    expected_accepted: bool,
+    expected_explicit: bool,
+) -> None:
+    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
+
+    decision_rec = _cx_shell_decision(
+        decision=verdict, source=source, observed_ns="1783542925478460000"
+    )
+    result_rec = _cx_shell_result(
+        _cx_shell_patch_command(), observed_ns="1783542935999000000"
+    )
+    single_batch = parse_otlp_logs(
+        _cx_batch(decision_rec, result_rec), org_id=ORG
+    ).decisions
+
+    correlator = ToolExportCorrelator()
+    first_payload = _cx_batch(decision_rec if decision_first else result_rec)
+    second_payload = _cx_batch(result_rec if decision_first else decision_rec)
+
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        first = parse_otlp_logs(first_payload, org_id=ORG, batch=batch)
+    assert first.decisions == []
+    assert (
+        first.records_received,
+        first.records_translated,
+        first.records_untranslated,
+    ) == (1, 0, 1)
+    assert len(correlator) == 1
+
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        second = parse_otlp_logs(second_payload, org_id=ORG, batch=batch)
+    assert len(correlator) == 0
+    assert (
+        second.records_received,
+        second.records_translated,
+        second.records_untranslated,
+    ) == (1, 1, 0)
+    assert _fact_values(second.decisions) == _fact_values(single_batch)
+    assert [d.file_path for d in second.decisions] == ["calc.py", "util.py"]
+    assert all(d.verdict_kind.applied is expected_accepted for d in second.decisions)
+    assert all(d.verdict_kind.explicit is expected_explicit for d in second.decisions)
+    assert all(d.occurred_at == single_batch[0].occurred_at for d in second.decisions)
+    for d in second.decisions:
+        dumped = d.model_dump_json()
+        assert "dev@example.com" not in dumped
+        assert "acct-secret" not in dumped
+
+
+def test_cx_shell_patch_isolates_sessions_and_credentials() -> None:
+    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
+
+    # In-batch Session isolation: different conversation.id must not pair.
+    in_batch = _translate(
+        _cx_batch(
+            _cx_shell_decision(session_id="conv-a", call_id="shared-call"),
+            _cx_shell_result(
+                _cx_shell_patch_command(), session_id="conv-b", call_id="shared-call"
+            ),
+        )
+    )
+    assert in_batch == []
+
+    # Cross-batch Session isolation.
+    correlator = ToolExportCorrelator()
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        assert (
+            parse_otlp_logs(
+                _cx_batch(
+                    _cx_shell_decision(session_id="conv-a", call_id="shared-call")
+                ),
+                org_id=ORG,
+                batch=batch,
+            ).decisions
+            == []
+        )
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        assert (
+            parse_otlp_logs(
+                _cx_batch(
+                    _cx_shell_result(
+                        _cx_shell_patch_command(),
+                        session_id="conv-b",
+                        call_id="shared-call",
+                    )
+                ),
+                org_id=ORG,
+                batch=batch,
+            ).decisions
+            == []
+        )
+
+    # Cross-batch credential isolation: different client_id or authority must not pair.
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-b")) as batch:
+        assert (
+            parse_otlp_logs(
+                _cx_batch(
+                    _cx_shell_result(
+                        _cx_shell_patch_command(),
+                        session_id="conv-a",
+                        call_id="shared-call",
+                    )
+                ),
+                org_id=ORG,
+                batch=batch,
+            ).decisions
+            == []
+        )
+    with correlator.batch(org_id=ORG, credential=("operator", "operator")) as batch:
+        assert (
+            parse_otlp_logs(
+                _cx_batch(
+                    _cx_shell_result(
+                        _cx_shell_patch_command(),
+                        session_id="conv-a",
+                        call_id="shared-call",
+                    )
+                ),
+                org_id=ORG,
+                batch=batch,
+            ).decisions
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sed -n 1,120p calc.py",
+        "echo apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH",
+        "apply_patch <<'PATCH' && ls\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH",
+        "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.py\n*** End Patch\nPATCH\necho done",
+        "apply_patch <<'EOF'\nnot a v4a patch\nEOF",
+    ],
+)
+def test_cx_shell_non_edit_commands_kept_out_and_evict_pending_decision(
+    command: str,
+) -> None:
+    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
+
+    # Single-batch rejects non-edit commands.
+    assert (
+        _translate(
+            _cx_batch(
+                _cx_shell_decision(call_id="call_non_edit"),
+                _cx_shell_result(command, call_id="call_non_edit"),
+            )
+        )
+        == []
+    )
+
+    # Split decision -> non-edit result evicts the pending decision immediately.
+    correlator = ToolExportCorrelator()
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        parse_otlp_logs(
+            _cx_batch(_cx_shell_decision(call_id="call_non_edit")),
+            org_id=ORG,
+            batch=batch,
+        )
+    assert len(correlator) == 1
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        res = parse_otlp_logs(
+            _cx_batch(_cx_shell_result(command, call_id="call_non_edit")),
+            org_id=ORG,
+            batch=batch,
+        )
+    assert res.decisions == []
+    assert len(correlator) == 0
+
+
+def test_cx_shell_patch_correlator_ttl_capacity_and_rollback() -> None:
+    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
+
+    now = [100.0]
+    correlator = ToolExportCorrelator(
+        ttl_seconds=60.0, max_entries=2, clock=lambda: now[0]
+    )
+
+    # TTL expiration prevents stale pairing.
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        parse_otlp_logs(
+            _cx_batch(_cx_shell_decision(call_id="expired")),
+            org_id=ORG,
+            batch=batch,
+        )
+    now[0] = 161.0
+    assert len(correlator) == 0
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        res = parse_otlp_logs(
+            _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="expired")),
+            org_id=ORG,
+            batch=batch,
+        )
+    assert res.decisions == []
+
+    # Capacity cap evicts oldest entry.
+    now[0] = 300.0
+    for cid in ("c1", "c2", "c3"):
+        with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+            parse_otlp_logs(
+                _cx_batch(_cx_shell_decision(call_id=cid)),
+                org_id=ORG,
+                batch=batch,
+            )
+    assert len(correlator) == 2
+
+    # Rollback on storage error restores consumed decision so retry succeeds.
+    with pytest.raises(RuntimeError, match="storage down"):
+        with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+            res = parse_otlp_logs(
+                _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="c3")),
+                org_id=ORG,
+                batch=batch,
+            )
+            assert len(res.decisions) == 2
+            raise RuntimeError("storage down")
+
+    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
+        retried = parse_otlp_logs(
+            _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="c3")),
+            org_id=ORG,
+            batch=batch,
+        )
+    assert [d.file_path for d in retried.decisions] == ["calc.py", "util.py"]
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "edit_survival.json",
+        "inline_done_accept.json",
+        "edit_feedback_reject_agent.json",
+    ],
+)
+def test_copilot_scrubs_account_fields_on_all_facts(fixture):
+    payload = _fixture("copilot", fixture)
+    for resource in payload["resourceLogs"]:
+        for scope in resource["scopeLogs"]:
+            for record in scope["logRecords"]:
+                record["attributes"].extend(
+                    _otlp_attrs(
+                        dict.fromkeys(
+                            ("user.email", "user.account_uuid", "user.account_id"),
+                            "private-account",
+                        )
+                    )
+                )
+    capture = _capture(payload)
+    facts = [*capture.decisions, *capture.vendor_retention_observations]
+    assert facts and all(
+        "private-account" not in row.model_dump_json() for row in facts
+    )
+    assert "private-account" in json.dumps(payload)

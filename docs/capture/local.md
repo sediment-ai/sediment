@@ -146,6 +146,23 @@ or a collector manually. Send authenticated OTLP HTTP/JSON logs to
 completion and edit survival events. Traces alone lack decisions. Copilot
 CLI is unsupported. [Verify decision counts](#verify-capture).
 
+Survival records supply retention measurements only. Look for feedback
+and inline completion records when verifying decision counts.
+
+### Split tool exports
+
+Send Claude and Codex OTLP logs for one credential to the same API worker.
+A decision and its tool result can arrive in either order. The worker matches
+the tenant, credential, agent harness, Session, user, tool and tool-call ID.
+Native refusals need no result. A Codex shell command needs a complete
+`apply_patch` heredoc before it can count as an edit.
+
+The worker holds unmatched halves in memory for up to 15 minutes, with limits
+of 2,048 entries, 512 KiB per entry and 8 MiB total. Expiry, eviction, a
+worker restart or a missing result can lose an unmatched approval. If storage
+fails, retry the failed export. The sender buffer at `SEDIMENT_DELIVERY_DIR`
+covers first-party deliveries only. It cannot replay vendor OTLP logs.
+
 ## Opt in to transcript capture
 
 `--transcripts` sends applied text and observed file contents at Session end.

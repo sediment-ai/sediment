@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 
 from ..config import settings
-from ..deps import get_store, require_ingest
+from ..deps import get_store, require_ingest, verify_token, CredentialIdentity
 from ..ingest_envelopes import OTLPExportLogsResponse
 from . import BODY_TOO_LARGE, DATABASE_UNAVAILABLE
 
@@ -33,7 +33,7 @@ router = APIRouter(tags=["otlp"])
     "/v1/logs",
     summary="External vendor OTLP log records (Claude Code, Codex and Copilot).",
     description=(
-        "Stores Developer decisions, and the retention scores that Copilot reports. "
+        "Stores Developer decisions, and separate Copilot retention scores. Split tool exports require the same worker and credential within 15 minutes. "
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which "
         "means full success. Per-record dedup is invisible to the exporter: a "
         "redelivered record is counted in the server log, never reported back."
@@ -53,6 +53,7 @@ async def ingest_otlp_logs(
     request: Request,
     source: AttestationSource = Depends(require_ingest("ingest:client")),
     store: FactStore = Depends(get_store),
+    identity: CredentialIdentity = Depends(verify_token),
 ) -> OTLPExportLogsResponse:
     try:
         payload = await request.json()
@@ -77,8 +78,15 @@ async def ingest_otlp_logs(
         raise HTTPException(
             status_code=422, detail="OTLP cannot set verified request metadata"
         )
-    capture = parse_otlp_logs(payload, org_id=settings.org_id)
-    receipts = await run_in_threadpool(_store_translated, store, capture, source)
+
+    def store_export():
+        with request.app.state.tool_exports.batch(
+            org_id=settings.org_id, credential=(identity.authority, identity.client_id)
+        ) as batch:
+            capture = parse_otlp_logs(payload, org_id=settings.org_id, batch=batch)
+            return capture, _store_translated(store, capture, source)
+
+    capture, receipts = await run_in_threadpool(store_export)
     record_counts = {
         "received": capture.records_received,
         "translated": capture.records_translated,

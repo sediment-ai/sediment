@@ -33,6 +33,9 @@ the evaluated population. They no longer count unrelated Sessions.
 
 ## Offline contract
 
+Bundle v9 retains gateway actor and upstream IDs, degradation counts and
+malformed tool arguments. Rebuild older bundles after fresh capture.
+
 Amendment, 2026-12-26: bundle v8 replaces the alias declaration in this section.
 [ADR 0023](0023-indexed-call-identifiers.md) limits a call reference to its own
 Session, and a bundle already holds every visible call of each selected Session.

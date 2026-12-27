@@ -63,8 +63,8 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
                                     {"key": key, "value": {"stringValue": value}}
                                     for (key, value) in {
                                         "tool_name": "Edit",
-                                        "decision": "accept",
-                                        "source": "user_temporary",
+                                        "decision": "reject",
+                                        "source": "user_reject",
                                         "session.id": "outage-session",
                                         "tool_use_id": "outage-call",
                                     }.items()
@@ -159,7 +159,7 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         }
         assert len(decisions) == 2
         assert all(
-            decision.verdict_kind.applied and decision.verdict_kind.explicit
+            not decision.verdict_kind.applied and decision.verdict_kind.explicit
             for decision in decisions
         )
         assert {json.dumps(decision.raw, sort_keys=True) for decision in decisions} == {

@@ -258,7 +258,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[8] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[9] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -312,7 +312,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[8] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[9] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)

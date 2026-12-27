@@ -525,3 +525,54 @@ def test_invalid_edit_context_preserves_valid_siblings(client, invalid_context):
     assert len(_store().read_decisions(settings.org_id)) == 1
     [edit] = _store().read_edit_observations(settings.org_id)
     assert edit.context_before == edit.context_after == ""
+
+
+def test_keyless_cursor_and_symmetric_deletion_context(client):
+    write = _decision_event(
+        agent_harness="cursor",
+        tool_name="Write",
+        call_ref_id=None,
+        call_ref_kind=None,
+        occurred_at=None,
+        file_path=None,
+    )
+    fields = dict(
+        operation="delete",
+        removed_text="gone",
+        context_before="",
+        context_after="next",
+        context_coverage="complete",
+        edit_part_index=3,
+        file_path="  file.txt\n",
+    )
+    event = _batch(
+        write,
+        write,
+        _observation_event(**fields),
+        _rejected_event(**fields),
+        _rejected_event(**fields, attestation="gateway"),
+    )
+    response = client.post("/v1/events", json=event, headers=AUTH)
+    assert response.json() == {
+        "stored": 4,
+        "duplicates": 0,
+        "skipped": {"invalid_event": 1},
+    }
+    store = _store()
+    assert (
+        len({UUID(row.decision_id) for row in store.read_decisions(settings.org_id)})
+        == 2
+    )
+    for read in (store.read_rejected_edits, store.read_edit_observations):
+        [edit] = read(settings.org_id)
+        assert edit.file_path == "file.txt"
+        assert (edit.operation, edit.removed_text, edit.edit_part_index) == (
+            "delete",
+            "gone",
+            3,
+        )
+        assert (edit.context_before, edit.context_after, edit.context_coverage) == (
+            "",
+            "next",
+            "complete",
+        )

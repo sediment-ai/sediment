@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sediment_capture import ToolExportCorrelator
 from sediment_core import FactStore, RepositoryIdentityConflict
 from sediment_core.postgres_engine import (
     DatabaseOperationError,
@@ -97,6 +98,7 @@ async def lifespan(application: FastAPI):
         if not settings.dev_mode:
             validate_runtime_privileges(engine, roles)
         application.state.database_engine = engine
+        application.state.tool_exports = ToolExportCorrelator()
         application.state.fact_store = FactStore(engine)
         application.state.database_target = sanitized_database_target(database_url)
         workers = WorkerSupervisor()

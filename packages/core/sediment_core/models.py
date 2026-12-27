@@ -505,7 +505,9 @@ class ToolCallPart(BaseModel):
     type: Literal["tool_call"] = "tool_call"
     id: NonEmptyId
     name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments: dict[str, Any] | None = Field(default_factory=dict)
+    # Null arguments mark a malformed or missing object. Keep the wire value.
+    arguments_raw: Any = None
 
 
 class ToolCallResponsePart(BaseModel):
@@ -541,6 +543,18 @@ class InferenceCall(BaseModel):
     org_id: OrgId
     session_id: NonEmptyId
     user_id: NonEmptyId | None = None
+    actor_kind: Literal["human", "fleet_agent"] = "human"
+    agent_id: NonEmptyId | None = None
+    upstream_response_id: NonEmptyId | None = None
+    degradation_counts: dict[
+        Literal[
+            "missing_id",
+            "malformed_arguments",
+            "unsupported_content",
+            "opaque_reasoning",
+        ],
+        Annotated[int, Field(strict=True, ge=0)],
+    ] = Field(default_factory=dict)
     gateway_provider: GatewayProvider
     model_provider: ScalarIdentity | None = None
     model: ModelName | None = None
@@ -558,6 +572,12 @@ class InferenceCall(BaseModel):
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_actor(self) -> InferenceCall:
+        if (self.actor_kind == "fleet_agent") != (self.agent_id is not None):
+            raise ValueError("only fleet agents have an agent ID")
+        return self
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -627,7 +647,29 @@ class _EditFact(BaseModel):
         return CallRef(self.session_id, self.call_ref_kind, self.call_ref_id)
 
 
-class EditObservation(_EditFact):
+class _EditPart(_EditFact):
+    # What the edit removed. None when the source didn't report it.
+    removed_text: str | None = None
+    # Text next to the removed span. ``context_coverage`` separates "nothing
+    # was there" from "nobody captured it".
+    context_before: str | None = None
+    context_after: str | None = None
+    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
+
+    @model_validator(mode="after")
+    def _require_consistent_context(self) -> _EditPart:
+        captured = (self.context_before is not None) + (self.context_after is not None)
+        needed = {
+            EditContextCoverage.COMPLETE: (2,),
+            EditContextCoverage.PARTIAL: (1, 2),
+            EditContextCoverage.UNKNOWN: (0,),
+        }
+        if captured not in needed[self.context_coverage]:
+            raise ValueError("context coverage contradicts the captured context")
+        return self
+
+
+class EditObservation(_EditPart):
     """The text that one edit applied, and the file at one later moment (ADR 0007).
 
     The pair is the Fact. The edit retention score is a Derivation over it, so
@@ -650,13 +692,6 @@ class EditObservation(_EditFact):
     # Zero-based position in a multi-part edit. None when the call has one part.
     edit_part_index: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
     applied_text: str
-    # What the edit removed. None when the source didn't report it.
-    removed_text: str | None = None
-    # Text next to the removed span. ``context_coverage`` separates "nothing
-    # was there" from "nobody captured it".
-    context_before: str | None = None
-    context_after: str | None = None
-    context_coverage: EditContextCoverage = EditContextCoverage.UNKNOWN
     observed_file_text: str
     # Lines that something other than the agent changed between this edit and
     # the next observation of the file: a person, a formatter or a rebase.
@@ -675,20 +710,8 @@ class EditObservation(_EditFact):
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def _require_consistent_context(self) -> EditObservation:
-        captured = (self.context_before is not None) + (self.context_after is not None)
-        needed = {
-            EditContextCoverage.COMPLETE: (2,),
-            EditContextCoverage.PARTIAL: (1, 2),
-            EditContextCoverage.UNKNOWN: (0,),
-        }
-        if captured not in needed[self.context_coverage]:
-            raise ValueError("context coverage contradicts the captured context")
-        return self
 
-
-class RejectedEdit(_EditFact):
+class RejectedEdit(_EditPart):
     """The text that a developer refused, for one part of one edit (ADR 0007).
 
     Refusals only. Nobody judged a call that the tool failed on. A refused edit

@@ -25,7 +25,20 @@ messages and ordered typed parts. The normalized part types are `text`,
 `reasoning`, `tool_call`, and `tool_call_response`. `ReasoningPart` stores
 readable content only. Provider signatures, encrypted reasoning, and
 `redacted_thinking` remain in Basic-redacted `raw`. Structured arguments and
-results remain structured.
+results remain structured. If a tool supplies malformed arguments,
+`arguments` is null and `arguments_raw` preserves the wire value subject to
+Basic redaction. A valid empty object stays an empty object. Trainer mappings
+that require an object decline the malformed part. The Fact records
+`degradation_counts` across both message lists.
+
+A fleet header sets `actor_kind` to `fleet_agent` and names `agent_id`.
+Without the header the actor kind is `human`. Only a separately supplied
+user identity contributes to Session user metadata. Gateway and OTLP keep the
+full Claude device identifier. A fleet name never supplies a user ID.
+
+LiteLLM supplies `model_call_id` exclusively from `litellm_call_id`.
+`response.id` has its own `upstream_response_id`. A response ID alone
+cannot supply a call reference or establish a retry.
 
 The LiteLLM translator preserves readable `thinking` and `reasoning` blocks in
 source order. For output message sibling fields, readable structured

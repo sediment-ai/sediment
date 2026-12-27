@@ -433,7 +433,8 @@ def test_junk_call_id_degrades_to_fallback_or_keyless() -> None:
     payload["litellm_call_id"] = True
     payload.setdefault("response", {})["id"] = "resp-fallback"
     fact = LiteLLMAdapter().normalize(payload, session_id="s", user_id="u", org_id="o")
-    assert fact.model_call_id == "resp-fallback"
+    assert fact.model_call_id is None
+    assert fact.upstream_response_id == "resp-fallback"
 
     payload = _payload()
     payload["litellm_call_id"] = "   "

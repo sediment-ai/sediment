@@ -152,7 +152,7 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 8
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 9
     assert contracts[("training-rows", "sediment-rlvr-task")].version == 6
     assert contracts[("training-rows", "swe-bench-task")].version == 6
 
@@ -173,13 +173,13 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 8
+    assert sediment_fields["schema_version"].default == 9
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v8.json"
+        "/training-rows/sediment-rlvr-rollout/v9.json"
     )
-    assert nemo_fields["schema_version"].default == 8
+    assert nemo_fields["schema_version"].default == 9
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v8.json"
+        "/training-rows/nemo-gym-rollout/v9.json"
     )
     assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 6
     assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 6
@@ -366,7 +366,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 8,
+        "bundle_schema_version": 9,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "identity_population": "complete-sessions-v1",

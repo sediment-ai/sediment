@@ -33,6 +33,7 @@ from .github import (
 )
 from .otlp import (
     OTLPCaptureResult,
+    ToolExportCorrelator,
     parse_otlp_decisions,
     parse_otlp_logs,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "RetryLinkageEvent",
     "SessionCommitObservationEvent",
     "SessionIdentity",
+    "ToolExportCorrelator",
     "parse_otlp_decisions",
     "parse_otlp_logs",
     "parse_pull_request_merge",

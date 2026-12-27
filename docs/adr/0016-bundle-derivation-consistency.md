@@ -49,6 +49,9 @@ v3 schema; identity records use the v1 `inference-call-identity` schema.
 Unchanged artifact shapes, implementation versions and recipe versions retain
 their versions.
 
+Bundle v9 retains gateway actor and upstream IDs, degradation counts and
+malformed tool arguments. Rebuild older bundles after fresh capture.
+
 Amendment, 2026-12-26: bundle v8 replaces `call_ids` with `model_call_id` and
 `tool_call_ids` ([ADR 0023](0023-indexed-call-identifiers.md)).
 

@@ -379,6 +379,25 @@ inference_calls = Table(
     Column("session_id", Text, nullable=False),
     Column("user_id", Text),
     Column("gateway_provider", Text, nullable=False),
+    Column("actor_kind", Text, nullable=False, server_default="human"),
+    Column("agent_id", Text),
+    Column("upstream_response_id", Text),
+    Column("degradation_counts", JSON, nullable=False, server_default="{}"),
+    CheckConstraint(
+        "actor_kind IN ('human','fleet_agent') AND (actor_kind = 'fleet_agent') = (agent_id IS NOT NULL)",
+        name="ck_inference_calls_actor",
+    ),
+    CheckConstraint(
+        _nullable_non_empty_sql("agent_id"), name="ck_inference_calls_agent_id"
+    ),
+    CheckConstraint(
+        _nullable_non_empty_sql("upstream_response_id"),
+        name="ck_inference_calls_upstream_response_id",
+    ),
+    CheckConstraint(
+        "json_typeof(degradation_counts) = 'object'",
+        name="ck_inference_calls_degradation_counts",
+    ),
     Column("model_provider", Text),
     Column("model", Text),
     Column("input_messages", JSON, nullable=False),
@@ -641,6 +660,10 @@ rejected_edits = Table(
     Column("source_event_id", Text),
     *_call_reference(),
     *_edit_part_columns(),
+    Column("removed_text", Text),
+    Column("context_before", Text),
+    Column("context_after", Text),
+    Column("context_coverage", Text, nullable=False),
     Column("proposed", Text, nullable=False),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     Column("captured_at", DateTime(timezone=True), nullable=False),
@@ -649,6 +672,14 @@ rejected_edits = Table(
     *_session_fact_checks("rejected_edits", "rejection_id", with_harness=True),
     *_edit_checks("rejected_edits"),
     *_edit_part_checks("rejected_edits"),
+    CheckConstraint(
+        "CASE context_coverage "
+        "WHEN 'complete' THEN num_nulls(context_before, context_after) = 0 "
+        "WHEN 'partial' THEN num_nulls(context_before, context_after) < 2 "
+        "WHEN 'unknown' THEN num_nulls(context_before, context_after) = 2 "
+        "ELSE false END",
+        name="ck_rejected_edits_context_coverage",
+    ),
 )
 _session_fact_keys(
     rejected_edits,

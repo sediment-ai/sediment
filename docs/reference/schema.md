@@ -46,7 +46,7 @@ Immutable records of things that happened, and the only persisted state (ADR 000
 
 One model call.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/facts/inference-call/v4.json). ID: `https://sediment.so/schemas/facts/inference-call/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/facts/inference-call/v5.json). ID: `https://sediment.so/schemas/facts/inference-call/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -55,6 +55,10 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/inference-call/v4
 | `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
 | `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
 | `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
+| `actor_kind` | `human` or `fleet_agent` | The caller type, human or fleet_agent. |
+| `agent_id` | string or null | The fleet agent header value, separate from a human user ID. |
+| `upstream_response_id` | string or null | The upstream response ID. It never identifies a gateway retry. |
+| `degradation_counts` | object | Counts of malformed arguments, missing tool IDs, unsupported content and opaque reasoning across both message lists. |
 | `gateway_provider` | [`GatewayProvider`](#gatewayprovider) | The capture gateway that observed the call, not the model service. |
 | `model_provider` | string or null | The model service when the gateway reports it. Null when unknown. |
 | `model` | string or null | The model that served the call, as the gateway spelled it. |
@@ -63,7 +67,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/inference-call/v4
 | `input_tokens` | integer or null | Input tokens reported by the gateway. Null when unreported. |
 | `output_tokens` | integer or null | Output tokens reported by the gateway. Null when unreported. |
 | `duration_ms` | integer or null | Call duration in milliseconds. Null when unreported. |
-| `model_call_id` | string or null | The model service's per-call id and dedup key when present. It is separate from the ids on tool-call parts. |
+| `model_call_id` | string or null | The gateway's per-call ID and dedup key when present. It is separate from the ids on tool-call parts. |
 | `observed_at` | string (RFC 3339) | When Sediment observed the call, stamped at capture. |
 | `occurred_at` | string (RFC 3339) or null | When the event happened, stamped client-side — distinct from `captured_at`, which is when Sediment stored it. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
@@ -74,7 +78,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/facts/inference-call/v4
 
 One ordered message in an inference call.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/facts/inference-message/v2.json). ID: `https://sediment.so/schemas/facts/inference-message/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/facts/inference-message/v3.json). ID: `https://sediment.so/schemas/facts/inference-message/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -108,14 +112,15 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/reasoning-part/v1
 
 One tool invocation requested by the model.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/facts/tool-call-part/v2.json). ID: `https://sediment.so/schemas/facts/tool-call-part/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/facts/tool-call-part/v3.json). ID: `https://sediment.so/schemas/facts/tool-call-part/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `type` | `tool_call` | The message-part discriminator. |
 | `id` | string | The agent-visible tool-call id. It is separate from `model_call_id`. |
 | `name` | string | The tool the model requested. |
-| `arguments` | object | The parsed argument object. Malformed wire arguments become `{}`; the original stays on `InferenceCall.raw`. |
+| `arguments` | object or null | The parsed argument object, or null for malformed or missing arguments. |
+| `arguments_raw` | any JSON value | The original malformed argument value after Basic redaction. |
 
 ### ToolCallResponsePart
 
@@ -172,7 +177,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/developer-decisio
 
 One applied edit and later file observation.
 
-Canonical schema: [JSON Schema, version 6](../../schemas/facts/edit-observation/v6.json). ID: `https://sediment.so/schemas/facts/edit-observation/v6.json`.
+Canonical schema: [JSON Schema, version 7](../../schemas/facts/edit-observation/v7.json). ID: `https://sediment.so/schemas/facts/edit-observation/v7.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -183,16 +188,16 @@ Canonical schema: [JSON Schema, version 6](../../schemas/facts/edit-observation/
 | `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
 | `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
 | `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `removed_text` | string or null | The text that the edit removed. Null when the source doesn't report it. |
+| `context_before` | string or null | Bounded text before the removed span. Null when nobody captured it. Empty when the span starts the file. |
+| `context_after` | string or null | Bounded text after the removed span. Null when nobody captured it. Empty when the span ends the file. |
+| `context_coverage` | [`EditContextCoverage`](#editcontextcoverage) | `complete` when both sides reach the file's boundary, `partial` when a side is cut or missing, `unknown` when no context was captured. |
 | `observation_id` | string | Stable id for this edit observation. |
 | `tool_name` | string or null | The tool that made the edit. Null when the source doesn't say. |
 | `operation` | [`EditOperation`](#editoperation) | What the edit did to the text it names. A write whose source doesn't say whether the file existed is a `replace`. |
 | `file_path` | string | Repo-relative path of the file the record concerns. |
 | `edit_part_index` | integer or null | Zero-based position in a multi-part edit. Null when the call has one part. |
 | `applied_text` | string | The replacement text that the edit tool applied. |
-| `removed_text` | string or null | The text that the edit removed. Null when the source doesn't report it. |
-| `context_before` | string or null | Bounded text before the removed span. Null when nobody captured it. Empty when the span starts the file. |
-| `context_after` | string or null | Bounded text after the removed span. Null when nobody captured it. Empty when the span ends the file. |
-| `context_coverage` | [`EditContextCoverage`](#editcontextcoverage) | `complete` when both sides reach the file's boundary, `partial` when a side is cut or missing, `unknown` when no context was captured. |
 | `observed_file_text` | string | The complete file text observed at session end. Empty string means the file was deleted. |
 | `external_lines_added` | integer or null | Lines added by something other than the agent's edit tools between this edit and the next observation of the file. **External, not human** — a formatter, a linter, a watcher, or the agent's own shell all land here. Null means no window covered the call, which is not the same claim as 0. |
 | `external_lines_removed` | integer or null | Lines removed by something other than the agent's edit tools over the same window. Same caveats as `external_lines_added`. |
@@ -206,7 +211,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/facts/edit-observation/
 
 One refused AI edit.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/facts/rejected-edit/v5.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/facts/rejected-edit/v6.json). ID: `https://sediment.so/schemas/facts/rejected-edit/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -217,6 +222,10 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/rejected-edit/v5.
 | `source_event_id` | string or null | The producer's own ID for this event. Null when it has no reliable one. |
 | `call_ref_kind` | `model_call` or `tool_call` | The namespace of `call_ref_id`: `model_call` or `tool_call`. Equal text in both names two different calls. |
 | `call_ref_id` | string | The model call or tool call that this record is about. It resolves only inside the record's Session. |
+| `removed_text` | string or null | The text that the edit proposed to remove. Null when the source doesn't report it. |
+| `context_before` | string or null | Bounded text before the removed span. Null when nobody captured it. Empty when the span starts the file. |
+| `context_after` | string or null | Bounded text after the removed span. Null when nobody captured it. Empty when the span ends the file. |
+| `context_coverage` | [`EditContextCoverage`](#editcontextcoverage) | `complete` when both sides reach the file's boundary, `partial` when a side is cut or missing, `unknown` when no context was captured. |
 | `rejection_id` | string | Stable id for this rejected edit. |
 | `tool_name` | string or null | The tool that proposed the edit. Null when the source doesn't say. |
 | `operation` | [`EditOperation`](#editoperation) | What the edit did to the text it names. A write whose source doesn't say whether the file existed is a `replace`. |
@@ -594,7 +603,7 @@ Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/attri
 
 One canonical session trajectory.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/rollout/v8.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/rollout/v9.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -624,7 +633,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/commi
 
 One rollout turn.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/turn/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/turn/v6.json). ID: `https://sediment.so/schemas/derived-artifacts/turn/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1176,7 +1185,7 @@ Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/rlvr-deci
 
 One RLVR trajectory message.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/rlvr-inference-message/v2.json). ID: `https://sediment.so/schemas/training-rows/rlvr-inference-message/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/rlvr-inference-message/v3.json). ID: `https://sediment.so/schemas/training-rows/rlvr-inference-message/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1188,7 +1197,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/rlvr-infe
 
 One RLVR trajectory turn.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/rlvr-turn/v4.json). ID: `https://sediment.so/schemas/training-rows/rlvr-turn/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/rlvr-turn/v5.json). ID: `https://sediment.so/schemas/training-rows/rlvr-turn/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1202,7 +1211,7 @@ Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/rlvr-turn
 
 One NeMo Gym segment input.
 
-Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/nemo-gym-responses-create-params/v2.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-responses-create-params/v2.json`.
+Canonical schema: [JSON Schema, version 3](../../schemas/training-rows/nemo-gym-responses-create-params/v3.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-responses-create-params/v3.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1212,7 +1221,7 @@ Canonical schema: [JSON Schema, version 2](../../schemas/training-rows/nemo-gym-
 
 One NeMo Gym response trajectory.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/training-rows/nemo-gym-response/v4.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-response/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/nemo-gym-response/v5.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-response/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1249,7 +1258,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/sediment-
 
 One Sediment RLVR rollout segment.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/sediment-rlvr-rollout/v8.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/sediment-rlvr-rollout/v9.json). ID: `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1269,8 +1278,8 @@ Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/sediment-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching emitted CI resolutions and source Rollout Session. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v8.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `8` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v9.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `9` | The positive integer version of the canonical row schema. |
 
 ### SWEBenchTaskRow
 
@@ -1313,7 +1322,7 @@ Canonical schema: [JSON Schema, version 6](../../schemas/training-rows/swe-bench
 
 One NeMo Gym rollout mapping.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-rollout/v8.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-rollout/v9.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1326,7 +1335,7 @@ Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-
 
 Sediment evidence for one NeMo Gym rollout.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-metadata/v8.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/training-rows/nemo-gym-metadata/v9.json). ID: `https://sediment.so/schemas/training-rows/nemo-gym-metadata/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1345,8 +1354,8 @@ Canonical schema: [JSON Schema, version 8](../../schemas/training-rows/nemo-gym-
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `session_commit_observation_ids` | array of string | Sorted unique observation IDs matching the emitted CI resolution and source Rollout Session; empty without a resolution. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
-| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v8.json` | The canonical wire-shape contract for this row. |
-| `schema_version` | `8` | The positive integer version of the canonical row schema. |
+| `schema_id` | `https://sediment.so/schemas/training-rows/nemo-gym-rollout/v9.json` | The canonical wire-shape contract for this row. |
+| `schema_version` | `9` | The positive integer version of the canonical row schema. |
 
 ## Derived bundle
 
@@ -1356,11 +1365,11 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/derived-bundle/manifest/v8.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/derived-bundle/manifest/v9.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `8` | The derived-bundle container version. Canonical bundles use 6. |
+| `bundle_schema_version` | `9` | The derived-bundle container version. Canonical bundles use 9. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
 | `identity_population` | `complete-sessions-v1` | The producer-declared identity of every visible Inference call in each selected Session through inclusive `as_of`. |
 | `repository_population` | `scoped-repository-witnesses-v1` | The producer declares each required source role, every name of its Repositories and every claim on those names, through inclusive `as_of`; not proof of undisclosed external Facts. |

@@ -34,6 +34,8 @@ from sediment_core import (
     trim_identity,
 )
 
+from .session_identity import canonical_user_id, fleet_agent_id
+
 logger = logging.getLogger("sediment.capture.gateway")
 
 # PostgreSQL BIGINT is a signed 64-bit integer. Larger values fail at INSERT,
@@ -92,7 +94,7 @@ def _text(value: object) -> str:
         return ""
     try:
         return json.dumps(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return str(value)
 
 
@@ -102,16 +104,12 @@ def _tool_call_input(arguments: object) -> dict[str, object] | None:
     OpenAI-shape ``arguments`` is a JSON string; Anthropic-shape ``input`` is
     already an object. Anything that fails to parse as a JSON *object* —
     invalid JSON, or valid JSON that isn't a dict — is malformed: the caller
-    keeps the tool-call part with ``arguments={}`` (the id is join-critical
-    and must survive a cosmetic defect) and counts the occurrence. Never
-    wrap the raw string into input — the unparsed original is already on
-    ``InferenceCall.raw`` for storage-seam Basic redaction; normalized fields
-    carry normalized data or nothing.
+    keeps its ID, null arguments and the original unparsed value.
     """
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None
     return arguments if isinstance(arguments, dict) else None
 
@@ -153,7 +151,7 @@ def _decoded_json(value: object) -> object:
         return value
     try:
         return json.loads(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return value
 
 
@@ -169,8 +167,12 @@ def _tool_part(
     parsed = _tool_call_input(arguments)
     if parsed is None:
         degraded["malformed_arguments"] += 1
-        parsed = {}
-    return ToolCallPart(id=call_id, name=_text(name), arguments=parsed)
+    return ToolCallPart(
+        id=call_id,
+        name=_text(name),
+        arguments=parsed,
+        arguments_raw=arguments if parsed is None else None,
+    )
 
 
 def _reasoning_part(content: object, degraded: dict[str, int]) -> ReasoningPart | None:
@@ -382,7 +384,7 @@ def _inference_message(
 
 
 def _messages(
-    items: list[object], *, finish_reason: object = None
+    items: list[object], totals: dict[str, int], *, finish_reason: object = None
 ) -> list[InferenceMessage]:
     degraded = {
         "malformed_arguments": 0,
@@ -400,6 +402,9 @@ def _messages(
         )
         if message is not None:
             messages.append(message)
+    for reason, count in degraded.items():
+        if count:
+            totals[reason] = totals.get(reason, 0) + count
     if any(degraded.values()):
         level = (
             logging.WARNING
@@ -471,10 +476,11 @@ class LiteLLMAdapter:
         first_choice = _as_dict(choices[0]) if choices else {}
         message = _as_dict(first_choice.get("message"))
 
-        input_messages = _messages(_as_list(payload.get("messages")))
+        counts: dict[str, int] = {}
+        input_messages = _messages(_as_list(payload.get("messages")), counts)
         if message:
             output_messages = _messages(
-                [message], finish_reason=first_choice.get("finish_reason")
+                [message], counts, finish_reason=first_choice.get("finish_reason")
             )
         elif isinstance(first_choice.get("text"), str):
             output_messages = [
@@ -485,7 +491,7 @@ class LiteLLMAdapter:
                 )
             ]
         elif _as_list(response.get("output")):
-            output_messages = _messages(_as_list(response.get("output")))
+            output_messages = _messages(_as_list(response.get("output")), counts)
         elif response_text:
             output_messages = [
                 InferenceMessage(
@@ -500,32 +506,24 @@ class LiteLLMAdapter:
         # malformed or empty top-level usage falls through to response.usage.
         usage = _as_dict(payload.get("usage")) or _as_dict(response.get("usage"))
 
-        # The proxy-assigned call id — the idempotency identity for a
-        # redelivered/retried callback POST. Fall back to the response's own
-        # completion id; a payload with neither stays keyless — model_call_id
-        # None means no dedup key under uq_inference_calls_model_call.
-        # _usable_id, not truthiness: model_call_id is the dedup key, and a
-        # truthy non-string (True → "True") or a blank string would be a
-        # shared key that collapses every later call as a redelivery.
-        model_call_id = payload.get("litellm_call_id")
-        if not _usable_id(model_call_id):
-            model_call_id = response.get("id")
-        if not _usable_id(model_call_id):
-            model_call_id = None
-
+        agent_id = fleet_agent_id(payload)
         model = _optional_identity(payload.get("model")) or _optional_identity(
             response.get("model")
         )
         return InferenceCall(
             session_id=session_id,
-            user_id=user_id,
+            user_id=canonical_user_id(user_id),
+            agent_id=agent_id,
+            actor_kind="fleet_agent" if agent_id else "human",
+            degradation_counts=counts,
             org_id=org_id,
             gateway_provider=GatewayProvider.LITELLM,
             model_provider=_optional_identity(payload.get("custom_llm_provider")),
             model=model,
             input_messages=input_messages,
             output_messages=output_messages,
-            model_call_id=model_call_id,
+            model_call_id=_optional_identity(payload.get("litellm_call_id")),
+            upstream_response_id=_optional_identity(response.get("id")),
             input_tokens=_first_int(
                 usage.get("prompt_tokens"), payload.get("prompt_tokens")
             ),

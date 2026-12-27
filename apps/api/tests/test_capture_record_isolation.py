@@ -18,8 +18,8 @@ AUTH = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
 def _record(call_id, *, tool_name="Edit"):
     attributes = {
         "tool_name": tool_name,
-        "decision": "accept",
-        "source": "user_temporary",
+        "decision": "reject",
+        "source": "user_reject",
         "session.id": f"session-{call_id}",
         "tool_use_id": call_id,
     }
@@ -58,7 +58,7 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
         f"large-{index}" for index in range(5_000)
     }
     assert all(
-        decision.verdict_kind.applied and decision.verdict_kind.explicit
+        not decision.verdict_kind.applied and decision.verdict_kind.explicit
         for decision in retained
     )
     [receipt] = [
@@ -454,9 +454,10 @@ def test_otlp_oversized_retention_integer_preserves_facts_and_raw(client, field)
     assert response.json() == {}
     decisions = app.state.fact_store.read_decisions(settings.org_id)
     by_call = {decision.call_ref_id: decision for decision in decisions}
-    assert set(by_call) == {"copilot-call", "good"}
-    copilot = by_call["copilot-call"]
-    assert copilot.verdict_kind.applied is True
+    assert set(by_call) == {"good"}
+    copilot = app.state.fact_store.read_vendor_retention_observations(settings.org_id)[
+        0
+    ]
     scores = {
         row.metric_kind.value: (row.score, row.observation_delay_ms)
         for row in app.state.fact_store.read_vendor_retention_observations(
@@ -591,6 +592,6 @@ def test_otlp_vendor_write_failure_rolls_back_whole_batch(client, postgres_engin
         )
     for _ in range(2):
         assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
-        assert len(store.read_decisions(org)) == 2
+        assert len(store.read_decisions(org)) == 1
         assert len(store.read_vendor_retention_observations(org)) == 2
         assert len(store.read_sessions(org)) == 2

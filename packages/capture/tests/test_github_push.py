@@ -78,10 +78,10 @@ def test_branch_creation_has_no_before_sha() -> None:
         assert push.before_sha is None
 
 
-def test_unparsed_commit_list_claims_no_coverage() -> None:
+def test_commit_list_preserves_order() -> None:
     push = parse_push(_payload(), org_id="acme-corp")
     assert push is not None
-    assert (push.commit_shas, push.commit_coverage) == ([], "unknown")
+    assert (push.commit_shas, push.commit_coverage) == ([push.after_sha], "complete")
     assert push.declared_commit_count is None
 
 
@@ -123,3 +123,23 @@ def test_parsed_push_stores_and_redelivery_collapses(postgres_store) -> None:
     assert store.store_push(first) is True
     assert store.store_push(redelivered) is False  # uq_pushes_natural collapse
     assert store.read_pushes("acme-corp") == [first]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"commits": None},
+        {"commits": {}},
+        {"commits": [{"id": "a" * 40}, None, {"id": 123}]},
+        {"commits": [{"id": "a" * 40}], "size": True},
+        {"commits": [{"id": "a" * 40}], "size": 0},
+        {"commits": [{"id": "a" * 40}] * 2},
+        {"commits": [{"id": "0" * 40}]},
+    ],
+)
+def test_absent_or_malformed_lists_cannot_prove_coverage(changes):
+    payload = _payload()
+    payload.pop("commits")
+    push = parse_push(payload | changes, org_id="acme")
+    assert push and push.commit_coverage != "complete"

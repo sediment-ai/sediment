@@ -425,6 +425,9 @@ def _transform_message(
             updates = {
                 "name": audit.text(f"{path}/name", part.name),
                 "arguments": audit.json(f"{path}/arguments", part.arguments, known),
+                "arguments_raw": audit.json(
+                    f"{path}/arguments_raw", part.arguments_raw, known
+                ),
             }
         else:
             updates = {"result": audit.json(f"{path}/result", part.result, known)}
@@ -449,7 +452,9 @@ def _redact_clone_url(value: str, counts: Counter[TransformationReason]) -> str:
 
 def _transform_inference_call(fact: InferenceCall, audit: _Audit) -> dict[str, object]:
     tool_values = (
-        part.arguments if isinstance(part, ToolCallPart) else part.result
+        (part.arguments if part.arguments is not None else part.arguments_raw)
+        if isinstance(part, ToolCallPart)
+        else part.result
         for message in (*fact.input_messages, *fact.output_messages)
         for part in message.parts
         if isinstance(part, (ToolCallPart, ToolCallResponsePart))
@@ -529,7 +534,7 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
                 "observed_file_text",
             )
         elif isinstance(fact, RejectedEdit):
-            fields = ("proposed",)
+            fields = ("proposed", "removed_text", "context_before", "context_after")
         for name in fields:
             if (value := getattr(fact, name)) is not None:
                 updates[name] = audit.text(f"/{name}", value, _redact_text)
