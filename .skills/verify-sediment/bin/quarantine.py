@@ -150,7 +150,7 @@ def training_inputs(home, client, credentials, keys, calls, log, org):
         client,
         credentials,
         json.dumps(dict(schema_version=1, events=events)).encode(),
-        {"stored": 4, "duplicates": 0, "skipped": {}},
+        {"stored": 4, "duplicates": 0, "skipped": {}, "retryable_skips": 0},
         log,
     )
 

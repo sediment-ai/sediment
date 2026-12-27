@@ -481,6 +481,7 @@ def _events_ack(did: str, data: dict[str, object]) -> Disposition:
     retryable = data.get("retryable_skips", 1)
     _require(len(data) == 3 + ("retryable_skips" in data))
     skips = data["skipped"]
+    _require("retryable_skips" not in data or isinstance(skips, dict))
     counts = list(skips.values()) if isinstance(skips, dict) else [skips]
     totals = [data["stored"], data["duplicates"], retryable, *counts]
     _require(all(type(n) is int and n >= 0 for n in totals))

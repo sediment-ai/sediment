@@ -2,9 +2,10 @@
 """Best-effort Session-end and edit snapshot hooks for Claude Code, Codex and pi.
 
 Only an explicit SEDIMENT_EVENTS_ENDPOINT enables extraction. Never fall back to
-a generic telemetry collector. Send only authored edits, observations of those
-files, refused proposals and retry metadata. Prompts, tool results, correction
-text and the transcript itself stay local. Scoring belongs to Derivations.
+a generic telemetry collector. Send only authored edits, the text they removed,
+bounded text around a located deletion, observations of those files, refused
+proposals and retry metadata. Prompts, tool results, correction text and the
+transcript itself stay local. Scoring belongs to Derivations.
 """
 
 from __future__ import annotations
@@ -239,12 +240,10 @@ def _deletion_evidence(hunks: list[list[str]], *spans: str) -> dict[str, str]:
         before, found, after = old.partition(span)
         if not found or old.count(span) != 1 or before + after != new:
             continue
-        before = before.encode("utf-8", "replace")[-MAX_CONTEXT_BYTES:].decode(
-            "utf-8", "ignore"
-        )
-        after = after.encode("utf-8", "replace")[:MAX_CONTEXT_BYTES].decode(
-            "utf-8", "ignore"
-        )
+        # Cutting inside a character drops that character.
+        tail = before.encode("utf-8", "surrogatepass")[-MAX_CONTEXT_BYTES:]
+        head = after.encode("utf-8", "surrogatepass")[:MAX_CONTEXT_BYTES]
+        before, after = tail.decode("utf-8", "ignore"), head.decode("utf-8", "ignore")
         # A patch never says whether an empty side is the edge of the file.
         sides = {"context_before": before, "context_after": after}
         evidence = {name: text for name, text in sides.items() if text}

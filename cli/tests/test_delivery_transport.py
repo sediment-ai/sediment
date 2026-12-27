@@ -1745,6 +1745,11 @@ def test_events_channel_normalizes_origin_and_events_path(
             "events_rejected",
         ),
         (
+            b'{"stored":0,"duplicates":0,"skipped":1,"retryable_skips":0}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
             b'{"stored":0,"duplicates":0,"skipped":{"unsupported_kind":1,"invalid_event":1},"retryable_skips":1}',
             "pending",
             "events_skipped",

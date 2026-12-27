@@ -1004,8 +1004,7 @@ def test_client_only_credentials_enroll_every_buffered_hook(enrollment, tmp_path
         "postToolUse"
     ]
     result = subprocess.run(
-        hook["command"],
-        shell=True,
+        ["sh", "-c", hook["command"]],
         check=True,
         input=json.dumps(write),
         cwd=repo,

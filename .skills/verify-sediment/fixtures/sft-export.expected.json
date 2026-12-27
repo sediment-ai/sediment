@@ -47,6 +47,7 @@
   "events": {
     "stored": 4,
     "duplicates": 0,
-    "skipped": {}
+    "skipped": {},
+    "retryable_skips": 0
   }
 }

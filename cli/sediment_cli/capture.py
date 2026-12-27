@@ -257,6 +257,11 @@ class Agent:
     def label(self) -> str:
         return f"{self.name} {_EVENTS[self.event][0]}"
 
+    @property
+    def hook(self) -> str:
+        """The settings key that holds this entry."""
+        return "PostToolUse" if self.event == "PostSnapshot" else self.event
+
     def apply(self, data: Config, action: Action, env: bool = True) -> bool:
         if self.name == "pi":
             shim = next((str(p) for p in _PI_PATHS if (p / "index.ts").is_file()), None)
@@ -276,8 +281,7 @@ class Agent:
             for blocks in (v for v in hooks.values() if isinstance(v, list)):
                 blocks[:] = filter(_keep, blocks)
             return bool(hooks)
-        event = "PostToolUse" if self.event == "PostSnapshot" else self.event
-        blocks = _LIST.validate_python(hooks.get(event, []))
+        blocks = _LIST.validate_python(hooks.get(self.hook, []))
         groups = (b.get("hooks") for b in blocks if isinstance(b, dict))
         owned = [h for g in groups if isinstance(g, list) for h in g if _is_our_hook(h)]
         args = _EVENTS[self.event][1] + self.name
@@ -292,7 +296,7 @@ class Agent:
         if not ours:
             entry = dict(type="command", command=command)
             match = {"matcher": self.matcher} if self.matcher else {}
-            hooks[event] = [*blocks, {**match, "hooks": [entry]}]
+            hooks[self.hook] = [*blocks, {**match, "hooks": [entry]}]
         for h in ours:
             h["command"] = command
         return bool(ours)
@@ -973,7 +977,7 @@ def _enroll(agents: bool, env: bool, user: str | None, transcripts: bool) -> str
         if not managed:
             print(f"Set {_ENDPOINT} and {_INGEST}. For pi, set {_PI}=1.")
         for spec in specs[4:]:
-            print(f"{spec.label} ({spec.event}): {spec.edit()}")
+            print(f"{spec.label} ({spec.hook}): {spec.edit()}")
     return directory
 
 

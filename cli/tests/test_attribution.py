@@ -3472,7 +3472,8 @@ def test_transcripts_flag_installs_snapshot_hook(tmp_path: Path) -> None:
 
     result = run_cli(["install", str(repo), "--transcripts"], cwd=repo, extra_env=env)
     assert result.returncode == 0
-    assert "snapshot hook (PreToolUse): added" in result.stdout
+    assert "claude-code snapshot hook (PreToolUse): added" in result.stdout
+    assert "post-edit snapshot hook (PostToolUse): added" in result.stdout
     settings = json.loads((home / ".claude" / "settings.json").read_text())
     [block] = settings["hooks"]["PreToolUse"]
     [hook] = block["hooks"]

@@ -1,5 +1,5 @@
 {
-  "ingest": {"stored": 1, "duplicates": 0, "skipped": {}},
+  "ingest": {"stored": 1, "duplicates": 0, "skipped": {}, "retryable_skips": 0},
   "facts": {
     "developer_decisions": {"total": 1, "visible": 1},
     "inference_calls": {"total": 0, "visible": 0}
