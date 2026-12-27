@@ -81,7 +81,7 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v9. Rebuild older bundles from Facts.
+Use bundle v10. Rebuild older bundles from Facts.
 The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.
@@ -100,7 +100,7 @@ resolved workflow failure vetoes either recipe.
 
 | Recipe | Eligibility |
 | --- | --- |
-| `sft_curated` | Explicit human acceptance or an accepted edit with at least 80% retention |
+| `sft_curated` | Explicit human acceptance or an applied edit with at least 80% [derived retention](../operate/measure-agent-work.md#interpret-edit-retention) |
 | `sft_verified` | A clean resolved CI pass |
 
 SFT exports one response per eligible Inference call.

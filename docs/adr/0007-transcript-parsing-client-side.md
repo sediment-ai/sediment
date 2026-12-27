@@ -68,10 +68,26 @@ within one credential and Session. A shell decision needs a standalone
 apply_patch heredoc as evidence. An unfamiliar decision source supplies no
 verdict. Capture counts the record as untranslated.
 
-A Developer decision carries no score. `derive_edit_retention` returns one
-`EditRetention` for each scored decision, with the source and observation IDs. A
-vendor score stands because Sediment can't recompute it. When a vendor reports
-several scores for one edit, the lowest one stands.
+### Derive retention from visible snapshots
+
+At the receipt cutoff and Quarantine revision, group visible readings by
+tenant, Session, harness, typed call reference, normalized path and part.
+Use the greatest known `observed_at`. If no reading is dated, compare all
+readings. Incompatible ties have no winner. Equivalent readings share a
+score and use the smallest observation ID as their representative.
+
+Scorer v2 uses directional four-gram containment for nonempty additions.
+For deletions, compare the joined context with the same context around
+the removed text. Require complete context and a unique match or an exact
+whole-file state. An empty Write matches only an empty observation.
+Fate Policy v3 counts unknown parts. Only a complete set of scored parts
+can supply the mean for a Developer decision.
+
+`derive_edit_retention_result` exposes separate derived and vendor scores,
+the visible observation IDs, the selected ID per part and the scorer and
+Quarantine versions. A vendor's lowest qualifying measurement remains
+available for comparison. Only derived scores reach `edit_retentions`.
+A Developer decision carries no score.
 
 The consent posture is parity, not expansion: the original text is already
 captured as the completion at the gateway, and the session-end file state is

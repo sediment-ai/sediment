@@ -1,20 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Edit retention — a pure Derivation over EditObservation and
-VendorRetentionObservation Facts (ADR 0007).
-
-The client ships ``applied_text`` and ``observed_file_text`` as an
-:class:`EditObservation` fact; the edit retention score is computed here, at
-read time, by a caller-supplied
-scorer — so the metric stays a re-derivable policy choice, never frozen into
-captured facts (ADR 0001). The chosen scorer is ``four_gram_containment``
-(``survival_scoring`` — containment-shaped, per the contract below); it plugs
-in as the ``scorer`` argument.
-
-Nothing is persisted, and no Fact is copied to hold a score. A vendor's own
-score stands for the edits that it measured, because Sediment can't recompute
-it. An edit with several observations is scored on its latest one.
-"""
+"""Derive retention and Fate from visible edit parts, independently of vendor telemetry."""
 
 from __future__ import annotations
 
@@ -25,7 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal, TypeVar
+from typing import Literal, NamedTuple
 
 from sediment_core import (
     AgentHarness,
@@ -33,7 +18,6 @@ from sediment_core import (
     CallRefKind,
     DeveloperDecision,
     EditObservation,
-    EditOperation,
     NonEmptyId,
     OrgId,
     VendorRetentionMetric,
@@ -41,6 +25,7 @@ from sediment_core import (
 )
 
 from .provenance import Provenance
+from .survival_scoring import RETENTION_SCORER_VERSION, score_edit
 
 logger = logging.getLogger("sediment.derive.survival")
 
@@ -59,8 +44,8 @@ class FatePolicy:
 
     deleted_max: float = 0.1
     unmodified_min: float = 0.9
-    # Version 2 scores the latest of an edit's observations.
-    policy_version: str = "2"
+    # Version 3 declines conflicting readings and scores supported deletions.
+    policy_version: str = "3"
 
     def __post_init__(self) -> None:
         for name in ("deleted_max", "unmodified_min"):
@@ -94,46 +79,172 @@ class Fate:
     provenance: Provenance
 
 
-FateSkipReason = Literal["scorer_error", "invalid_score", "unsupported_operation"]
+FateSkipReason = Literal[
+    "scorer_error", "invalid_score", "ambiguous_snapshot", "unknown_edit"
+]
+type _CallKey = tuple[OrgId, AgentHarness, CallRef]
+type _FileKey = tuple[OrgId, AgentHarness, str, str]
+type _Scorer = Callable[[str, str], float]
+
+
+def _edit_path_key(path: str) -> str:
+    """Normalize separators and dot components without resolving symlinks."""
+    path = path.replace("\\", "/")
+    prefix = "/" if path.startswith("/") else ""
+    return prefix + "/".join(part for part in path.split("/") if part not in ("", "."))
+
+
+def _absolute(path: str) -> bool:
+    return path.startswith("/") or path[1:3] == ":/"
+
+
+def _file_key(item: EditObservation, path: str) -> _FileKey:
+    return item.org_id, item.agent_harness, item.session_id, path
+
+
+def _path_aliases(items: list[EditObservation]) -> dict[_FileKey, str]:
+    """Only resolve a relative name against a unique absolute path in its Session."""
+    relative: set[_FileKey] = set()
+    absolute: set[_FileKey] = set()
+    for item in items:
+        path = _edit_path_key(item.file_path)
+        (absolute if _absolute(path) else relative).add(_file_key(item, path))
+    aliases: dict[_FileKey, str] = {}
+    if relative:
+        for org, harness, session, path in absolute:
+            for i, char in enumerate(path):
+                if char == "/":
+                    key = (org, harness, session, path[i + 1 :])
+                    if key in relative:
+                        previous = aliases.setdefault(key, path)
+                        if previous != path:
+                            aliases[key] = key[-1]
+    return aliases
+
+
+class EditPartKey(NamedTuple):
+    org_id: OrgId
+    agent_harness: AgentHarness
+    call_ref: CallRef
+    file_path: str
+    edit_part_index: int | None
+
+
+@dataclass(frozen=True)
+class SnapshotAudit:
+    """Visible and selected source IDs for one part, without captured content."""
+
+    key: EditPartKey
+    observation_ids: tuple[NonEmptyId, ...]
+    selected_id: NonEmptyId | None
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    """One visible part, including every reading and any unresolved latest tie."""
+
+    key: EditPartKey
+    observation_ids: tuple[NonEmptyId, ...]
+    latest: tuple[EditObservation, ...]
+    selected: EditObservation | None
+
+    def audit(self) -> SnapshotAudit:
+        return SnapshotAudit(
+            self.key,
+            self.observation_ids,
+            self.selected.observation_id if self.selected is not None else None,
+        )
+
+
+def _same_reading(a: EditObservation, b: EditObservation) -> bool:
+    """Compare only evidence used for scoring or the external window."""
+    return (
+        a.occurred_at.astimezone(UTC) == b.occurred_at.astimezone(UTC)
+        and a.tool_name == b.tool_name
+        and a.operation == b.operation
+        and a.applied_text == b.applied_text
+        and a.removed_text == b.removed_text
+        and a.observed_file_text == b.observed_file_text
+        and a.context_before == b.context_before
+        and a.context_after == b.context_after
+        and a.context_coverage == b.context_coverage
+        and a.external_lines_added == b.external_lines_added
+        and a.external_lines_removed == b.external_lines_removed
+        and a.ingest_transformations == b.ingest_transformations
+    )
+
+
+def _instant(item: EditObservation) -> tuple[bool, datetime]:
+    observed = item.observed_at or datetime.min.replace(tzinfo=UTC)
+    return item.observed_at is not None, observed.astimezone(UTC)
+
+
+def _snapshots(observations: Iterable[EditObservation]) -> list[_Snapshot]:
+    """Receipts and Quarantine determine input visibility. Only source time orders it."""
+    items = list(observations)
+    aliases = _path_aliases(items)
+    groups: dict[EditPartKey, list[EditObservation]] = defaultdict(list)
+    for item in items:
+        path = _edit_path_key(item.file_path)
+        path = aliases.get(_file_key(item, path), path)
+        key = EditPartKey(
+            item.org_id, item.agent_harness, item.call_ref, path, item.edit_part_index
+        )
+        groups[key].append(item)
+
+    snapshots = []
+    for key, readings in groups.items():
+        newest = max(map(_instant, readings))
+        latest = tuple(
+            sorted(
+                (item for item in readings if _instant(item) == newest),
+                key=lambda item: item.observation_id,
+            )
+        )
+        ids = tuple(sorted({item.observation_id for item in readings}))
+        first = latest[0]
+        compatible = all(_same_reading(first, other) for other in latest[1:])
+        snapshots.append(_Snapshot(key, ids, latest, first if compatible else None))
+    return sorted(
+        snapshots,
+        key=lambda part: (
+            part.key[:-1],
+            -1 if part.key.edit_part_index is None else part.key.edit_part_index,
+        ),
+    )
 
 
 def latest_snapshots(observations: Iterable[EditObservation]) -> list[EditObservation]:
-    """Keep the last observation of each edit part, in the supplied order.
+    """Return compatible latest observations, excluding unresolved ties."""
+    return [
+        item for part in _snapshots(observations) if (item := part.selected) is not None
+    ]
 
-    ``observed_at`` decides, never receipt order. An observation without one
-    says only that it happened, so any dated observation supersedes it. The
-    Fact ID breaks a tie.
-    """
-    observations = list(observations)
-    latest: dict[tuple, tuple[bool, datetime, str]] = {}
 
-    def part(item: EditObservation) -> tuple:
-        return (
-            item.org_id,
-            item.agent_harness,
-            item.call_ref,
-            item.file_path,
-            item.edit_part_index,
-        )
-
-    def order(item: EditObservation) -> tuple[bool, datetime, str]:
-        observed = item.observed_at or datetime.min.replace(tzinfo=UTC)
-        return (
-            item.observed_at is not None,
-            observed.astimezone(UTC),
-            item.observation_id,
-        )
-
-    for item in observations:
-        key = part(item)
-        latest[key] = max(latest.get(key, order(item)), order(item))
-    seen: set[str] = set()
-    selected: list[EditObservation] = []
-    for item in observations:
-        if order(item) == latest[part(item)] and item.observation_id not in seen:
-            seen.add(item.observation_id)
-            selected.append(item)
-    return selected
+def _score(part: _Snapshot, scorer: _Scorer, skipped: Counter[str]) -> float | None:
+    item = part.selected
+    if item is None:
+        skipped["ambiguous_snapshot"] += 1
+        return None
+    extra = {"org_id": item.org_id, "observation_id": item.observation_id}
+    try:
+        score = score_edit(item, scorer)
+    except Exception:
+        skipped["scorer_error"] += 1
+        logger.warning("edit_retention_scorer_error", extra=extra, exc_info=True)
+        return None
+    if score is None:
+        skipped["unknown_edit"] += 1
+        return None
+    if (
+        not isinstance(score, (int, float))
+        or isinstance(score, bool)
+        or not math.isfinite(score)
+    ):
+        skipped["invalid_score"] += 1
+        logger.warning("edit_retention_invalid_score", extra=extra)
+        return None
+    return max(0.0, min(1.0, float(score)))
 
 
 @dataclass
@@ -182,68 +293,20 @@ def derive_fate_result(
         quarantine_revision=quarantine_revision,
     )
     result = FateResult(provenance=provenance)
-    observations = latest_snapshots(observations)
-    external_totals = external_lines_after(observations)
-
-    for observation in observations:
-        if observation.operation is EditOperation.DELETE:
-            result.skipped["unsupported_operation"] += 1
-            logger.warning(
-                "fate_unsupported_operation",
-                extra={
-                    "org_id": observation.org_id,
-                    "observation_id": observation.observation_id,
-                    "operation": observation.operation.value,
-                },
-            )
+    parts = _snapshots(observations)
+    external_totals = _external_totals(parts)
+    for part in parts:
+        score = _score(part, scorer, result.skipped)
+        observation = part.selected
+        if score is None or observation is None:
             continue
-        try:
-            raw_score = scorer(
-                observation.applied_text,
-                observation.observed_file_text,
-            )
-        except Exception:
-            result.skipped["scorer_error"] += 1
-            logger.warning(
-                "fate_scorer_error",
-                extra={
-                    "org_id": observation.org_id,
-                    "observation_id": observation.observation_id,
-                },
-                exc_info=True,
-            )
-            continue
-
-        if (
-            not isinstance(raw_score, int | float)
-            or isinstance(raw_score, bool)
-            or not math.isfinite(raw_score)
-        ):
-            result.skipped["invalid_score"] += 1
-            logger.warning(
-                "fate_scorer_invalid_score",
-                extra={
-                    "org_id": observation.org_id,
-                    "observation_id": observation.observation_id,
-                },
-            )
-            continue
-
-        score = max(0.0, min(1.0, float(raw_score)))
         if score <= policy.deleted_max:
             fate = EditFate.DELETED
         elif score >= policy.unmodified_min:
             fate = EditFate.UNMODIFIED
         else:
             fate = EditFate.PARTIALLY_MODIFIED
-        totals = external_totals.get(
-            (
-                observation.org_id,
-                observation.agent_harness,
-                observation.call_ref,
-                observation.file_path,
-            )
-        )
+        totals = external_totals.get(part.key[:4])
         result.fates.append(
             Fate(
                 observation_id=observation.observation_id,
@@ -273,16 +336,6 @@ def derive_fate_result(
     return result
 
 
-def _timeline_slot_key(observation: EditObservation) -> tuple[CallRef, str]:
-    """One external-delta window per tool call per file.
-
-    MultiEdit parts share a call reference and ``file_path`` and one PreToolUse
-    window; collapsing them prevents the same counts from tiling the file
-    timeline more than once.
-    """
-    return (observation.call_ref, observation.file_path)
-
-
 def _participates_in_external_timeline(observation: EditObservation) -> bool:
     """NotebookEdit, and MultiEdit without counts, never open or close a window."""
     tool_name = observation.tool_name
@@ -299,162 +352,73 @@ def _participates_in_external_timeline(observation: EditObservation) -> bool:
     )
 
 
-def _file_timeline(observations: list[EditObservation]) -> list[EditObservation]:
-    """Keep-first deterministic representative per call and file, preferring counts."""
-    ordered = sorted(
-        observations,
-        key=lambda o: (
-            o.occurred_at.astimezone(UTC),
-            o.call_ref,
-            -1 if o.edit_part_index is None else o.edit_part_index,
-            o.observation_id,
-        ),
-    )
-    representatives: dict[tuple[CallRef, str], EditObservation] = {}
-    for observation in ordered:
-        if not _participates_in_external_timeline(observation):
-            continue
-        key = _timeline_slot_key(observation)
-        existing = representatives.get(key)
-        if existing is None:
-            representatives[key] = observation
-            continue
-        existing_covered = (
-            existing.external_lines_added is not None
-            and existing.external_lines_removed is not None
-        )
-        incoming_covered = (
-            observation.external_lines_added is not None
-            and observation.external_lines_removed is not None
-        )
-        if not existing_covered and incoming_covered:
-            representatives[key] = observation
-    return sorted(
-        representatives.values(),
-        key=lambda o: (
-            o.occurred_at.astimezone(UTC),
-            o.call_ref,
-            -1 if o.edit_part_index is None else o.edit_part_index,
-            o.observation_id,
-        ),
-    )
+type _WindowKey = tuple[OrgId, AgentHarness, CallRef, str]
 
 
 def external_lines_after(
     observations: list[EditObservation],
-) -> dict[tuple[str, str, CallRef, str], tuple[int, int]]:
-    """Lines changed by something other than the agent, per edit, from that
-    edit to session end.
-
-    Keyed by ``(org_id, agent_harness, call_ref, file_path)``. Each :class:`EditObservation` carries the counts for its
-    *own* window, which closes at the agent's next edit of that file. A pair's
-    ``edit_retention_score``, though, is measured against the file at session end,
-    so what bears on it is every window from that edit onward: this sums
-    them per file. MultiEdit parts share one window under the same
-    call and file and collapse to one timeline slot before the sum.
-    NotebookEdit observations, and MultiEdit observations that shipped without
-    counts, are omitted from the timeline so they never hole Edit/Write windows
-    on the same path.
-
-    A drop with lines here did not come from the agent revising itself —
-    that is the disambiguation the edit retention score cannot make alone. It does
-    *not* claim a human: a formatter, a linter, a watcher, or a rebase all
-    land in the same counts, and grading that is a policy question for the
-    consumer.
-
-    Coverage is all-or-nothing per tail: an entry appears only when every
-    window from the edit to session end carries counts. One unobserved
-    window in the chain and the total would understate by an unknown amount,
-    so it is omitted instead — absent, never a guessed sum (AGENTS.md).
-
-    Pure and order-independent: observations are ordered by
-    ``(occurred_at, call_ref, edit_part_index)``, never by ingest or read order
-    (ADR 0001, non-negotiable rule 2).
-    """
-    by_file: dict[tuple[str, str, str, str], list[EditObservation]] = defaultdict(list)
-    for o in latest_snapshots(observations):
-        by_file[(o.org_id, o.agent_harness, o.session_id, o.file_path)].append(o)
-    out: dict[tuple[str, str, CallRef, str], tuple[int, int]] = {}
-    for group in by_file.values():
-        ordered = _file_timeline(group)
-        added = removed = 0
-        covered = True
-        # Walk the tail backwards: each edit's total is its own window plus
-        # everything after it, and coverage fails forward from the first gap.
-        for o in reversed(ordered):
-            if o.external_lines_added is None or o.external_lines_removed is None:
-                covered = False
-                continue
-            if not covered:
-                continue
-            added += o.external_lines_added
-            removed += o.external_lines_removed
-            out[(o.org_id, o.agent_harness, o.call_ref, o.file_path)] = added, removed
-    return out
+) -> dict[_WindowKey, tuple[int, int]]:
+    """Sum covered external windows from each call to Session end, once per file."""
+    return _external_totals(_snapshots(observations))
 
 
-def _edit_path_key(path: str) -> str:
-    """Slash-normalize a path so Windows and POSIX spellings compare equal."""
-    return path.replace("\\", "/")
+def external_windows(observations: Iterable[EditObservation]) -> list[EditObservation]:
+    """One representative per covered or uncovered file window, for reporting."""
+    return list(_windows(_snapshots(observations)).values())
 
 
-def _edit_paths_equal(left: str, right: str) -> bool:
-    """True when paths are equal after slash normalization."""
-    return bool(left) and bool(right) and _edit_path_key(left) == _edit_path_key(right)
+def _windows(parts: list[_Snapshot]) -> dict[_WindowKey, EditObservation]:
+    """MultiEdit shares a window. Prefer the first covered part, in part order."""
+    windows: dict[_WindowKey, EditObservation] = {}
+    for part in parts:
+        item = part.selected
+        if item is None or not _participates_in_external_timeline(item):
+            continue
+        key = part.key[:4]
+        previous = windows.get(key)
+        if previous is None or (
+            (
+                previous.external_lines_added is None
+                or previous.external_lines_removed is None
+            )
+            and item.external_lines_added is not None
+            and item.external_lines_removed is not None
+        ):
+            windows[key] = item
+    return windows
 
 
-def _edit_paths_match(left: str, right: str) -> bool:
-    """True when two edit paths name the same file under absolute/relative forms.
+def _external_totals(parts: list[_Snapshot]) -> dict[_WindowKey, tuple[int, int]]:
+    # A conflicting window is a coverage gap. Never bridge it by dropping the part.
+    gaps: dict[_FileKey, tuple[datetime, CallRef]] = {}
+    for part in parts:
+        if part.selected is None:
+            for item in part.latest:
+                if _participates_in_external_timeline(item):
+                    key = _file_key(item, part.key.file_path)
+                    instant = item.occurred_at.astimezone(UTC), item.call_ref
+                    gaps[key] = max(gaps.get(key, instant), instant)
 
-    Codex decisions carry the relative V4A marker path; SessionEnd observations
-    often resolve that path against the Session cwd. Slash-normalized equality
-    covers Claude Code, pi, and Windows separators; a trailing path-component
-    match covers Codex absolute vs relative spellings.
-    """
-    if not left or not right:
-        return False
-    a = _edit_path_key(left)
-    b = _edit_path_key(right)
-    if a == b:
-        return True
-    return a.endswith("/" + b) or b.endswith("/" + a)
-
-
-_EditFactT = TypeVar("_EditFactT", EditObservation, VendorRetentionObservation)
-
-
-def _observations_for_decision(
-    candidates: list[_EditFactT],
-    decision_path: str | None,
-    sibling_paths: frozenset[str],
-) -> list[_EditFactT]:
-    """All observations that join a decision under one call reference and path.
-
-    Path selection prefers slash-normalized equality, then the most-specific
-    trailing-path match among sibling decision paths. MultiEdit parts that
-    share the selected path all return so their scores can average.
-    """
-    if not candidates or decision_path is None:
-        return []
-    exact = [o for o in candidates if _edit_paths_equal(o.file_path, decision_path)]
-    if exact:
-        return exact
-
-    decision_key = _edit_path_key(decision_path)
-
-    def most_specific(obs_path: str) -> bool:
-        if not _edit_paths_match(obs_path, decision_path):
-            return False
-        for sibling in sibling_paths:
-            if _edit_paths_equal(sibling, decision_path):
-                continue
-            if _edit_paths_match(obs_path, sibling) and len(
-                _edit_path_key(sibling)
-            ) > len(decision_key):
-                return False
-        return True
-
-    return [o for o in candidates if most_specific(o.file_path)]
+    totals: dict[_WindowKey, tuple[int, int]] = {}
+    tails: dict[_FileKey, tuple[int, int]] = {}
+    for window, item in sorted(
+        _windows(parts).items(),
+        key=lambda pair: (pair[1].occurred_at.astimezone(UTC), pair[1].call_ref),
+        reverse=True,
+    ):
+        key = _file_key(item, window[-1])
+        instant = item.occurred_at.astimezone(UTC), item.call_ref
+        if key in gaps and instant <= gaps[key]:
+            continue
+        if item.external_lines_added is None or item.external_lines_removed is None:
+            gaps[key] = instant
+            continue
+        added, removed = tails.get(key, (0, 0))
+        tails[key] = totals[window] = (
+            added + item.external_lines_added,
+            removed + item.external_lines_removed,
+        )
+    return totals
 
 
 RetentionSource = Literal["edit_observation", "vendor_retention"]
@@ -493,93 +457,139 @@ def _vendor_score(
     )
 
 
-def _transcript_score(
-    observations: list[EditObservation], scorer: Callable[[str, str], float]
-) -> tuple[float, tuple[str, ...]] | None:
-    """Average the finite part scores, or None when no part has one."""
-    scores: list[float] = []
-    ids: list[str] = []
-    for item in observations:
-        if item.operation is EditOperation.DELETE:
-            continue
-        score = scorer(item.applied_text, item.observed_file_text)
-        if (
-            not isinstance(score, (int, float))
-            or isinstance(score, bool)
-            or not math.isfinite(score)
-        ):
-            logger.warning(
-                "edit_retention_scorer_non_finite",
-                extra={"org_id": item.org_id, "observation_id": item.observation_id},
+@dataclass(frozen=True)
+class EditRetentionResult:
+    """Separate derived scores, vendor measurements and the visible snapshot audit."""
+
+    derived: dict[NonEmptyId, EditRetention]
+    vendor: dict[NonEmptyId, EditRetention]
+    snapshots: tuple[SnapshotAudit, ...]
+    skipped: Counter[str]
+    unmatched_decisions: int
+    provenance: Provenance
+
+
+def _match_path(path: str, candidates: set[str]) -> str | None:
+    if path in candidates:
+        return path
+    if _absolute(path):
+        return max(
+            (
+                name
+                for name in candidates
+                if not _absolute(name) and path.endswith("/" + name)
+            ),
+            key=len,
+            default=None,
+        )
+    matches = [
+        name for name in candidates if _absolute(name) and name.endswith("/" + path)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _decision_path(path: str, siblings: set[str], files: set[str]) -> str | None:
+    # Require the match in both directions. A basename cannot also claim a
+    # sibling's more specific path, or pool observations from two directories.
+    match = _match_path(path, files)
+    return match if match and _match_path(match, siblings) == path else None
+
+
+def derive_edit_retention_result(
+    decisions: Iterable[DeveloperDecision],
+    observations: Iterable[EditObservation],
+    scorer: _Scorer,
+    vendor_observations: Iterable[VendorRetentionObservation] = (),
+    *,
+    quarantine_revision: int = 0,
+) -> EditRetentionResult:
+    """Score already visible Facts once per part. Never average a partial decision."""
+    parts = _snapshots(observations)
+    skipped: Counter[str] = Counter()
+    by_call: dict[_CallKey, dict[str, list[_Snapshot]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    vendors: dict[_CallKey, dict[str, list[VendorRetentionObservation]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for part in parts:
+        by_call[part.key[:3]][part.key.file_path].append(part)
+    for item in vendor_observations:
+        vendors[item.org_id, item.agent_harness, item.call_ref][
+            _edit_path_key(item.file_path)
+        ].append(item)
+
+    unmatched = 0
+    grouped: dict[_CallKey, dict[str, list[DeveloperDecision]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for decision in decisions:
+        if decision.call_ref is not None and decision.file_path:
+            key = decision.org_id, decision.agent_harness, decision.call_ref
+            grouped[key][_edit_path_key(decision.file_path)].append(decision)
+        elif decision.verdict_kind.applied:
+            unmatched += 1
+
+    derived: dict[str, EditRetention] = {}
+    vendor: dict[str, EditRetention] = {}
+    for key, paths in grouped.items():
+        siblings = set(paths)
+        files = by_call.get(key, {})
+        measurements = vendors.get(key, {})
+        names = set(files)
+        vendor_names = set(measurements)
+        for path, group in paths.items():
+            ids = [d.decision_id for d in group if d.verdict_kind.applied]
+            if not ids:
+                continue
+            vendor_path = _decision_path(path, siblings, vendor_names)
+            if vendor_path is not None and (
+                grade := _vendor_score(measurements[vendor_path])
+            ):
+                for identifier in ids:
+                    vendor[identifier] = EditRetention(
+                        identifier, grade[0], "vendor_retention", grade[1]
+                    )
+            matched = _decision_path(path, siblings, names)
+            if matched is None:
+                unmatched += len(ids)
+                continue
+            selected = files[matched]
+            scores = [_score(part, scorer, skipped) for part in selected]
+            if None in scores:
+                continue
+            # Part indices are zero based. A gap proves incomplete coverage.
+            if any(
+                part.key.edit_part_index not in (None, index)
+                for index, part in enumerate(selected)
+            ):
+                skipped["incomplete_parts"] += 1
+                continue
+            score = math.fsum(value for value in scores if value is not None) / len(
+                scores
             )
-            continue
-        scores.append(max(0.0, min(1.0, float(score))))
-        ids.append(item.observation_id)
-    return (sum(scores) / len(scores), tuple(sorted(set(ids)))) if scores else None
+            evidence = tuple(
+                sorted({oid for part in selected for oid in part.observation_ids})
+            )
+            for identifier in ids:
+                derived[identifier] = EditRetention(
+                    identifier, score, "edit_observation", evidence
+                )
+
+    return EditRetentionResult(
+        derived,
+        vendor,
+        tuple(part.audit() for part in parts),
+        skipped,
+        unmatched,
+        Provenance(RETENTION_SCORER_VERSION, quarantine_revision),
+    )
 
 
 def derive_edit_retention(
     decisions: Iterable[DeveloperDecision],
     observations: Iterable[EditObservation],
-    scorer: Callable[[str, str], float],
-    vendor_observations: Iterable[VendorRetentionObservation] = (),
+    scorer: _Scorer,
 ) -> dict[str, EditRetention]:
-    """Score each decision's edit, by decision ID, without changing any Fact.
-
-    Observations join on organization, Agent harness and typed call reference,
-    then on path: slash-normalized equality, else the most specific trailing
-    match (a relative patch path against an absolute transcript path). A lone
-    observation never attaches to an unmatched sibling decision. A decision
-    without a reference or a path gets no score.
-
-    A vendor's score stands. Otherwise ``scorer`` grades the latest observation
-    of each part, clamped to ``[0.0, 1.0]``, and the parts average.
-
-    Scorer contract (normative): ``applied_text`` is the tool's written text,
-    often a snippet, while ``observed_file_text`` is the whole file or the
-    addressed cell. The scorer must measure containment, never symmetric
-    distance: a normalized edit distance scores a perfectly surviving 300-byte
-    edit inside a 30 KB file at ~0.01.
-    """
-    type _Key = tuple[str, str, CallRef]
-
-    decisions = list(decisions)
-    by_call: dict[_Key, list[EditObservation]] = defaultdict(list)
-    for item in latest_snapshots(observations):
-        by_call[item.org_id, item.agent_harness, item.call_ref].append(item)
-    vendor_by_call: dict[_Key, list[VendorRetentionObservation]] = defaultdict(list)
-    for item in vendor_observations:
-        vendor_by_call[item.org_id, item.agent_harness, item.call_ref].append(item)
-    siblings: dict[_Key, set[str]] = defaultdict(set)
-    for decision in decisions:
-        if decision.call_ref is not None and decision.file_path is not None:
-            siblings[decision.org_id, decision.agent_harness, decision.call_ref].add(
-                decision.file_path
-            )
-
-    out: dict[str, EditRetention] = {}
-    for decision in decisions:
-        if decision.call_ref is None or not decision.verdict_kind.applied:
-            continue
-        key = (decision.org_id, decision.agent_harness, decision.call_ref)
-        paths = frozenset(siblings.get(key, ()))
-        source: RetentionSource = "vendor_retention"
-        scored = _vendor_score(
-            _observations_for_decision(
-                vendor_by_call.get(key, []), decision.file_path, paths
-            )
-        )
-        if scored is None:
-            source = "edit_observation"
-            scored = _transcript_score(
-                _observations_for_decision(
-                    by_call.get(key, []), decision.file_path, paths
-                ),
-                scorer,
-            )
-        if scored is not None:
-            score, ids = scored
-            out[decision.decision_id] = EditRetention(
-                decision.decision_id, score, source, ids
-            )
-    return out
+    """Return only derived decision scores. Use the result API for vendor measurements."""
+    return derive_edit_retention_result(decisions, observations, scorer).derived

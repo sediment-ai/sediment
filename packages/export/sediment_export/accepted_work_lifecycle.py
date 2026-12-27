@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from sediment_derive.abandonment import AbandonmentSkipReason
-from sediment_derive.survival import FateSkipReason, latest_snapshots
+from sediment_derive.survival import FateSkipReason, external_windows
 from sediment_derive.merge_retention import (
     MergeFileSkipReason,
     MergeMembershipReason,
@@ -181,7 +181,7 @@ class LifecycleReportPolicy:
     """Presentation policy for the lifecycle artifact."""
 
     example_session_limit: PositiveInt = 10
-    policy_version: str = "3"
+    policy_version: str = "4"
 
 
 @dataclass(frozen=True)
@@ -431,7 +431,7 @@ def _retention_summary(summary: object) -> LifecycleRetentionScoreSummary:
 class _LifecycleCohort:
     calls: list[ReportInferenceCall]
     decisions: list[DeveloperDecision]
-    # The latest observation of each edit part.
+    # Preserve ties until Fate has counted them.
     observations: list[EditObservation]
     retries: list[RetryLinkage]
     pushes: list[Push]
@@ -467,8 +467,8 @@ def _load_lifecycle_cohort(
         return _LifecycleCohort(
             calls=calls,
             decisions=snapshot.read_decisions(org_id, captured_through=boundary),
-            observations=latest_snapshots(
-                snapshot.read_edit_observations(org_id, captured_through=boundary)
+            observations=snapshot.read_edit_observations(
+                org_id, captured_through=boundary, include_raw=False
             ),
             retries=snapshot.read_retry_linkages(org_id, captured_through=boundary),
             pushes=snapshot.read_pushes(org_id, captured_through=boundary),
@@ -496,7 +496,7 @@ def _load_lifecycle_cohort(
     return _LifecycleCohort(
         calls=shared.calls,
         decisions=shared.decisions,
-        observations=latest_snapshots(shared.observations),
+        observations=shared.observations,
         retries=snapshot.read_retry_linkages(
             org_id,
             captured_through=scope.as_of,
@@ -618,15 +618,16 @@ def _build_edit_retention_panel(
     example_limit: int,
 ) -> tuple[EditRetentionPanel, Counter[str], list[EditObservation]]:
     fate_counts = Counter(item.fate.value for item in fate.fates)
+    part_count = len(fate.fates) + sum(fate.skipped.values())
     known_external = [
         item
-        for item in observations
+        for item in external_windows(observations)
         if item.external_lines_added is not None
         and item.external_lines_removed is not None
     ]
     panel = EditRetentionPanel(
-        observations=len(observations),
-        eligible=len(observations),
+        observations=part_count,
+        eligible=part_count,
         derived_fates=len(fate.fates),
         unmodified=fate_counts["unmodified"],
         partially_modified=fate_counts["partially_modified"],
@@ -638,10 +639,10 @@ def _build_edit_retention_panel(
         external_lines_removed=sum(
             item.external_lines_removed or 0 for item in known_external
         ),
-        fate_rate=_rate(len(fate.fates), len(observations)),
+        fate_rate=_rate(len(fate.fates), part_count),
         skips=dict(sorted(fate.skipped.items())),
         coverage=LifecycleCoverage(
-            observed=len(observations),
+            observed=part_count,
             missing={"fate_unavailable": sum(fate.skipped.values())}
             if fate.skipped
             else {},

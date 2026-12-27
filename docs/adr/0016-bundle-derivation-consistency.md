@@ -49,6 +49,10 @@ v3 schema; identity records use the v1 `inference-call-identity` schema.
 Unchanged artifact shapes, implementation versions and recipe versions retain
 their versions.
 
+Bundle v10 records the edit retention scorer version independently of the
+Attributed completion Policy. Rebuild older bundles from visible Facts to
+exclude vendor measurements from derived retention.
+
 Bundle v9 retains gateway actor and upstream IDs, degradation counts and
 malformed tool arguments. Rebuild older bundles after fresh capture.
 

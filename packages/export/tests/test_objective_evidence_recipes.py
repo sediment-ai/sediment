@@ -12,12 +12,14 @@ from sediment_core import (
     CIProvider,
     CIResult,
     DeveloperDecision,
+    EditObservation,
     InteractionMode,
 )
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.recovery import RECOVERY_SKIP_REASONS
-from sediment_derive.survival import EditRetention
+from sediment_derive.survival import EditRetention, derive_edit_retention_result
+from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import (
     DPOPolicy,
     SFTPolicy,
@@ -455,3 +457,30 @@ def test_sft_recipe_jsonl_is_byte_deterministic_under_shuffled_input(tmp_path) -
         for projection, path in zip((first, repeated, shuffled), paths, strict=True):
             write_jsonl(sft_to_export_rows(projection.rows), path, split_enabled=False)
         assert len({path.read_bytes() for path in paths}) == 1
+
+
+def test_unknown_deletion_and_vendor_score_cannot_admit_curated_sft():
+    applied = _decision(True, explicit=False).model_copy(
+        update={"call_ref_kind": "tool_call", "call_ref_id": "edit"}
+    )
+    item = EditObservation(
+        org_id=ORG,
+        session_id=applied.session_id,
+        agent_harness=applied.agent_harness,
+        file_path="parser.py",
+        call_ref_kind="tool_call",
+        call_ref_id="edit",
+        occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+        operation="delete",
+        applied_text="",
+        removed_text="line",
+        observed_file_text="",
+    )
+    evidence = derive_edit_retention_result([applied], [item], four_gram_containment)
+    assert evidence.skipped == {"unknown_edit": 1}
+    vendor = EditRetention(applied.decision_id, 1.0, "vendor_retention", ("vendor",))
+    for scores in (tuple(evidence.derived.values()), (vendor,)):
+        row = replace(_attributed("edit", decisions=[applied]), edit_retentions=scores)
+        projection = project_sft([row], {"edit": _call("edit")})
+        assert not projection.rows
+        assert projection.skipped["no_eligibility_source"] == 1

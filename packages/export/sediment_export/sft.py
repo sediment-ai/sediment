@@ -248,6 +248,7 @@ def _eligibility_source(
     }
     if any(
         item.decision_id in applied
+        and item.retention_source == "edit_observation"
         and item.edit_retention_score >= SFT_CURATED_V1_STRONG_RETENTION_THRESHOLD
         for item in attributed_completion.edit_retentions
     ):

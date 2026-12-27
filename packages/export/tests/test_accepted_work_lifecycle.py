@@ -95,7 +95,7 @@ def test_call_ci_verdict_is_conservative_across_attributed_commits() -> None:
 
 def test_lifecycle_schema_excludes_captured_content() -> None:
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
     )
     serialized = json.dumps(schema, sort_keys=True)
     for forbidden in (
@@ -126,7 +126,7 @@ def test_empty_fact_snapshot_produces_a_complete_zero_report(
     assert all(component.rate is None for component in report.rework)
 
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
 
@@ -359,7 +359,7 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         postgres_store, MirrorManager(tmp_path / "mirrors"), "acme"
     )
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
     )
     validator = Draft202012Validator(schema)
     valid = lifecycle.lifecycle_report_payload(report)
@@ -880,10 +880,10 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
     assert report.accepted_work.accepted_calls == 0
     assert report.accepted_work.skips == {"unmatched_decision_call_ref": 1}
     assert report.accepted_work.coverage.missing == {"unmatched_decision_call_ref": 1}
-    assert report.policy.policy_version == "3"
+    assert report.policy.policy_version == "4"
     assert generate_accepted_work_lifecycle_report(first, mirrors, "acme") == report
     assert generate_accepted_work_lifecycle_report(shuffled, mirrors, "acme") == report
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v4.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))

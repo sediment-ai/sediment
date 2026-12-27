@@ -20,7 +20,7 @@ When the source says the event happened, or null when it doesn't say. _Avoid:_ f
 The aggregate root for developer Facts. The table holds only the organization and Session ID. Visible Facts determine whether a Session exists, its earliest and latest receipt times and its user. Multiple known users clear `user_id` and set `user_id_conflict` until the conflict leaves the visible evidence. _Avoid:_ treating `session_id` as an opaque string to thread through — it is an entity.
 
 ### Training bundle
-A frozen Derivation run for offline export. [Bundle v9](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities and evidence for the repositories it names.
+A frozen Derivation run for offline export. [Bundle v10](docs/adr/0030-scoped-training-evidence.md) declares complete selected Session identities and evidence for the repositories it names.
 
 ### Inference call (`InferenceCall`)
 One model exchange with ordered, typed input and output messages. `actor_kind` distinguishes a human from a fleet agent. Only `user_id` supplies a Session user. The fleet name stays in `agent_id`. _Avoid:_ "completion" for the Fact, "log", "trace", "request", "gateway event".
@@ -80,7 +80,7 @@ The platform's report of Session CPU and memory limits. _Avoid:_ "resource reque
 Who chose the allocation. Compare sources separately to limit selection bias. _Avoid:_ reading an `agent_request` difference as the effect of compute.
 
 ### Edit retention score (`EditRetention`, `edit_retention_score`)
-The derived fraction of applied text retained, from 0 to 1. A Vendor retention observation supplies it when one exists. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
+A score from 0 to 1 derived from the latest visible reading of each edit part. A deletion scores 1 when the removal held and 0 when the text returned at the same site. Unknown evidence leaves the score absent. Vendor measurements stay separate. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
 
 ### Fate (`Fate`, `EditFate`)
 A diagnostic classification of retention as `deleted`, `partially_modified`, or `unmodified`. _Avoid:_ treating Fate as a training label or interpreting external line changes as human changes.

@@ -15,6 +15,7 @@ from sediment_core import (
     CallRef,
     DeveloperDecision,
     EditObservation,
+    FactTable,
     InteractionMode,
     VendorRetentionObservation,
 )
@@ -26,9 +27,12 @@ from sediment_derive.survival import (
     FatePolicy,
     FateResult,
     derive_edit_retention,
+    derive_edit_retention_result,
     external_lines_after,
     latest_snapshots,
 )
+
+from sediment_derive.survival_scoring import four_gram_containment
 
 T0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC)
 
@@ -87,7 +91,7 @@ def test_fate_policy_defaults_are_versioned() -> None:
     assert FatePolicy() == FatePolicy(
         deleted_max=0.1,
         unmodified_min=0.9,
-        policy_version="2",
+        policy_version="3",
     )
 
 
@@ -142,7 +146,7 @@ def test_fate_thresholds_are_inclusive_and_scores_are_clamped() -> None:
         "o-high": (1.0, EditFate.UNMODIFIED),
     }
     assert result.skipped == Counter()
-    assert result.provenance == Provenance(policy_version="2", quarantine_revision=0)
+    assert result.provenance == Provenance(policy_version="3", quarantine_revision=0)
     assert (
         derive_fates(observations, lambda original, _final: float(original))
         == result.fates
@@ -295,7 +299,8 @@ class _Scored:
 
 def _scored(decisions, observations, scorer, vendor=()) -> list[_Scored]:
     before = [d.model_copy(deep=True) for d in decisions]
-    retention = derive_edit_retention(decisions, observations, scorer, vendor)
+    result = derive_edit_retention_result(decisions, observations, scorer, vendor)
+    retention = result.derived if observations else result.vendor
     assert decisions == before  # Facts never carry a score
     return [
         _Scored(
@@ -366,11 +371,14 @@ def test_no_match_passes_through() -> None:
     assert keyless.edit_retention_score is None
 
 
-def test_vendor_score_stands_over_a_derived_one() -> None:
+def test_vendor_and_derived_scores_have_independent_evidence() -> None:
     decision, vendor = _decision(), _vendor(score=0.4)
-    retention = derive_edit_retention(
-        [decision], [_outcome()], lambda o, f: 0.9, [vendor]
-    )[decision.decision_id]
+    result = derive_edit_retention_result(
+        [decision], [_outcome()], lambda o, f: 0.9, [vendor], quarantine_revision=7
+    )
+    assert result.provenance == Provenance("2", 7)
+    assert result.derived[decision.decision_id].edit_retention_score == 0.9
+    retention = result.vendor[decision.decision_id]
     assert retention.edit_retention_score == 0.4
     assert retention.retention_source == "vendor_retention"
     assert retention.observation_ids == (vendor.retention_observation_id,)
@@ -897,7 +905,6 @@ def test_latest_snapshot_uses_the_instant_across_a_repeated_hour():
 
 def test_delete_operation_skips_instead_of_scoring_unmodified(caplog) -> None:
     from sediment_core import EditOperation
-    from sediment_derive.survival_scoring import four_gram_containment
 
     deleted = _outcome(
         observation_id="obs-delete",
@@ -909,7 +916,7 @@ def test_delete_operation_skips_instead_of_scoring_unmodified(caplog) -> None:
     with caplog.at_level("WARNING", logger="sediment.derive.survival"):
         fate_result = derive_fate_result([deleted], four_gram_containment)
     assert fate_result.fates == []
-    assert fate_result.skipped == Counter({"unsupported_operation": 1})
+    assert fate_result.skipped == Counter({"unknown_edit": 1})
 
     decision = _decision(verdict_kind="implicit_apply")
     assert derive_edit_retention([decision], [deleted], four_gram_containment) == {}
@@ -938,3 +945,188 @@ def test_derive_edit_retention_skips_refused_decisions_and_bool_scores() -> None
     assert set(retained) == {"d-applied"}
     assert retained["d-applied"].observation_ids == ("obs-1",)
     assert derive_edit_retention([applied], [obs], lambda _a, _b: True) == {}
+
+
+def _removed(**overrides):
+    fields = dict(
+        operation="delete",
+        applied_text="",
+        removed_text="old\n",
+        context_before="start\n",
+        context_after="end\n",
+        context_coverage="complete",
+        tool_name="Edit",
+        observed_file_text="start\nend\n",
+        observed_at=T0,
+    )
+    return _outcome(**{**fields, **overrides})
+
+
+def test_visible_snapshots_replay_after_quarantine_and_release(postgres_store):
+    decision = _decision()
+    early = _removed(
+        observation_id="early",
+        captured_at=T0 + timedelta(minutes=3),
+        raw={"tool_name": "NotebookEdit"},
+        external_lines_added=2,
+        external_lines_removed=1,
+    )
+    restored = _removed(
+        observation_id="restored",
+        captured_at=T0 + timedelta(minutes=2),
+        observed_at=T0 + timedelta(minutes=1),
+        observed_file_text="start\nold\nend\n",
+        file_path=r"app\math.py",
+        external_lines_added=4,
+        external_lines_removed=3,
+    )
+    notebook = _window(
+        "notebook",
+        4,
+        30,
+        tool_name="NotebookEdit",
+        raw={"tool_name": "Edit"},
+        captured_at=T0 + timedelta(minutes=4),
+    )
+    for observation in (restored, early, notebook):
+        assert postgres_store.store_edit_observation(observation)
+
+    def check(expected_score, expected_ids, totals, cutoff=None):
+        with postgres_store.read_snapshot() as snapshot:
+            revision = snapshot.quarantine_revision("acme")
+            for raw in (True, False):
+                items = snapshot.read_edit_observations(
+                    "acme", include_raw=raw, captured_through=cutoff
+                )
+                if not raw:
+                    assert all(not item.raw for item in items)
+                result = derive_edit_retention_result(
+                    [decision],
+                    reversed(items),
+                    four_gram_containment,
+                    quarantine_revision=revision,
+                )
+                assert result.provenance.quarantine_revision == revision
+                if expected_score is None:
+                    assert not result.derived
+                    continue
+                score = result.derived[decision.decision_id]
+                assert score.observation_ids == expected_ids
+                assert score.edit_retention_score == expected_score
+                assert external_lines_after(items) == {_key("toolu-1"): totals}
+                fates = derive_fates(items, four_gram_containment)
+                [edit] = [item for item in fates if item.call_ref_id == "toolu-1"]
+                assert (edit.score, edit.external_lines_added) == (
+                    expected_score,
+                    totals[0],
+                )
+        return revision
+
+    check(None, (), (), T0)
+    check(0.0, ("restored",), (4, 3), restored.captured_at)
+    first = check(0.0, ("early", "restored"), (4, 3))
+    postgres_store.quarantine_fact(
+        "acme", FactTable.EDIT_OBSERVATIONS, "restored", reason="test"
+    )
+    hidden = check(1.0, ("early",), (2, 1))
+    postgres_store.release_fact(
+        "acme", FactTable.EDIT_OBSERVATIONS, "restored", reason="test"
+    )
+    assert first < hidden < check(0.0, ("early", "restored"), (4, 3))
+
+
+def test_conflicting_latest_tie_blocks_partial_average_and_external_tail():
+    first = _window("prior", -1, 3)
+    a = _removed(
+        edit_part_index=0,
+        tool_name="MultiEdit",
+        external_lines_added=2,
+        external_lines_removed=1,
+    )
+    b = _removed(
+        edit_part_index=0,
+        tool_name="MultiEdit",
+        external_lines_added=2,
+        external_lines_removed=1,
+        observed_file_text="start\nold\nend\n",
+    )
+    sibling = _window(
+        "toolu-1",
+        0,
+        2,
+        1,
+        tool_name="MultiEdit",
+        edit_part_index=1,
+        observed_file_text="a",
+    )
+    later = _window("later", 2, 1)
+    items = [first, a, b, sibling, later]
+    decision = _decision()
+    for order in (items, items[::-1]):
+        result = derive_edit_retention_result([decision], order, four_gram_containment)
+        assert result.skipped == {"ambiguous_snapshot": 1}
+        assert not result.derived
+        assert (
+            derive_fate_result(order, four_gram_containment).skipped == result.skipped
+        )
+        assert external_lines_after(order) == {_key("later"): (1, 0)}
+        assert set(
+            next(
+                p for p in result.snapshots if p.key.edit_part_index == 0
+            ).observation_ids
+        ) == {a.observation_id, b.observation_id}
+
+
+def test_multiedit_uses_one_normalized_window_and_all_compatible_ids():
+    decision = _decision(file_path="./app/math.py")
+    a = _removed(
+        tool_name="MultiEdit",
+        edit_part_index=0,
+        file_path=r"app\math.py",
+        observation_id="a",
+        external_lines_added=1,
+        external_lines_removed=2,
+    )
+    b = a.model_copy(
+        update={
+            "observation_id": "b",
+            "file_path": "/repo/app/math.py",
+            "captured_at": T0,
+            "raw": {"tool_name": "NotebookEdit"},
+        }
+    )
+    other = _window(
+        "toolu-1",
+        0,
+        1,
+        2,
+        edit_part_index=1,
+        tool_name="MultiEdit",
+        observation_id="c",
+        file_path="./app//math.py",
+    )
+    later = _window("next", 3, 4, 5)
+    items = [a, b, other, later]
+    for order in (items, items[::-1]):
+        [score] = derive_edit_retention(
+            [decision], order, four_gram_containment
+        ).values()
+        assert score.edit_retention_score == 0.5
+        assert score.observation_ids == ("a", "b", "c")
+        assert external_lines_after(order)[_key("toolu-1", "/repo/app/math.py")] == (
+            5,
+            7,
+        )
+        assert len(latest_snapshots(order)) == 3
+
+
+def test_unknown_part_and_ambiguous_path_never_supply_a_decision_score():
+    first = _removed(edit_part_index=0)
+    unknown = _removed(edit_part_index=1, context_coverage="partial")
+    result = derive_edit_retention_result(
+        [_decision()], [first, unknown], four_gram_containment
+    )
+    assert result.skipped == {"unknown_edit": 1}
+    assert not result.derived
+    files = [_removed(file_path=f"/{root}/app/math.py") for root in ("one", "two")]
+    assert not derive_edit_retention([_decision()], files, four_gram_containment)

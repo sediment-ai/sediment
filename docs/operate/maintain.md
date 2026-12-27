@@ -47,7 +47,7 @@ decisions, edits and refusals from earlier clients as `invalid_event`.
 3. [Start the new release](deploy.md#start-the-api-and-database). Expect zero
    counts from `sediment facts`.
 
-Rebuild bundles after new capture. This release refuses bundles before v9.
+Rebuild bundles after new capture. This release refuses bundles before v10.
 
 ## Rotate credentials
 

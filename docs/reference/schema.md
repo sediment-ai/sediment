@@ -524,7 +524,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/repos
 
 One coverage-aware operational lifecycle report.
 
-Canonical schema: [JSON Schema, version 4](../../schemas/derived-artifacts/accepted-work-lifecycle/v4.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v4.json`.
+Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/accepted-work-lifecycle/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v5.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1365,11 +1365,11 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/derived-bundle/manifest/v9.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/derived-bundle/manifest/v10.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `9` | The derived-bundle container version. Canonical bundles use 9. |
+| `bundle_schema_version` | `10` | The derived-bundle container version. Canonical bundles use 10. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
 | `identity_population` | `complete-sessions-v1` | The producer-declared identity of every visible Inference call in each selected Session through inclusive `as_of`. |
 | `repository_population` | `scoped-repository-witnesses-v1` | The producer declares each required source role, every name of its Repositories and every claim on those names, through inclusive `as_of`; not proof of undisclosed external Facts. |

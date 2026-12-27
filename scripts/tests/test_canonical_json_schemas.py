@@ -366,7 +366,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 9,
+        "bundle_schema_version": 10,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "identity_population": "complete-sessions-v1",
@@ -394,6 +394,7 @@ def _valid_bundle_manifest() -> dict:
             "abandonment": AbandonmentPolicy().policy_version,
             "attribution": AttributionPolicy().policy_version,
             "attributed_completion": AttributedCompletionPolicy().policy_version,
+            "edit_retention": "2",
             "rollout": RolloutPolicy().policy_version,
             "repository_identity": "3",
         },
@@ -479,16 +480,16 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
 
     owners = {
         AttributionPolicy: "3",
-        AttributedCompletionPolicy: "6",
+        AttributedCompletionPolicy: "7",
         RolloutPolicy: "6",
         RecoveryPolicy: "5",
         AbandonmentPolicy: "7",
         MergeRetentionPolicy: "3",
-        LifecycleReportPolicy: "3",
+        LifecycleReportPolicy: "4",
         OutcomeReportPolicy: "5",
         CIResolutionPolicy: "3",
         LabelConfidencePolicy: "5",
-        FatePolicy: "2",
+        FatePolicy: "3",
         AttributionSharePolicy: "2",
     }
     for owner, expected in owners.items():
@@ -510,7 +511,8 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     } == {
         "abandonment": ("7",),
         "attribution": ("3",),
-        "attributed_completion": ("6",),
+        "attributed_completion": ("7",),
+        "edit_retention": ("2",),
         "rollout": ("6",),
         "repository_identity": ("3",),
     }

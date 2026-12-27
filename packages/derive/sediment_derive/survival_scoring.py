@@ -34,9 +34,69 @@ is linear in the combined length of both strings.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
+
+from sediment_core import EditContextCoverage, EditObservation, EditOperation
 
 
 _FOUR_GRAM_SIZE = 4
+RETENTION_SCORER_VERSION = "2"
+
+
+def _deletion_score(item: EditObservation) -> float | None:
+    """Compare the two possible states at one known site, including file edges."""
+    before, after, removed = item.context_before, item.context_after, item.removed_text
+    if (
+        item.applied_text
+        or not removed
+        or item.context_coverage is not EditContextCoverage.COMPLETE
+        or before is None
+        or after is None
+    ):
+        return None
+
+    observed = item.observed_file_text
+    retained = before + after
+    restored = before + removed + after
+    # Complete context can prove the entire state, even for a whole-file removal.
+    if observed == retained:
+        return 1.0
+    if observed == restored:
+        return 0.0
+
+    # Unrelated additions outside the anchors are harmless. An empty side
+    # denotes a file edge, never a wildcard. Count overlapping sites too.
+    if not before or not after:
+        return None
+    matches = []
+    for state, score in ((retained, 1.0), (restored, 0.0)):
+        start = observed.find(state)
+        if start != -1:
+            if observed.find(state, start + 1) != -1:
+                return None
+            matches.append(score)
+    return matches[0] if len(matches) == 1 else None
+
+
+def score_edit(
+    item: EditObservation, scorer: Callable[[str, str], float]
+) -> float | None:
+    """Score one snapshot. Unknown evidence cannot contribute a part score."""
+    if any(
+        change.location != "/raw" and not change.location.startswith("/raw/")
+        for change in item.ingest_transformations
+    ):
+        return None
+    if item.operation is EditOperation.DELETE:
+        return _deletion_score(item)
+    if not item.applied_text:
+        if item.tool_name != "Write" or item.operation not in (
+            EditOperation.REPLACE,
+            EditOperation.CREATE,
+        ):
+            return None
+        return float(item.observed_file_text == "")
+    return scorer(item.applied_text, item.observed_file_text)
 
 
 def four_gram_containment(applied_text: str, observed_file_text: str) -> float:
@@ -53,16 +113,12 @@ def four_gram_containment(applied_text: str, observed_file_text: str) -> float:
     ``four_gram_survival`` below, which is symmetric and fails exactly this
     case.
 
-    Edge cases: ``applied_text == ""`` returns 1.0 (a trivially retained empty
-    ``Write`` — nothing to lose). ``observed_file_text == ""`` returns 0.0
-    unless the applied text is also empty (the file was deleted before session end — a
-    real zero-survival observation, not a gap). Strings shorter than four
-    characters fall back to exact/substring containment: 1.0 if the applied
-    text is empty or occurs verbatim in the observed file, else 0.0 — the 4-gram
-    machinery needs at least 4 characters to produce a single gram.
+    An empty whole-file write matches only an empty file. Call
+    ``score_edit`` for typed observations so deletions never take this path.
+    Short snippets use exact substring containment.
     """
     if not applied_text:
-        return 1.0
+        return float(observed_file_text == "")
     if not observed_file_text:
         return 0.0
 
