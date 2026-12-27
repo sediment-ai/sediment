@@ -579,9 +579,10 @@ def test_recovery_result_counts_pairs_and_every_skip_reason(
 
     class DiffUnavailableMirror(RepoMirror):
         def is_ancestor(self, ancestor_sha: str, descendant_sha: str) -> bool:
-            return True
+            return (ancestor_sha, descendant_sha) == ("c" * 40, "d" * 40)
 
         def diff_range(self, base_sha: str, head_sha: str) -> str:
+            assert (base_sha, head_sha) == ("c" * 40, "d" * 40)
             raise MirrorError("diff unavailable")
 
     class OverlayMirrorManager:
