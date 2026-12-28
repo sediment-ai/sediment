@@ -74,8 +74,11 @@ versioned policy explicitly interprets them.
 
 Resolve each provider run within its tenant, forge provider and host, CI
 provider and `ci_instance_host`. All attempts must name the same repository
-lifetime, commit, branch and workflow metadata. A missing value on only one
-attempt counts as a run conflict. Never borrow fields from a sibling attempt.
+lifetime, commit, branch and workflow metadata. Receipts of one attempt
+complete each other, so an omitted field doesn't contradict a known one
+([ADR 0032](0032-fact-clocks-attestation-and-native-json.md)). A value
+missing from every receipt of only one attempt counts as a run conflict.
+Never borrow fields from a sibling attempt.
 An absent attempt number sorts before numbered attempts. Sort retries by
 `run_attempt` alone. Receipts of one attempt must agree on the result and
 any supplied completion instants. Retain their verified sources and IDs,
@@ -92,11 +95,16 @@ runs per run and ambiguous aggregates per commit.
 Recovery follows a `WorkflowKey` within one repository lifetime, branch,
 CI provider and CI instance. Use a workflow ID when present, otherwise a
 path in a separate namespace. Names alone cannot identify a workflow.
-A disputed or flaky check breaks a transition. Multiple agreeing runs on
-one commit need a unique last failure or first pass by provider time.
-A cancellation can intervene.
-Git ancestry must establish a chain of distinct commits. Pair the last
-failure with the next pass and use their full range diff. When both
+A disputed or flaky check breaks a transition. A cancellation can intervene.
+Agreeing runs on one commit describe the same transition. Cite the last
+dated failure or first dated pass, then the lowest provider run ID. GitHub
+omits completion times, so their absence must not decline a pair.
+
+Git ancestry orders commits. Pair a failure with a pass when each is the
+other's only nearest checked commit, and use their full range diff. Decline
+and count a failure with several nearest descendants when any of them passed,
+and a pass that merges several checked histories. A commit that is abandoned
+or absent from the Mirror declines only its own transition. When both
 completion times exist, the pass must be later. Missing source time leaves
 ancestry authoritative. Receipt time only limits visibility.
 

@@ -158,8 +158,9 @@ descendant commit in the same repository, branch, CI instance and workflow.
 A workflow ID takes precedence over a path. Names alone cannot establish
 identity. A cancelled check can intervene. The patch spans the entire
 failed-to-fixed range. Delivery delays only affect which Facts are visible.
-Check skips for conflicting source times, ties, incomparable histories,
-flakes and oversized diffs.
+An abandoned commit loses its own transition, not the rest of the branch.
+Check skips for conflicting source times, incomparable histories, flakes
+and oversized diffs.
 
 If lint passes while tests fail, a later tests pass can yield a Recovery
 pair. By default, `unanimous_only` leaves the mixed commit without a

@@ -37,6 +37,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal
 from enum import StrEnum
+from itertools import batched
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
@@ -628,6 +629,32 @@ class RepoMirror:
             commit_sha,
         ).split()[1:]
         return parents[0] if parents else None
+
+    def commit_parents(self, commits: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """Every commit reachable from ``commits``, parents first, with its parents.
+
+        Read-only, never fetches. A requested commit that the mirror lacks is
+        absent from the result. The mirror holds complete histories, so such
+        a commit cannot be an ancestor of one that is present."""
+        # ponytail: walks each full history. Stop at the merge base of all the
+        # requested commits if very large repositories make this slow.
+        history: dict[str, tuple[str, ...]] = {}
+        # One argument list must fit the operating system's size limit.
+        for batch in batched(sorted(set(commits)), 5000):
+            listing = _git(
+                self.path,
+                "rev-list",
+                "--topo-order",
+                "--reverse",
+                "--parents",
+                "--ignore-missing",
+                "--end-of-options",
+                *batch,
+            )
+            for line in listing.splitlines():
+                commit, *parents = line.split()
+                history.setdefault(commit, tuple(parents))
+        return history
 
     def is_ancestor(self, ancestor_sha: str, descendant_sha: str) -> bool:
         """Whether ``ancestor_sha`` is an ancestor of — or equal to —

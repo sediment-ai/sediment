@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from itertools import chain, groupby
+from itertools import groupby
 from typing import Literal
 
 from sediment_core import (
@@ -378,52 +378,57 @@ class _Run:
     conflict: bool
 
 
+_WORKFLOW_FIELDS = ("workflow_id", "workflow_path", "workflow_name")
+
+
 def _resolve_run(ordered: Iterable[CIOutcome]) -> _Run:
-    """Fold one attempt-ordered provider run, preserving one vote per attempt."""
-    rows = iter(ordered)
-    first = next(rows)
-    selected = first
-    previous = first
+    """Fold one attempt-ordered provider run, preserving one vote per attempt.
+
+    Receipts of one attempt complete each other's absent workflow fields.
+    Separate attempts never do.
+    """
+    selected = None
+    definition = None
+    target = None
     binary = set()
     missing = 0
     conflict = False
-    instant = None
-    for row in chain((first,), rows):
-        missing += int(row.repo is None)
-        if (
-            row.repository_id,
-            row.commit_sha,
-            row.branch,
-            row.workflow_id,
-            row.workflow_path,
-            row.workflow_name,
-        ) != (
-            first.repository_id,
-            first.commit_sha,
-            first.branch,
-            first.workflow_id,
-            first.workflow_path,
-            first.workflow_name,
-        ):
-            conflict = True
-        if row.run_attempt != previous.run_attempt:
-            instant = None
-        elif row.result != previous.result:
-            conflict = True
-        if row.occurred_at is not None:
-            at = row.occurred_at.astimezone(UTC)
-            if instant is not None and instant != at:
-                conflict = True
-            instant = at
-        if row.result in _VERDICTS:
-            binary.add(row.result)
-            if selected.run_attempt != row.run_attempt or _source_rank(
-                row
-            ) < _source_rank(selected):
+    for _, receipts in groupby(ordered, key=lambda row: row.run_attempt):
+        known = {}
+        for row in receipts:
+            missing += int(row.repo is None)
+            claim = (row.repository_id, row.commit_sha, row.branch)
+            target = target or claim
+            conflict |= claim != target
+            claims = {name: getattr(row, name) for name in _WORKFLOW_FIELDS}
+            claims["result"] = row.result
+            if row.occurred_at is not None:
+                claims["occurred_at"] = row.occurred_at.astimezone(UTC)
+            for name, value in claims.items():
+                if value:
+                    conflict |= known.setdefault(name, value) != value
+            if selected is None or (
+                row.result in _VERDICTS
+                and (
+                    selected.run_attempt != row.run_attempt
+                    or _source_rank(row) < _source_rank(selected)
+                )
+            ):
                 selected = row
-        previous = row
+            if row.result in _VERDICTS:
+                binary.add(row.result)
+        attempt = tuple(known.get(name) for name in _WORKFLOW_FIELDS)
+        definition = definition or attempt
+        conflict |= attempt != definition
+    assert selected is not None and definition is not None
     return _Run(
-        selected,
+        selected.model_copy(
+            update={
+                name: value
+                for name, value in zip(_WORKFLOW_FIELDS, definition, strict=True)
+                if value
+            }
+        ),
         selected.result if binary else None,
         len(binary) > 1,
         missing,

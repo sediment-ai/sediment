@@ -445,3 +445,58 @@ def test_ci_losses_have_disjoint_units():
         "runs": {"conflicting_run_identity": 1},
         "commits": {"ambiguous_workflow_verdicts": 1},
     }
+
+
+@pytest.mark.parametrize("dated", ["signed", "reported"])
+def test_receipts_of_one_attempt_complete_each_other(dated):
+    signed = _outcome(CIResult.FAILED, outcome_id="signed", run_attempt=1).model_copy(
+        update={"attestation": AttestationSource.FORGE}
+    )
+    reported = signed.model_copy(
+        update={
+            "outcome_id": "reported",
+            "attestation": AttestationSource.CI,
+            "workflow_id": None,
+            "workflow_name": "",
+            "workflow_path": None,
+        }
+    )
+    rows = [
+        row.model_copy(update={"occurred_at": BASE}) if row.outcome_id == dated else row
+        for row in (signed, reported)
+    ]
+    for order in (rows, rows[::-1]):
+        result, resolution = _only(order)
+        assert not result.skipped
+        [workflow] = resolution.workflow_resolutions
+        assert workflow.verdict_outcome_id == dated
+        assert (
+            workflow.workflow_id,
+            workflow.workflow_name,
+            workflow.workflow_path,
+        ) == (signed.workflow_id, signed.workflow_name, signed.workflow_path)
+
+
+@pytest.mark.parametrize("field", ["workflow_id", "workflow_name", "workflow_path"])
+def test_workflow_metadata_conflicts_within_or_across_attempts(field):
+    lint = _outcome(CIResult.PASSED, outcome_id="lint", run_id="lint")
+    first = _outcome(CIResult.PASSED, outcome_id="first", run_attempt=1)
+    absent = "" if field == "workflow_name" else None
+    rows = {
+        # Three receipts: an incomplete one between the two that disagree.
+        "receipts": [
+            first,
+            first.model_copy(update={"outcome_id": "gap", field: absent}),
+            first.model_copy(update={"outcome_id": "other", field: "different"}),
+        ],
+        "retry": [
+            first,
+            first.model_copy(
+                update={"outcome_id": "retry", "run_attempt": 2, field: absent}
+            ),
+        ],
+    }
+    for facts in rows.values():
+        for order in (facts, facts[::-1]):
+            result, _ = _only([lint, *order])
+            assert result.run_skips == {"conflicting_run_identity": 1}

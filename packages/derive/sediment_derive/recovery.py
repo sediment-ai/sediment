@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Mine clean failed-to-fixed transitions within one workflow definition.
 
-Attempts use provider order. Git must prove a single chain of distinct
-commits, even when notifications arrive backwards. Provider completion
-times can rule out transitions but cannot establish ancestry. A cancellation
-does not spend a failure. A disputed check breaks the chain. Only the last
-failure before the first pass supplies a candidate, even if its diff is
-unavailable or exceeds the size cap.
+Attempts use provider order. Git orders distinct commits, even when
+notifications arrive backwards. A failure pairs with a pass when each is the
+other's only nearest checked commit in the Git graph. An abandoned or missing
+commit declines its own transition, not the rest of the branch. Provider
+completion times can rule out transitions but cannot establish ancestry. A
+cancellation does not spend a failure. A disputed check breaks the chain. Only
+the last failure before the first pass supplies a candidate, even if its diff
+is unavailable or exceeds the size cap.
 
 **Size cap.** ``RecoveryPolicy.max_recovery_diff_lines`` (default 200) caps
 the diff's changed-line count — every ``+``/``-`` line *inside a hunk*, i.e.
@@ -35,8 +37,7 @@ import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cmp_to_key, lru_cache
-from itertools import pairwise
+from itertools import groupby
 from typing import Literal, assert_never
 
 from sediment_core import (
@@ -82,7 +83,6 @@ type RecoverySkipReason = (
         "workflow_identity_absent",
         "mirror_absent",
         "workflow_conflict",
-        "workflow_time_tie",
         "source_time_conflict",
         "ancestry_check_failed",
         "not_ancestor",
@@ -96,7 +96,6 @@ RECOVERY_SKIP_REASONS: tuple[RecoverySkipReason, ...] = (
     "workflow_identity_absent",
     "mirror_absent",
     "workflow_conflict",
-    "workflow_time_tie",
     "source_time_conflict",
     "ancestry_check_failed",
     "not_ancestor",
@@ -286,8 +285,16 @@ def _derive_recovery_result(
             elif key is None:
                 result.skipped["workflow_identity_absent"] += 1
             else:
+                # The cited receipt can omit fields that another receipt of
+                # the same attempt supplied.
                 by_lineage[key][resolution.commit_sha].append(
-                    outcome_by_id[workflow.verdict_outcome_id]
+                    outcome_by_id[workflow.verdict_outcome_id].model_copy(
+                        update={
+                            "workflow_id": workflow.workflow_id,
+                            "workflow_name": workflow.workflow_name,
+                            "workflow_path": workflow.workflow_path,
+                        }
+                    )
                 )
     for key, sha in blocked:
         if key in by_lineage:
@@ -308,24 +315,43 @@ def _derive_recovery_result(
         for key, value in attribution_evidence_by_commit.items()
     }
 
-    for lineage in sorted(by_lineage, key=_lineage_order):
-        repository, branch = lineage.repository, lineage.branch
+    ordered = sorted(by_lineage, key=_lineage_order)
+    for repository, group in groupby(ordered, key=lambda key: key.repository):
+        checks = {}
+        for lineage in group:
+            history = {
+                sha: _agreed_check(rows, result.skipped)
+                for sha, rows in by_lineage[lineage].items()
+            }
+            # A workflow that never changed state needs no Git work.
+            if len({row.result for row in history.values() if row}) == 2:
+                checks[lineage] = history
+        if not checks:
+            continue
         repo = context.repo_for(repository)
-        history = by_lineage[lineage]
         with mirrors.read_repository_snapshot([repository]):
             mirror = mirrors.open_repository(repository)
             if mirror is None:
-                results = {row.result for rows in history.values() for row in rows}
-                if len(results) == 2:
-                    result.skipped["mirror_absent"] += 1
+                result.skipped["mirror_absent"] += len(checks)
                 continue
-            for failed, outcome in _transitions(mirror, history, result.skipped):
+            try:
+                parents = mirror.commit_parents(
+                    sha for history in checks.values() for sha in history
+                )
+            except MirrorError:
+                result.skipped["ancestry_check_failed"] += len(checks)
+                continue
+            for failed, outcome in (
+                transition
+                for history in checks.values()
+                for transition in _transitions(parents, history, result.skipped)
+            ):
                 attempt = _try_pair(
                     mirror,
                     repository,
                     org_id,
                     repo,
-                    branch,
+                    failed.branch,
                     failed,
                     outcome,
                     completions_by_commit,
@@ -367,79 +393,90 @@ def _lineage_order(key: WorkflowKey) -> tuple:
     )
 
 
-class _Incomparable(Exception):
-    """No unique order exists for the observed commits."""
+def _agreed_check(rows: list[CIOutcome], skipped: Counter[str]) -> CIOutcome | None:
+    """One representative of the runs on a commit, or None when they disagree.
 
-
-def _commit_order(mirror: RepoMirror, history: dict[str, list[CIOutcome]]) -> list[str]:
-    @lru_cache(maxsize=4096)
-    def precedes(a: str, b: str) -> bool:
-        return mirror.is_ancestor(a, b)
-
-    def compare(left: str, right: str) -> int:
-        if precedes(left, right):
-            return -1
-        if precedes(right, left):
-            return 1
-        raise _Incomparable
-
-    # Sorting a partial order can miss incomparable pairs. Prove the whole
-    # chain by checking every adjacent edge before publishing any transition.
-    ordered = sorted(history, key=cmp_to_key(compare))
-    if any(not precedes(a, b) for a, b in pairwise(ordered)):
-        raise _Incomparable
-    return ordered
-
-
-def _unique_check(rows: list[CIOutcome], skipped: Counter[str]) -> CIOutcome | None:
+    Agreeing runs describe the same transition and diff. Prefer the last dated
+    failure or first dated pass, then the provider's run ID.
+    """
     if not rows:
         return None
-    if len(rows) == 1:
-        return rows[0]
     if len({row.result for row in rows}) > 1:
         skipped["workflow_conflict"] += 1
         return None
-    times = [
-        row.occurred_at.astimezone(UTC) if row.occurred_at else None for row in rows
-    ]
-    if None not in times:
-        # Spend a failure on the first pass, even if a subsequent run on
-        # that same commit would give a more convenient timestamp.
-        boundary = max if rows[0].result == CIResult.FAILED else min
-        selected = boundary(at for at in times if at is not None)
-        if times.count(selected) == 1:
-            return rows[times.index(selected)]
-    skipped["workflow_time_tie"] += 1
-    return None
+    times = [row.occurred_at.astimezone(UTC) for row in rows if row.occurred_at]
+    if times:
+        boundary = (max if rows[0].result == CIResult.FAILED else min)(times)
+        rows = [row for row in rows if row.occurred_at == boundary]
+    return min(rows, key=lambda row: row.run_id)
+
+
+def _nearest_checks(
+    parents: dict[str, tuple[str, ...]], positions: dict[str, int]
+) -> tuple[dict[str, frozenset[str]], dict[str, int]]:
+    """Each check's nearest checked ancestors, and a bitmask of all of them."""
+    nearest: dict[str, frozenset[str]] = {}
+    before: dict[str, int] = {}
+    visible: dict[str, frozenset[str]] = {}
+    for commit, above in parents.items():
+        found = frozenset().union(*(visible[parent] for parent in above))
+        older = 0
+        if len(found) > 1 or commit in positions:
+            for sha in found:
+                older |= before[sha]
+            found = frozenset(sha for sha in found if not older >> positions[sha] & 1)
+        if commit in positions:
+            nearest[commit] = found
+            for sha in found:
+                older |= 1 << positions[sha]
+            before[commit] = older
+            found = frozenset((commit,))
+        visible[commit] = found
+    return nearest, before
 
 
 def _transitions(
-    mirror: RepoMirror, history: dict[str, list[CIOutcome]], skipped: Counter[str]
+    parents: dict[str, tuple[str, ...]],
+    checks: dict[str, CIOutcome | None],
+    skipped: Counter[str],
 ):
-    checks = {sha: _unique_check(rows, skipped) for sha, rows in history.items()}
-    if len({row.result for row in checks.values() if row}) < 2:
-        return
-    try:
-        ordered = _commit_order(mirror, history)
-    except _Incomparable:
-        skipped["not_ancestor"] += 1
-        return
-    except MirrorError:
-        skipped["ancestry_check_failed"] += 1
-        return
+    """Yield each failure whose fix Git proves unique, and count the others."""
+    positions = {sha: index for index, sha in enumerate(checks)}
+    nearest, before = _nearest_checks(parents, positions)
+    following = defaultdict(set)
+    for sha, ancestors in nearest.items():
+        for ancestor in ancestors:
+            following[ancestor].add(sha)
+    passes = {
+        sha for sha, row in checks.items() if row and row.result != CIResult.FAILED
+    }
 
-    failed = None
-    for sha in ordered:
-        row = checks[sha]
-        if row is None or row.result == CIResult.FAILED:
-            failed = row
-        elif failed is not None:
-            start, end = failed.occurred_at, row.occurred_at
-            if start and end and start.astimezone(UTC) >= end.astimezone(UTC):
-                skipped["source_time_conflict"] += 1
-            else:
-                yield failed, row
-            failed = None
+    for sha in (*nearest, *sorted(checks.keys() - nearest)):
+        failed = checks[sha]
+        if failed is None or failed.result != CIResult.FAILED:
+            continue
+        if not (candidates := following[sha]):
+            # No check descends from this failure. That is a lost transition
+            # only if some pass isn't provably older.
+            older = before.get(sha, 0)
+            if unordered := {p for p in passes if not older >> positions[p] & 1}:
+                lost = sha not in nearest or unordered - nearest.keys()
+                skipped["ancestry_check_failed" if lost else "not_ancestor"] += 1
+            continue
+        fixes = candidates & passes
+        if not fixes:
+            continue
+        [fixed, *others] = candidates
+        if others or nearest[fixed] != {sha}:
+            skipped["not_ancestor"] += 1
+            continue
+        row = checks[fixed]
+        assert row is not None
+        start, end = failed.occurred_at, row.occurred_at
+        if start and end and start.astimezone(UTC) >= end.astimezone(UTC):
+            skipped["source_time_conflict"] += 1
+        else:
+            yield failed, row
 
 
 @dataclass(frozen=True)
