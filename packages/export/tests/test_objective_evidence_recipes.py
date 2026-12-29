@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
+import pytest
+
 from sediment_core import (
     AgentHarness,
     CIOutcome,
@@ -14,6 +16,7 @@ from sediment_core import (
     DeveloperDecision,
     EditObservation,
     InteractionMode,
+    VendorRetentionObservation,
 )
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
@@ -31,6 +34,7 @@ from sediment_export import (
 from sediment_export.dataset_diagnostics import build_dataset_diagnostics
 from sediment_export.diff_sft import DIFF_SFT_SKIP_REASONS
 from sediment_export.dpo import DPO_SKIP_REASONS, to_export_rows as dpo_to_export_rows
+from sediment_export.label_confidence import resolve_confidence
 from sediment_export.recovery import (
     RECOVERY_PROJECTION_SKIP_REASONS,
     to_export_rows as recovery_to_export_rows,
@@ -520,3 +524,95 @@ def test_dropped_trailing_part_cannot_admit_curated_sft():
         )
         projection = project_sft([row], {"edit": _call("edit")})
         assert len(projection.rows) == int(len(visible) == 2)
+
+
+def _edit_part(index: int, applied_text: str, **changes) -> EditObservation:
+    """One MultiEdit part whose text is gone from the file."""
+    values = dict(
+        org_id=ORG,
+        session_id="session",
+        agent_harness=AgentHarness.CLAUDE_CODE,
+        file_path="parser.py",
+        call_ref_kind="tool_call",
+        call_ref_id="edit",
+        tool_name="MultiEdit",
+        operation="replace",
+        occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+        observed_at=datetime(2026, 1, 1, tzinfo=UTC),
+        edit_part_index=index,
+        source_event_id=f"sediment:read:v1:{'c' * 32}:2:present",
+        applied_text=applied_text,
+        observed_file_text="zzz\n",
+    )
+    return EditObservation(**{**values, **changes})
+
+
+_UNKNOWN_DELETION = _edit_part(1, "", operation="delete", removed_text="line\n")
+_FULLY_REVERTED = VendorRetentionObservation(
+    org_id=ORG,
+    session_id="session",
+    agent_harness=AgentHarness.CLAUDE_CODE,
+    file_path="parser.py",
+    call_ref_kind="tool_call",
+    call_ref_id="edit",
+    metric_kind="no_revert",
+    score=0.0,
+)
+
+
+@pytest.mark.parametrize(
+    ("parts", "vendor"),
+    [
+        ([], [_FULLY_REVERTED]),
+        ([_edit_part(0, "alpha beta gamma"), _UNKNOWN_DELETION], []),
+        ([_edit_part(0, "alpha beta gamma")], []),
+        (
+            [
+                _edit_part(0, "alpha beta gamma", source_event_id=None),
+                _edit_part(1, "delta epsilon", source_event_id=None),
+            ],
+            [],
+        ),
+        ([_edit_part(0, "zzz\n"), _UNKNOWN_DELETION], [_FULLY_REVERTED]),
+    ],
+    ids=["vendor", "unknown-part", "missing-part", "no-reading-id", "lowest-wins"],
+)
+def test_incomplete_retention_lowers_confidence_without_granting_eligibility(
+    parts, vendor
+):
+    applied = _decision(True, explicit=False).model_copy(
+        update={"call_ref_kind": "tool_call", "call_ref_id": "edit"}
+    )
+    evidence = derive_edit_retention_result(
+        [applied], parts, four_gram_containment, vendor
+    )
+    assert not evidence.derived
+    row = replace(
+        _attributed(
+            "edit", decisions=[applied], outcomes=[_ci(CIResult.PASSED, run_id="1")]
+        ),
+        edit_retentions=tuple(evidence.attached().values()),
+    )
+    assert resolve_confidence(row) == pytest.approx(0.6 * 0.9 * 1.1)
+    calls = {"edit": _call("edit")}
+    verified = project_sft([row], calls, SFTPolicy(recipe_id="sft_verified"))
+    assert not verified.rows
+    assert verified.skipped["below_confidence_floor"] == 1
+    assert project_sft([row], calls).skipped["no_eligibility_source"] == 1
+
+
+def test_known_part_with_a_perfect_score_cannot_admit_curated_sft():
+    applied = _decision(True, explicit=False).model_copy(
+        update={"call_ref_kind": "tool_call", "call_ref_id": "edit"}
+    )
+    evidence = derive_edit_retention_result(
+        [applied], [_edit_part(0, "zzz\n"), _UNKNOWN_DELETION], four_gram_containment
+    )
+    [score] = evidence.attached().values()
+    assert (score.edit_retention_score, score.retention_source) == (
+        1.0,
+        "partial_edit_observation",
+    )
+    row = replace(_attributed("edit", decisions=[applied]), edit_retentions=(score,))
+    projection = project_sft([row], {"edit": _call("edit")})
+    assert projection.skipped["no_eligibility_source"] == 1

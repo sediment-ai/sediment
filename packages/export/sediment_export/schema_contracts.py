@@ -297,13 +297,14 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "edit-retention",
                 "The score of one decision's edit and the Facts behind it.",
+                version=2,
             ),
             _contract(
                 AttributedCompletion,
                 "derived-artifacts",
                 "attributed-completion",
                 "One canonical attributed completion.",
-                version=8,
+                version=9,
             ),
             _contract(
                 Rollout,

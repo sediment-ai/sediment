@@ -564,20 +564,20 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/attri
 
 The score of one decision's edit and the Facts behind it.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/edit-retention/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/edit-retention/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/edit-retention/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/edit-retention/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `decision_id` | string | The decision in this row whose edit was scored. |
 | `edit_retention_score` | number | The share of the applied text that was left, in [0, 1]. |
-| `retention_source` | `edit_observation` or `vendor_retention` | `vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived. |
+| `retention_source` | `edit_observation` or `partial_edit_observation` or `vendor_retention` | `vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived from the whole edit, `partial_edit_observation` for one derived while some parts are unknown or missing. Only `edit_observation` can grant training eligibility. |
 | `observation_ids` | array of string | The Facts behind the score, in ID order. |
 
 ### AttributedCompletion
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/attributed-completion/v8.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/attributed-completion/v9.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|

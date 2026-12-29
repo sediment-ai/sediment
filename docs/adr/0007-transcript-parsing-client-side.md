@@ -88,13 +88,18 @@ For multipart edits and empty writes the client sets `source_event_id` to
 Require all indices from zero through the declared count minus one, a common
 reading ID, one observation time, one edit time, one tool and one file state.
 A missing part, mixed readings or legacy multipart evidence without a count
-cannot supply a Developer decision score. Individual Fates remain visible.
+leaves the score partial. Individual Fates remain visible.
 Resolve path aliases within a call before matching its Developer decisions.
 
-`derive_edit_retention_result` exposes separate derived and vendor scores,
+`derive_edit_retention_result` exposes separate derived, partial and vendor scores,
 the visible observation IDs, the selected ID per part and the scorer and
-Quarantine versions. A vendor's lowest qualifying measurement remains
-available for comparison. Only derived scores reach `edit_retentions`.
+Quarantine versions. A partial score is the mean of the known parts.
+A vendor score is its lowest qualifying measurement.
+An Attributed completion carries the derived score in `edit_retentions`. Without
+one it carries the lower of the partial and vendor scores, labeled
+`partial_edit_observation` or `vendor_retention`. Those two can lower label
+confidence. They never grant training eligibility. Dropping them would treat a
+known revert as an unmeasured edit, which has higher confidence.
 A Developer decision carries no score.
 
 The consent posture is parity, not expansion: the original text is already

@@ -80,7 +80,7 @@ The platform's report of Session CPU and memory limits. _Avoid:_ "resource reque
 Who chose the allocation. Compare sources separately to limit selection bias. _Avoid:_ reading an `agent_request` difference as the effect of compute.
 
 ### Edit retention score (`EditRetention`, `edit_retention_score`)
-A score from 0 to 1 derived from the latest visible reading of each edit part. A deletion scores 1 when the removal held and 0 when the text returned at the same site. Unknown evidence leaves the score absent. Vendor measurements stay separate. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
+A score from 0 to 1 derived from the latest visible reading of each edit part. A deletion scores 1 when the removal held and 0 when the text returned at the same site. Unknown evidence leaves the score absent. A partial or vendor score keeps its own source label. It can lower Confidence but never grants eligibility. _Avoid:_ `survival_rate` or `survival_window_ms` as normalized Fact fields; those names describe vendor wire data, not the canonical value.
 
 ### Fate (`Fate`, `EditFate`)
 A diagnostic classification of retention as `deleted`, `partially_modified`, or `unmodified`. _Avoid:_ treating Fate as a training label or interpreting external line changes as human changes.

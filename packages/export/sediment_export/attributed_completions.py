@@ -14,9 +14,9 @@ accepted decision joins uniquely to an inference call.
   using ``sediment_derive.attachment.index_ci_outcomes_by_commit_key_result`` —
   the same keying ``rollout.py`` uses).
 
-Only derived retention travels in ``edit_retentions``. The assembly result
-keeps vendor measurements separate, so the decisions stay the
-captured Facts. They feed the ladder's interpolation rung for implicit applies,
+Each decision carries one score in ``edit_retentions``, labeled with its source.
+A complete derived score comes first, then the lower of a partial or vendor
+score. The decisions stay the captured Facts. The scores feed the ladder's interpolation rung for implicit applies,
 the graded evidence path once auto-approval is the harness default.
 
 Every attribution produces one attributed completion, even without a decision
@@ -797,7 +797,7 @@ def _assemble_attributed_completions_result(
         vendor_retention_observations,
         quarantine_revision=provenance.quarantine_revision,
     )
-    retention = evidence.derived
+    retention = evidence.attached()
     skipped.update(
         {
             f"edit_retention.{reason}": count

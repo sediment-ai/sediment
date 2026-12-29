@@ -509,7 +509,7 @@
     "VendorRetentionObservation.occurred_at": "When the vendor measured the edit. Null when the source doesn't document a time.",
     "EditRetention.decision_id": "The decision in this row whose edit was scored.",
     "EditRetention.edit_retention_score": "The share of the applied text that was left, in [0, 1].",
-    "EditRetention.retention_source": "`vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived.",
+    "EditRetention.retention_source": "`vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived from the whole edit, `partial_edit_observation` for one derived while some parts are unknown or missing. Only `edit_observation` can grant training eligibility.",
     "EditRetention.observation_ids": "The Facts behind the score, in ID order.",
     "InferenceCallIdentity.model_call_id": "The gateway's ID for this call. Null when it reported none.",
     "InferenceCallIdentity.tool_call_ids": "Sorted distinct IDs of the tool calls in this call's response.",

@@ -1034,6 +1034,18 @@ def test_vendor_measurement_stays_separate_from_derived_retention(
     )
 
 
+def test_vendor_measurement_travels_when_no_derived_score_exists(
+    tmp_path: Path, postgres_store_factory
+) -> None:
+    store, mirrors, inference_call_id = _filled_scenario(
+        postgres_store_factory, tmp_path, vendor_score=0.5
+    )
+    row = _only(assemble_attributed_completions(store, mirrors, ORG), inference_call_id)
+    assert [
+        (r.edit_retention_score, r.retention_source) for r in row.edit_retentions
+    ] == [(0.5, "vendor_retention")]
+
+
 def test_quarantined_decision_is_excluded_and_provenance_reflects_state(
     tmp_path: Path,
     postgres_store_factory,

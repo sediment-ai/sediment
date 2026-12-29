@@ -6,8 +6,10 @@
 
 - Rebuild training bundles from Facts for bundle v10. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
-  and diff-SFT require derived evidence for retention eligibility. Vendor
-  measurements remain available separately (#613).
+  and diff-SFT require complete derived evidence for retention eligibility.
+  Partial and vendor scores carry their own source label and can only lower
+  label confidence. Edit retention schema v2 and Attributed completion schema
+  v9 add `partial_edit_observation` (#613).
 - Lifecycle report v5 counts conflicting snapshots and unknown edits. Fate
   Policy v4 requires proof of file presence for empty writes. Multipart
   scores require all parts from one visible reading (#613).

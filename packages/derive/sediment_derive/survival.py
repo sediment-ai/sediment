@@ -434,7 +434,10 @@ def _external_totals(parts: list[_Snapshot]) -> dict[_WindowKey, tuple[int, int]
     return totals
 
 
-RetentionSource = Literal["edit_observation", "vendor_retention"]
+# Only ``edit_observation`` covers the whole edit and can grant eligibility.
+RetentionSource = Literal[
+    "edit_observation", "partial_edit_observation", "vendor_retention"
+]
 
 
 @dataclass(frozen=True)
@@ -475,11 +478,26 @@ class EditRetentionResult:
     """Separate derived scores, vendor measurements and the visible snapshot audit."""
 
     derived: dict[NonEmptyId, EditRetention]
+    # The mean of the known parts, when others are unknown or missing.
+    partial: dict[NonEmptyId, EditRetention]
     vendor: dict[NonEmptyId, EditRetention]
     snapshots: tuple[SnapshotAudit, ...]
     skipped: Counter[str]
     unmatched_decisions: int
     provenance: Provenance
+
+    def attached(self) -> dict[NonEmptyId, EditRetention]:
+        """The score each decision carries into a row.
+
+        A complete derived score stands. Otherwise the lower of the partial and
+        vendor scores does, so missing evidence cannot hide a known revert.
+        """
+        scores = dict(self.vendor)
+        for identifier, item in self.partial.items():
+            held = scores.get(identifier)
+            if held is None or item.edit_retention_score <= held.edit_retention_score:
+                scores[identifier] = item
+        return scores | self.derived
 
 
 def _match_path(path: str, candidates: set[str]) -> str | None:
@@ -549,7 +567,7 @@ def derive_edit_retention_result(
     *,
     quarantine_revision: int = 0,
 ) -> EditRetentionResult:
-    """Score already visible Facts once per part. Never average a partial decision."""
+    """Score already visible Facts once per part. Keep partial decisions separate."""
     parts = _snapshots(observations)
     skipped: Counter[str] = Counter()
     by_call: dict[_CallKey, dict[str, list[_Snapshot]]] = defaultdict(
@@ -577,6 +595,7 @@ def derive_edit_retention_result(
             unmatched += 1
 
     derived: dict[str, EditRetention] = {}
+    partial: dict[str, EditRetention] = {}
     vendor: dict[str, EditRetention] = {}
     for key, paths in grouped.items():
         siblings = set(paths)
@@ -602,24 +621,31 @@ def derive_edit_retention_result(
                 continue
             selected = files[matched]
             scores = [_score(part, scorer, skipped) for part in selected]
-            if None in scores:
+            known = [
+                (part, score)
+                for part, score in zip(selected, scores, strict=True)
+                if score is not None
+            ]
+            if not known:
                 continue
-            if not _complete_reading(selected):
+            complete = len(known) == len(selected)
+            if complete and not _complete_reading(selected):
                 skipped["incomplete_parts"] += 1
-                continue
-            score = math.fsum(value for value in scores if value is not None) / len(
-                scores
-            )
+                complete = False
+            score = math.fsum(value for _, value in known) / len(known)
             evidence = tuple(
-                sorted({oid for part in selected for oid in part.observation_ids})
+                sorted({oid for part, _ in known for oid in part.observation_ids})
             )
+            source: RetentionSource = (
+                "edit_observation" if complete else "partial_edit_observation"
+            )
+            target = derived if complete else partial
             for identifier in ids:
-                derived[identifier] = EditRetention(
-                    identifier, score, "edit_observation", evidence
-                )
+                target[identifier] = EditRetention(identifier, score, source, evidence)
 
     return EditRetentionResult(
         derived,
+        partial,
         vendor,
         tuple(part.audit() for part in parts),
         skipped,
@@ -633,5 +659,5 @@ def derive_edit_retention(
     observations: Iterable[EditObservation],
     scorer: _Scorer,
 ) -> dict[str, EditRetention]:
-    """Return only derived decision scores. Use the result API for vendor measurements."""
+    """Return only complete derived scores. Use the result API for the other sources."""
     return derive_edit_retention_result(decisions, observations, scorer).derived

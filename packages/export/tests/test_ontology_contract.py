@@ -999,11 +999,12 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
     store.quarantine_fact(*key, reason="test")
     partial = _snapshot(store, mirrors, "alpha")
     assert partial.skipped["attributed_completion.edit_retention.incomplete_parts"] == 1
-    assert not any(
-        item.decision_id == accept.decision_id
+    assert {
+        (item.edit_retention_score, item.retention_source, item.observation_ids)
         for row in partial.attributed_completions
         for item in row.edit_retentions
-    )
+        if item.decision_id == accept.decision_id
+    } == {(1.0, "partial_edit_observation", (parts[0].observation_id,))}
     store.release_fact(*key, reason="test")
     released = _snapshot(store, mirrors, "alpha")
     assert {

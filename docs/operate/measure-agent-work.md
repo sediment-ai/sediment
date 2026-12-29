@@ -67,7 +67,8 @@ Check `skips.ambiguous_snapshot` for conflicting readings at the same time
 and `skips.unknown_edit` for missing, changed or truncated evidence.
 Neither contributes a Fate. If a part lacks a score, the decision cannot
 qualify for curated SFT through retention. Vendor measurements cannot fill
-the gap.
+the gap. Known part scores and vendor scores can still lower the label
+confidence of an automatic apply.
 
 External counts cover one window per call and file, even for MultiEdit.
 Notebook cells don't participate in file windows. A gap in coverage leaves
