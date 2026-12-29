@@ -2417,8 +2417,6 @@ def test_buffer_redacts_nested_data_named_like_identities(delivery, tmp_path):
         "context_before",
         "context_after",
         "removed_text",
-        "applied_text",
-        "observed_file_text",
         "proposed",
     ],
 )
@@ -2558,3 +2556,44 @@ def test_buffered_tool_name_cannot_supply_a_trainer_target(delivery):
     assert redact_fact(fact)[0] == fact
     with pytest.raises(TrainerMappingError, match="transformed_content"):
         map_inference_call(fact)
+
+
+@pytest.mark.parametrize(
+    ("template", "redacted"),
+    [
+        ('{"a": 1, "a": %s}', None),
+        ('{"loss": NaN, "a": %s}', None),
+        ("[1e999, %s]", None),
+        ('{"loss": NaN, "api_key": %s}', '{"loss": NaN, "api_key": "MARK"}'),
+        (
+            '{"api_key": %s, "api_key": "x"}',
+            '{"api_key": "MARK", "api_key": "MARK"}',
+        ),
+        # Only decoding shows this name, and the text can't be encoded again.
+        (r'{"loss": NaN, "api\u005fkey": %s}', "MARK"),
+        ("[" * 100_000 + "%s", "MARK"),
+        ('{"n": ' + "9" * 5000 + ', "a": %s}', "MARK"),
+        ('{"api_key": %s', '{"api_key": "MARK"'),
+    ],
+)
+def test_unusual_json_in_tool_output_never_costs_the_payload(
+    delivery, tmp_path, template, redacted
+):
+    secret = "synthetic-tool-value"
+    content = template % json.dumps(secret)
+    messages = [{"role": "tool", "tool_call_id": "t", "content": content}]
+    body = json.dumps(
+        {"provider": "litellm", "payload": {"messages": messages}}
+    ).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    result = delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"})
+    assert (result.status, result.reason) == ("queued", "buffered")
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+    if redacted is None:
+        assert stored == body
+        return
+    assert secret.encode() not in stored
+    [message] = json.loads(stored)["payload"]["messages"]
+    assert message["content"] == redacted.replace("MARK", delivery._MARKER)

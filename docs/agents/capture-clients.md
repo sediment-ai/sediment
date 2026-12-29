@@ -64,7 +64,10 @@ Split JSON Lines on LF to preserve Unicode separators.
   `context_after` only with a deletion that the harness's own patch locates. Cap
   each side at 4 KiB and set `context_coverage`.
 - Never send the edit's event ID as `source_event_id`. It would turn a second
-  reading into a conflict.
+  reading into a conflict. For a multipart edit or an empty write, issue the
+  [reading ID](../adr/0007-transcript-parsing-client-side.md#edit-evidence)
+  `sediment:read:v1:<uuid-hex>:<parts>:<state>` once for each call and file.
+  Reuse it across parts and retries. `<parts>` counts omitted parts too.
 - A missing file supplies empty observed text.
 - Cap each text side at 256 KiB. Recheck on ingest and count `oversized_text`.
   Invalid external counts leave the text pair intact. Never send external text.

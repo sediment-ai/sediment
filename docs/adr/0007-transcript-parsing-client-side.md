@@ -67,7 +67,8 @@ exactly the new text. This check doesn't depend on how a tool matches text.
 A patch alone gives `partial` coverage. The Claude Code hooks also hash each
 whole file immediately before and after the edit. Coverage becomes `complete`
 only when both hashes match the bounded patch reconstruction, including the
-final newline. A proven file edge has an empty context string. Multiple hunks,
+final newline. A proven file edge has an empty context string, so deleting the
+first line, the last line or the whole content can be complete. Multiple hunks,
 repeated spans, rendered tabs and conflicting changes leave context unknown.
 `unknown_evidence` counts deletions without complete context.
 

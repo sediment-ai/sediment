@@ -3918,3 +3918,63 @@ def test_multiedit_windows_use_normalized_paths(tmp_path, delta_cache, phase):
         ] == [(0, 0), (1, 0)]
     else:
         assert all("external_lines_added" not in p for p in pairs)
+
+
+@pytest.mark.parametrize("field", ["applied_text", "observed_file_text"])
+def test_text_that_redaction_makes_too_long_is_counted_not_replaced(
+    tmp_path, monkeypatch, field
+):
+    # A bare marker would score a kept edit as deleted.
+    monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(tmp_path / "queue"))
+    monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", "1")
+    target = tmp_path / "app.py"
+    target.write_text("kept = 1\n")
+    entries = [_assistant_edit("c", str(target), "kept = 1"), _tool_result("c")]
+    pairs = mod.build_pairs(entries, agent="claude-code")
+    suffix = "\napi_key='abcdefgh'\n"
+    long = dict(pairs[0], tool_use_id="long")
+    long[field] = "x" * (mod.MAX_TEXT_BYTES - len(suffix)) + suffix
+    payload = mod.build_payload("s", [*pairs, long], agent="claude-code")
+    [(request, count)], oversized = mod._prepare_requests("http://127.0.0.1:9", payload)
+    assert (count, oversized) == (1, 1)
+    [event] = json.loads(request.body)["events"]
+    assert event["call_ref_id"] == "c"
+    # A sender that doesn't pack events leaves the skip to the API.
+    body = json.dumps(dict(payload, events=payload["events"][1:])).encode()
+    clean = json.loads(mod.delivery._redact_body(body))["events"]
+    assert validate_native_events(clean, org_id="a").skips == {"oversized_text": 1}
+
+
+@pytest.mark.parametrize(
+    ("before", "lines", "after", "removed", "context"),
+    [
+        ("a\nb\n", [" a", "-b"], "a\n", "b\n", ("a\n", "")),
+        ("b\nc\n", ["-b", " c"], "c\n", "b\n", ("", "c\n")),
+        ("b\n", ["-b"], "", "b\n", ("", "")),
+        ("b", ["-b", "\\ No newline at end of file"], "", "b", ("", "")),
+        (
+            "a\nb",
+            [" a", "-b", "\\ No newline at end of file"],
+            "a\n",
+            "b",
+            ("a\n", ""),
+        ),
+    ],
+)
+def test_deletion_at_a_file_edge_has_complete_context(
+    tmp_path, before, lines, after, removed, context
+):
+    target = tmp_path / "app.py"
+    target.write_text(before)
+    _snapshot("sess-1", "toolu-1", target)
+    _land("sess-1", "toolu-1", target, after)
+    entries = _claude_deletion("toolu-1", target, "b", lines)
+    pairs = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    events = mod.build_payload("sess-1", pairs, agent="claude-code")["events"]
+    assert "context_located" not in events[0]
+    [item] = validate_native_events(events, org_id="acme").edit_observations
+    assert (item.context_coverage, item.removed_text) == ("complete", removed)
+    assert (item.context_before, item.context_after) == context
+    # Without the hooks, the patch still can't prove an edge.
+    [patch_only] = _stored_edits(entries)[0].edit_observations
+    assert patch_only.context_coverage != "complete"

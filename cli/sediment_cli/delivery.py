@@ -350,8 +350,33 @@ def _credentials(value: object, key: str = "") -> Generator[str]:
             yield found
     elif isinstance(value, str) and key in _ENCODED_CONTENT:
         with suppress(ValueError, RecursionError):
-            if isinstance(parsed := json.loads(value), (dict, list)):
-                yield from _credentials(parsed)
+            yield from _credentials(_decode_members(value))
+
+
+def _decode_members(value: str) -> object:
+    """Decode JSON and keep every member, including repeated names."""
+    return json.loads(value, object_pairs_hook=lambda pairs: [{k: v} for k, v in pairs])
+
+
+def _redact_encoded(value: str, known: set[str]) -> str:
+    """Redact JSON inside a string. Tool output is content, so it can't fail."""
+    try:
+        members = _decode_members(value)
+        if _redact_json(members, known, ("decoded",)) == members:
+            return value
+        with suppress(DeliveryError):
+            clean = _redact_json(strict_json(value), known, ("decoded",))
+            return json.dumps(clean, ensure_ascii=value.isascii(), allow_nan=False)
+        # Repeated names and non-finite numbers can't be encoded again without
+        # changing them. Edit the text, unless an escape hides a credential.
+        text = _redact_text(value, known)
+        members = _decode_members(text)
+        hidden = _redact_json(members, known, ("decoded",)) != members
+        return _MARKER if hidden else text
+    except json.JSONDecodeError:
+        return _redact_text(value, known)
+    except (ValueError, RecursionError):
+        return _MARKER  # too deep or too large to check
 
 
 def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
@@ -366,14 +391,7 @@ def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
     if key in _ENCODED_CONTENT and value.lstrip().startswith(("{", "[")):
         # Decode escapes before matching credential names. Malformed tool
         # arguments are ordinary text. Never rewrite clean argument bytes.
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return _redact_text(value, known)
-        clean = _redact_json(strict_json(value), known, ("decoded",))
-        if clean != parsed:
-            return json.dumps(clean, ensure_ascii=value.isascii(), allow_nan=False)
-        return value
+        return _redact_encoded(value, known)
     return _redact_text(value, known)
 
 
@@ -405,13 +423,15 @@ def _redact_json(value: object, known: set[str], path: tuple[str, ...] = ()) -> 
 
 
 def _bound_redacted_edit(event: dict, original: dict) -> None:
-    """A longer marker must not cause an otherwise valid edit to be rejected."""
+    """A longer marker must not cause an otherwise valid edit to be rejected.
+
+    Leave the two texts that retention compares. A marker in place of either one
+    would score as a deletion, so the API skips that event as oversized instead.
+    """
     for name in (
         "context_before",
         "context_after",
         "removed_text",
-        "applied_text",
-        "observed_file_text",
         "proposed",
     ):
         value = event.get(name)
@@ -427,14 +447,15 @@ def _bound_redacted_edit(event: dict, original: dict) -> None:
             event["context_coverage"] = "partial"
 
 
-def prepare_event(event: dict) -> object:
+def prepare_event(event: dict) -> dict:
     """Size transcript batches using the bytes that will reach the buffer.
 
     The standalone enqueue path still checks the whole request, including
     requests from clients that do not use the transcript packer.
     """
     if os.environ.get("SEDIMENT_DELIVERY_DIR", "").strip() and _redacts(os.environ):
-        return _redact_json(event, set(_credentials(event)), ("events",))
+        clean = _redact_json(event, set(_credentials(event)), ("events",))
+        return cast(dict, clean)
     return event
 
 

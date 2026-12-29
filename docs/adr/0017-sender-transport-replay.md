@@ -137,8 +137,16 @@ never stored. Direct delivery sends the original body, which the server redacts.
 
 Identity exemptions apply only at known wire locations. Tool arguments and
 results remain content even when a key matches an identity field. If a marker
-exceeds a field limit, the sender keeps the marker alone, including in
-optional fields. Affected context becomes partial. Credential discovery
+pushes context, removed text or a refused proposal past its limit, the sender
+keeps the marker alone. Affected context becomes partial. Applied and observed
+text never become a bare marker, because retention would score the edit as
+deleted. The transcript client counts that event under `record_too_large`, and
+the API skips one from any other sender as `oversized_text`.
+
+JSON inside tool output is content, so it never declines the payload. Output with
+repeated names or non-finite numbers is redacted as text and otherwise unchanged.
+If decoding still shows a credential, or the value is too deep or large to decode,
+the marker replaces that string. Credential discovery
 decodes JSON in arguments, content, output and results before replacing
 whole-line copies. The server audits markers in tool names too.
 

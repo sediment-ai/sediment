@@ -226,6 +226,18 @@ def _span_edit(new: str, old: object) -> dict[str, str]:
     return {"applied_text": new, "removed_text": old, "operation": operation}
 
 
+def _patch_side(hunk: list[str], sign: Literal["-", "+"]) -> str:
+    """The old or new text of one hunk, with a line break after each line."""
+    text = ""
+    kept = False
+    for line in hunk:
+        if line.startswith("\\"):
+            text = text.removesuffix("\n") if kept else text
+        elif kept := line[:1] in ("", " ", sign):
+            text += line[1:] + "\n"
+    return text
+
+
 def _deletion_evidence(hunks: list[list[str]], *spans: str) -> dict[str, str]:
     """Locate one deleted span in the patch that the harness recorded.
 
@@ -235,13 +247,13 @@ def _deletion_evidence(hunks: list[list[str]], *spans: str) -> dict[str, str]:
     """
     if len(hunks) != 1:
         return {}
-    lines = [line for line in hunks[0] if not line.startswith("\\")]
-    old = "\n".join(line[1:] for line in lines if not line.startswith("+"))
-    new = "\n".join(line[1:] for line in lines if not line.startswith("-"))
+    old, new = _patch_side(hunks[0], "-"), _patch_side(hunks[0], "+")
     for span in filter(None, spans):
         before, found, after = old.partition(span)
         if not found or old.find(span, len(before) + 1) != -1 or before + after != new:
             continue
+        # A line patch without the file can't prove its final line break.
+        after = after.removesuffix("\n")
         # Cutting inside a character drops that character.
         tail = before.encode("utf-8", "surrogatepass")[-MAX_CONTEXT_BYTES:]
         head = after.encode("utf-8", "surrogatepass")[:MAX_CONTEXT_BYTES]
@@ -250,7 +262,9 @@ def _deletion_evidence(hunks: list[list[str]], *spans: str) -> dict[str, str]:
         sides = {"context_before": before, "context_after": after}
         evidence = {name: text for name, text in sides.items() if text}
         coverage = {"context_coverage": "partial"} if evidence else {}
-        return {"removed_text": span, **evidence, **coverage}
+        # Local only: a located span can touch both edges and have no context.
+        located = {"context_located": "yes"}
+        return {"removed_text": span, **evidence, **coverage, **located}
     return {}
 
 
@@ -1610,7 +1624,7 @@ def _verified_context(edit: dict, snapshot: dict | None) -> dict:
     """Only real pre/post readings can prove a patch spans the whole file."""
     if (
         not snapshot
-        or edit.get("context_coverage") != "partial"
+        or "context_located" not in edit
         or snapshot["file_path"] != edit["file_path"]
     ):
         return edit
@@ -1853,10 +1867,11 @@ def _prepare_requests(
         chunk.clear()
 
     for event in payload["events"]:
-        encoded = json.dumps(delivery.prepare_event(event), allow_nan=False).encode(
-            "utf-8"
-        )
-        if len(encoded) > capacity:
+        ready = delivery.prepare_event(event)
+        encoded = json.dumps(ready, allow_nan=False).encode("utf-8")
+        texts = (ready.get("applied_text", ""), ready.get("observed_file_text", ""))
+        # Redaction can lengthen a text past the bound that the API accepts.
+        if len(encoded) > capacity or any(map(_over_cap, texts)):
             oversized += 1
             continue
         if count == MAX_EVENTS_PER_BATCH or (
