@@ -41,6 +41,14 @@ from .repository_identity import (
 )
 
 _VERDICTS = frozenset({CIResult.PASSED, CIResult.FAILED})
+_VERIFIED_CI_ATTESTATIONS = frozenset({AttestationSource.FORGE, AttestationSource.CI})
+_ATTESTATION_TRUST: dict[AttestationSource, int] = {
+    AttestationSource.FORGE: 0,
+    AttestationSource.CI: 1,
+    AttestationSource.GATEWAY: 2,
+    AttestationSource.PLATFORM: 3,
+    AttestationSource.CLIENT: 4,
+}
 
 CIResolutionSkipReason = (
     Literal[
@@ -80,6 +88,17 @@ class CommitVerdictPolicy:
 @dataclass(frozen=True, kw_only=True)
 class CIProvenance(Provenance):
     commit_verdict: CommitVerdictPolicy
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.commit_verdict, CommitVerdictPolicy):
+            raise ValueError("commit_verdict must be a CommitVerdictPolicy")
+
+    def __str__(self) -> str:
+        return (
+            f"{super().__str__()} "
+            f"commit_verdict={self.commit_verdict.mode}@{self.commit_verdict.policy_version}"
+        )
 
 
 @dataclass(frozen=True)
@@ -131,12 +150,29 @@ class WorkflowKey:
     kind: Literal["id", "path"]
     value: NonEmptyId
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.repository, RepositoryKey):
+            raise ValueError("WorkflowKey.repository must be a RepositoryKey")
+        if not isinstance(self.branch, str) or not self.branch.strip():
+            raise ValueError("WorkflowKey.branch must be non-empty")
+        if not isinstance(self.provider, CIProvider):
+            raise ValueError("WorkflowKey.provider must be a CIProvider")
+        if self.ci_instance_host is not None and (
+            not isinstance(self.ci_instance_host, str)
+            or not self.ci_instance_host.strip()
+        ):
+            raise ValueError("WorkflowKey.ci_instance_host must be non-empty or None")
+        if self.kind not in ("id", "path"):
+            raise ValueError("WorkflowKey.kind must be 'id' or 'path'")
+        if not isinstance(self.value, str) or not self.value.strip():
+            raise ValueError("WorkflowKey.value must be non-empty")
+
     @classmethod
     def of(
         cls, repository: RepositoryKey, row: CIOutcome | WorkflowCIResolution
     ) -> WorkflowKey | None:
         definition = row.workflow_id or row.workflow_path
-        if not definition:
+        if not definition or not row.branch:
             return None
         return cls(
             repository,
@@ -244,7 +280,10 @@ def derive_ci_resolution_result(
     )
     result = CIResolutionResult()
 
-    outcomes = tuple(outcomes)
+    seen_sources: dict[tuple[str, str], CIOutcome] = {}
+    for outcome in outcomes:
+        seen_sources.setdefault((outcome.org_id, outcome.outcome_id), outcome)
+    outcomes = tuple(seen_sources.values())
     if repository_context is not None:
         outcomes = tuple(
             outcome
@@ -283,8 +322,12 @@ def derive_ci_resolution_result(
                 result.run_skips["conflicting_run_identity"] += 1
                 result.conflicting_commit_keys |= keys
             for row in run_outcomes:
-                for key in keys_by_source[(row.org_id, row.outcome_id)]:
-                    if workflow := WorkflowKey.of(key.repository, row):
+                repo_keys = {
+                    key.repository
+                    for key in keys_by_source[(row.org_id, row.outcome_id)]
+                } or {RepositoryKey(row.org_id, repository_identity_of(row))}
+                for repo_key in repo_keys:
+                    if workflow := WorkflowKey.of(repo_key, row):
                         result.disputed_workflows.add((workflow, row.commit_sha))
             continue
         commit = next(iter(keys))
@@ -310,13 +353,27 @@ def derive_ci_resolution_result(
         workflows = tuple(sorted(by_commit[commit], key=_workflow_key))
         votes = _Votes()
         for workflow in workflows:
-            votes.add(WorkflowKey.of(repository, workflow), workflow.verdict)
+            key = WorkflowKey.of(repository, workflow)
+            votes.add(
+                key,
+                workflow.verdict,
+                disputed=key is not None
+                and (key, commit.commit_sha) in result.disputed_workflows,
+            )
         verdict = votes.resolve(policy.commit_verdict, result)
         reliability = None
         if verdict is not None:
-            reliability = min(
-                item.reliability for item in workflows if item.reliability is not None
+            contributing = tuple(
+                item for item in workflows if item.verdict in (verdict, None)
             )
+            reliability = min(
+                item.reliability
+                for item in contributing
+                if item.reliability is not None
+            )
+            suspected_flake = any(item.suspected_flake for item in contributing)
+        else:
+            suspected_flake = any(item.suspected_flake for item in workflows)
 
         result.resolutions.append(
             CIResolution(
@@ -325,7 +382,7 @@ def derive_ci_resolution_result(
                 commit_sha=commit.commit_sha,
                 verdict=verdict,
                 reliability=reliability,
-                suspected_flake=any(item.suspected_flake for item in workflows),
+                suspected_flake=suspected_flake,
                 workflow_resolutions=workflows,
                 source_outcome_ids=tuple(
                     sorted(
@@ -438,10 +495,12 @@ def _resolve_run(ordered: Iterable[CIOutcome]) -> _Run:
 
 def _source_rank(row: CIOutcome) -> tuple:
     # Only equivalent copies of an already resolved attempt need a representative.
+    # Verified sources (FORGE, CI) always outrank self-asserted sources; among
+    # verified sources, prefer a dated receipt, then FORGE over CI.
     return (
+        row.attestation not in _VERIFIED_CI_ATTESTATIONS,
         row.occurred_at is None,
-        row.attestation != AttestationSource.FORGE,
-        row.attestation,
+        _ATTESTATION_TRUST[row.attestation],
         row.outcome_id,
     )
 
@@ -449,14 +508,25 @@ def _source_rank(row: CIOutcome) -> tuple:
 @dataclass
 class _Votes:
     binary: set[CIResult] = field(default_factory=set)
+    keyless: set[CIResult] = field(default_factory=set)
+    seen_keys: set[WorkflowKey] = field(default_factory=set)
     previous: tuple[WorkflowKey, CIResult] | None = None
     disputed: bool = False
 
-    def add(self, key: WorkflowKey | None, verdict: CIResult | None) -> None:
+    def add(
+        self,
+        key: WorkflowKey | None,
+        verdict: CIResult | None,
+        *,
+        disputed: bool = False,
+    ) -> None:
         if verdict is None:
             return
         self.binary.add(verdict)
+        if disputed:
+            self.disputed = True
         if key:
+            self.seen_keys.add(key)
             if (
                 self.previous
                 and self.previous[0] == key
@@ -464,6 +534,10 @@ class _Votes:
             ):
                 self.disputed = True
             self.previous = (key, verdict)
+        else:
+            self.keyless.add(verdict)
+            if len(self.keyless) > 1:
+                self.disputed = True
 
     def resolve(
         self, policy: CommitVerdictPolicy, diagnostics: CIDiagnostics
@@ -535,23 +609,54 @@ def report_ci_counts(
         return counts
 
     aggregate = (policy or CIResolutionPolicy()).commit_verdict
-    current = None
+    current: CommitKey | None = None
     votes = _Votes()
+    disputed_by_commit: dict[CommitKey, set[WorkflowKey]] = defaultdict(set)
+
+    def _flush(commit_key: CommitKey | None) -> None:
+        if commit_key is not None and (
+            votes.seen_keys & disputed_by_commit.pop(commit_key, set())
+        ):
+            votes.disputed = True
+        votes.resolve(aggregate, counts)
+
+    def _stream_order_key(commit_key: CommitKey) -> tuple[str, str, str, str]:
+        ident = commit_key.repository.identity
+        return (
+            ident.provider.value,
+            ident.host,
+            ident.repository_id,
+            commit_key.commit_sha,
+        )
+
     for _, attempts in groupby(snapshot.stream_ci_attempts(org_id, as_of), _run_key):
-        run = _resolve_run(attempts)
-        if run.missing_repo:
-            counts.outcome_skips["repository_identity_absent"] += run.missing_repo
-            continue
-        if run.conflict:
-            counts.run_skips["conflicting_run_identity"] += 1
+        run_rows = list(attempts)
+        run = _resolve_run(run_rows)
+        if run.missing_repo or run.conflict:
+            if run.missing_repo:
+                counts.outcome_skips["repository_identity_absent"] += run.missing_repo
+            else:
+                counts.run_skips["conflicting_run_identity"] += 1
+            for row in run_rows:
+                repo_key = RepositoryKey(row.org_id, repository_identity_of(row))
+                if workflow := WorkflowKey.of(repo_key, row):
+                    disputed_by_commit[CommitKey(repo_key, row.commit_sha)].add(
+                        workflow
+                    )
             continue
         row = run.representative
-        repository = RepositoryKey(org_id, repository_identity_of(row))
+        repository = RepositoryKey(row.org_id, repository_identity_of(row))
         commit = CommitKey(repository, row.commit_sha)
         if current != commit:
-            votes.resolve(aggregate, counts)
+            _flush(current)
+            if disputed_by_commit:
+                cutoff = _stream_order_key(commit)
+                for stale in [
+                    key for key in disputed_by_commit if _stream_order_key(key) < cutoff
+                ]:
+                    del disputed_by_commit[stale]
             current = commit
             votes = _Votes()
         votes.add(WorkflowKey.of(repository, row), run.verdict)
-    votes.resolve(aggregate, counts)
+    _flush(current)
     return counts

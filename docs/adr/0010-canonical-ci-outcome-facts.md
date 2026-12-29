@@ -82,8 +82,9 @@ Never borrow fields from a sibling attempt.
 An absent attempt number sorts before numbered attempts. Sort retries by
 `run_attempt` alone. Receipts of one attempt must agree on the result and
 any supplied completion instants. Retain their verified sources and IDs,
-but count the attempt once. Prefer a dated receipt, then a signed forge
-receipt, when selecting an equivalent evidence reference.
+but count the attempt once. Prefer verified sources (`FORGE`, `CI`) over
+self-asserted receipts; among verified sources, prefer a dated receipt, then
+a signed forge receipt, when selecting an equivalent evidence reference.
 
 Each `WorkflowCIResolution` keeps the last binary verdict, non-verdict
 evidence and reliability. A retry that changes verdict defaults to reliability

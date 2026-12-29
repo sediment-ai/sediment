@@ -108,7 +108,7 @@ SKIP_IMPLICIT_ONLY_SESSION = "implicit_only_session"
 SKIP_EXPLICIT_ACCEPT_UNJOINED = "explicit_accept_unjoined"
 
 
-ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "6"
+ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "7"
 
 
 def preserve_integer(value: object, handler: ValidatorFunctionWrapHandler) -> float:
@@ -820,7 +820,8 @@ def _assemble_attributed_completions_result(
         repository_context=context,
         quarantine_revision=provenance.quarantine_revision,
     )
-    skipped.update(outcome_result.skipped)
+    skipped.update(outcome_result.outcome_skips)
+    skipped.update(outcome_result.run_skips)
     outcomes_by_commit = outcome_result.outcomes_by_commit
     if ci_outcomes is not None:
         selected_keys = {

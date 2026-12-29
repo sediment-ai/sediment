@@ -167,7 +167,7 @@ class ModelOutcomeReport:
     explicit_accepts: int
     explicit_rejects: int
     mean_similarity: float
-    provenance: Provenance
+    provenance: CIProvenance
     grain: CIGrain
     ci_failures_by_workflow: dict[str, int] = field(default_factory=dict)
     explicit_rejects_by_agent_harness: dict[str, int] = field(default_factory=dict)
@@ -1515,12 +1515,14 @@ def row_for_model(
     for r in rows:
         if r.model == model:
             return r
+    default_policy = OutcomeReportPolicy()
     provenance = (
         rows[0].provenance
         if rows
-        else Provenance(
-            policy_version=OutcomeReportPolicy().policy_version,
+        else CIProvenance(
+            policy_version=default_policy.policy_version,
             quarantine_revision=0,
+            commit_verdict=default_policy.ci_resolution.commit_verdict,
         )
     )
     grain = rows[0].grain if rows else CIGrain.COMMIT

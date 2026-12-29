@@ -691,8 +691,8 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         assert artifact.provenance.quarantine_revision == 0
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
-    } == {"6"}
-    assert captured.rollouts[0].provenance.policy_version == "6"
+    } == {"7"}
+    assert captured.rollouts[0].provenance.policy_version == "7"
 
     populations = [captured]
     engine = create_engine(postgres_database_factory())

@@ -624,6 +624,10 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             verdict=verdict,
         )
 
+    from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
+
+    ci_provenance = CIProvenance("4", 0, commit_verdict=CommitVerdictPolicy())
+
     resolutions = [
         SimpleNamespace(
             org_id="acme",
@@ -632,7 +636,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             commit_sha=commits[stage],
             verdict=verdict,
             workflow_resolutions=(workflow(verdict, name),),
-            provenance=Provenance("1", 0),
+            provenance=ci_provenance,
         )
         for stage, verdict, name in (
             ("non-verdict", None, "checks"),
@@ -648,7 +652,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             commit_sha="f" * 40,
             verdict=CIResult.PASSED,
             workflow_resolutions=(workflow(CIResult.PASSED, "lint"),),
-            provenance=Provenance("1", 0),
+            provenance=ci_provenance,
         )
     )
     ci_outcomes = [

@@ -32,7 +32,7 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 |---|---|
 | Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
-| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
+| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`CommitVerdictPolicy`](#commitverdictpolicy), [`CIProvenance`](#ciprovenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
@@ -662,7 +662,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/ci-re
 | `source_outcome_ids` | array of string | Every CI outcome id that contributed to the resolution. |
 | `verdict_outcome_ids` | array of string | The final semantic verdict outcome id from each workflow lineage. |
 | `non_verdict_outcome_ids` | array of string | The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence. |
-| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
+| `provenance` | [`CIProvenance`](#ciprovenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 
 ### WorkflowCIResolution
@@ -701,6 +701,30 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/prove
 | `quarantine_revision` | integer | The integer quarantine-log high-water mark used for the derivation. |
 | `policy_digest` | string or null | SHA-256 of the fully resolved derivation policy when available. |
 
+### CommitVerdictPolicy
+
+Versioned rule for combining binary workflow verdicts on one commit.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/commit-verdict-policy/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/commit-verdict-policy/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mode` | `unanimous_only` or `any_failed_fails` | Require unanimous binary verdicts or let any independent failure fail the commit. |
+| `policy_version` | string | Version of the policy that produced this artifact. |
+
+### CIProvenance
+
+Derivation provenance including the commit verdict policy.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/ci-provenance/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/ci-provenance/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `policy_version` | string | The derivation implementation policy version. |
+| `quarantine_revision` | integer | The integer quarantine-log high-water mark used for the derivation. |
+| `policy_digest` | string or null | SHA-256 of the fully resolved derivation policy when available. |
+| `commit_verdict` | [`CommitVerdictPolicy`](#commitverdictpolicy) | Versioned rule for combining binary workflow verdicts on a commit. |
+
 ### RecoveryAttributionEvidence
 
 Source Attribution metadata for one Recovery enrichment call.
@@ -737,7 +761,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/recov
 | `recovery_diff` | string | The unified diff from the failing commit to the fixing one. |
 | `failed_inference_call_ids` | array of string | Inference calls attributed to the failing commit. |
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
-| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
+| `provenance` | [`CIProvenance`](#ciprovenance) | The structured provenance for this artifact. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional failed-side enrichment source records, ordered by Inference call and Session ID. |
 | `fixed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Optional fixed-side enrichment source records, ordered by Inference call and Session ID. |
@@ -1159,7 +1183,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/training-rows/recovery-
 | `recovery_diff` | string | The unified diff from the failing commit to the fixing one. |
 | `failed_inference_call_ids` | array of string | Inference calls attributed to the failing commit. |
 | `fixed_inference_call_ids` | array of string | Inference calls attributed to the fixing commit. |
-| `provenance` | object (`CIProvenance`) | The structured provenance for this artifact. |
+| `provenance` | [`CIProvenance`](#ciprovenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | The evaluation partition wins if any Session captured in the Recovery evidence hashes to eval. Without captured Session evidence, the row uses train. |
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) | Qualified provider, host, and repository ID. |
 | `failed_attribution_evidence` | array of [`RecoveryAttributionEvidence`](#recoveryattributionevidence) | Failed-side enrichment sources retained from the Recovery sample; empty when absent. |
@@ -1374,11 +1398,11 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/derived-bundle/manifest/v9.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/derived-bundle/manifest/v10.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `9` | The derived-bundle container version. Canonical bundles use 9. |
+| `bundle_schema_version` | `10` | The derived-bundle container version. Canonical bundles use 10. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
 | `identity_population` | `complete-sessions-v1` | The producer-declared identity of every visible Inference call in each selected Session through inclusive `as_of`. |
 | `repository_population` | `scoped-repository-witnesses-v1` | The producer declares each required source role, every name of its Repositories and every claim on those names, through inclusive `as_of`; not proof of undisclosed external Facts. |

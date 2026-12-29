@@ -39,7 +39,12 @@ from sediment_derive import (
     Turn,
 )
 from sediment_derive.abandonment import AcceptedSessionOutcome
-from sediment_derive.ci_resolution import CIResolution, WorkflowCIResolution
+from sediment_derive.ci_resolution import (
+    CIProvenance,
+    CIResolution,
+    CommitVerdictPolicy,
+    WorkflowCIResolution,
+)
 from sediment_derive.compute_timing import ComputeArm, SessionComputeTiming
 from sediment_derive.merge_retention import MergeMembershipOutcome, MergeRetention
 from sediment_derive.survival import EditRetention, Fate
@@ -347,6 +352,18 @@ CONTRACT_GROUPS: tuple[
                 "One derivation provenance stamp.",
             ),
             _contract(
+                CommitVerdictPolicy,
+                "derived-artifacts",
+                "commit-verdict-policy",
+                "Versioned rule for combining binary workflow verdicts on one commit.",
+            ),
+            _contract(
+                CIProvenance,
+                "derived-artifacts",
+                "ci-provenance",
+                "Derivation provenance including the commit verdict policy.",
+            ),
+            _contract(
                 RecoveryAttributionEvidence,
                 "derived-artifacts",
                 "recovery-attribution-evidence",
@@ -613,7 +630,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-bundle",
                 "manifest",
                 "The top-level derived-bundle manifest.",
-                version=9,
+                version=10,
             ),
             _contract(
                 InferenceCallIdentity,

@@ -83,7 +83,7 @@ from datetime import UTC, datetime
 
 logger = logging.getLogger("sediment.derive.rollout")
 
-ROLLOUT_IMPLEMENTATION_VERSION = "6"
+ROLLOUT_IMPLEMENTATION_VERSION = "7"
 RolloutFragmentReason = Literal[
     "prior_output_absent",
     "input_history_changed",
@@ -391,7 +391,8 @@ def _derive_rollout_result(
     ci_index = derive_ci_resolution_result(
         ci_population, repository_context=repository_context
     )
-    result.skipped.update(ci_index.skipped)
+    result.skipped.update(ci_index.outcome_skips)
+    result.skipped.update(ci_index.run_skips)
     ci_by_commit = ci_index.outcomes_by_commit
 
     for session_id in sorted(decs_by_session.keys() - session_ids):

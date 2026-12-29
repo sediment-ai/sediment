@@ -113,7 +113,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 9
+_BUNDLE_SCHEMA_VERSION = 10
 _IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -300,7 +300,7 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[9]
+    bundle_schema_version: Literal[10]
     record_encoding: Literal["sediment-record-json-v1"]
     identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]

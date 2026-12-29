@@ -226,6 +226,20 @@
       "output_path": "schemas/derived-artifacts/provenance/v1.json"
     },
     {
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/commit-verdict-policy/v1.json",
+      "schema_version": 1,
+      "python_type": "sediment_derive.ci_resolution.CommitVerdictPolicy",
+      "artifact_family": "derived-artifacts",
+      "output_path": "schemas/derived-artifacts/commit-verdict-policy/v1.json"
+    },
+    {
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/ci-provenance/v1.json",
+      "schema_version": 1,
+      "python_type": "sediment_derive.ci_resolution.CIProvenance",
+      "artifact_family": "derived-artifacts",
+      "output_path": "schemas/derived-artifacts/ci-provenance/v1.json"
+    },
+    {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/recovery-attribution-evidence/v1.json",
       "schema_version": 1,
       "python_type": "sediment_derive.recovery.RecoveryAttributionEvidence",
@@ -492,11 +506,11 @@
       "output_path": "schemas/training-rows/nemo-gym-metadata/v10.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v9.json",
-      "schema_version": 9,
+      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v10.json",
+      "schema_version": 10,
       "python_type": "sediment_export.derived_bundle.BundleManifest",
       "artifact_family": "derived-bundle",
-      "output_path": "schemas/derived-bundle/manifest/v9.json"
+      "output_path": "schemas/derived-bundle/manifest/v10.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-bundle/inference-call-identity/v3.json",

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from sediment_export.accepted_work_lifecycle import lifecycle_report_payload
 from sediment_core import FactStore, OrgId
 from sediment_derive import MirrorManager
+from sediment_derive.ci_resolution import CIResolutionPolicy
 from sediment_export import (
     AttributedCompletionPolicy,
     derive_model_report_attribution_share,
@@ -35,6 +36,7 @@ class LifecycleReportRequest:
 
     org_id: OrgId
     scope: OperationalReportScope | None = None
+    ci_policy: CIResolutionPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ def generate_lifecycle_report(
         store,
         mirrors,
         request.org_id,
+        ci_policy=request.ci_policy,
         scope=request.scope,
     )
     return LifecycleReportEnvelope(scope=request.scope, report=report)

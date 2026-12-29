@@ -53,18 +53,18 @@ from sediment_core.store import FactReader
 from .attribution import AttributionPolicy, AttributionSource, derive_attributions
 from .repository_context import resolve_derivation_context
 from .ci_resolution import (
-    CI_RESOLUTION_SKIP_REASONS,
-    CIResolutionPolicy,
     CIProvenance,
+    CIResolutionPolicy,
     WorkflowKey,
-    CIResolutionSkipReason,
     derive_ci_resolution_result,
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror
 from .repository_identity import (
+    REPOSITORY_IDENTITY_SKIP_REASONS,
     CommitKey,
     RepositoryContext,
     RepositoryIdentity,
+    RepositoryIdentitySkipReason,
     RepositoryKey,
     commit_sort_key,
     declared_repository_key,
@@ -77,8 +77,9 @@ logger = logging.getLogger("sediment.derive.recovery")
 RECOVERY_IMPLEMENTATION_VERSION = "6"
 DEFAULT_MAX_RECOVERY_DIFF_LINES = 200
 type RecoverySkipReason = (
-    CIResolutionSkipReason
+    RepositoryIdentitySkipReason
     | Literal[
+        "conflicting_run_identity",
         "unreliable_ci_resolution",
         "workflow_identity_absent",
         "mirror_absent",
@@ -91,7 +92,8 @@ type RecoverySkipReason = (
     ]
 )
 RECOVERY_SKIP_REASONS: tuple[RecoverySkipReason, ...] = (
-    *CI_RESOLUTION_SKIP_REASONS,
+    "conflicting_run_identity",
+    *sorted(REPOSITORY_IDENTITY_SKIP_REASONS),
     "unreliable_ci_resolution",
     "workflow_identity_absent",
     "mirror_absent",
@@ -296,7 +298,9 @@ def _derive_recovery_result(
                         }
                     )
                 )
-    for key, sha in blocked:
+    for key, sha in sorted(
+        blocked, key=lambda item: (_lineage_order(item[0]), item[1])
+    ):
         if key in by_lineage:
             by_lineage[key][sha] = []
 
@@ -320,8 +324,8 @@ def _derive_recovery_result(
         checks = {}
         for lineage in group:
             history = {
-                sha: _agreed_check(rows, result.skipped)
-                for sha, rows in by_lineage[lineage].items()
+                sha: _agreed_check(by_lineage[lineage][sha], result.skipped)
+                for sha in sorted(by_lineage[lineage])
             }
             # A workflow that never changed state needs no Git work.
             if len({row.result for row in history.values() if row}) == 2:

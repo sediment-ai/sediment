@@ -1478,19 +1478,37 @@ class _FactReadMixin:
             if distinct(*_REPOSITORY_COMPONENTS, "ci_instance_host") > 1:
                 raise RepositoryReadAmbiguous("repository_selector_ambiguous")
             # Independent receipts of one attempt answer as one when they agree.
-            if distinct("commit_sha", "branch", "result") > 1 or any(
-                len({row[field] for row in rows if row[field]}) > 1
-                for field in ("workflow_id", "workflow_name", "workflow_path")
+            occurred = {
+                row["occurred_at"].astimezone(UTC)
+                for row in rows
+                if row["occurred_at"] is not None
+            }
+            if (
+                distinct("commit_sha", "branch", "result") > 1
+                or len(occurred) > 1
+                or any(
+                    len({row[field] for row in rows if row[field]}) > 1
+                    for field in ("workflow_id", "workflow_name", "workflow_path")
+                )
             ):
                 raise RepositoryReadAmbiguous("contradictory_ci_receipts")
             if not rows:
                 return None
+            trust_order = {
+                AttestationSource.FORGE: 0,
+                AttestationSource.CI: 1,
+                AttestationSource.GATEWAY: 2,
+                AttestationSource.PLATFORM: 3,
+                AttestationSource.CLIENT: 4,
+            }
+            verified_sources = {AttestationSource.FORGE, AttestationSource.CI}
             return CIOutcome.model_validate(
                 min(
                     rows,
                     key=lambda row: (
-                        row["attestation"] != AttestationSource.FORGE,
-                        row["attestation"],
+                        row["attestation"] not in verified_sources,
+                        row["occurred_at"] is None,
+                        trust_order[AttestationSource(row["attestation"])],
                         row["outcome_id"],
                     ),
                 )
@@ -3501,7 +3519,7 @@ class FactStore(_FactReadMixin):
             # Establish the database view at context entry, before a caller can
             # allow a concurrent writer to commit.
             connection.execute(select(1)).scalar_one()
-            yield _FactSnapshot(connection)
+            yield _FactSnapshot(connection, deadline=deadline)
         finally:
             if listening:
                 event.remove(
@@ -3810,6 +3828,7 @@ class _FactSnapshot(_FactReadMixin):
 
     def count_unnamed_ci_outcomes(self, org_id: OrgId, as_of: datetime) -> int:
         """Count visible receipts without a repository slug."""
+        org_id = _EVIDENCE_ORG.validate_python(org_id)
         _require_aware(as_of, "as_of must be timezone-aware")
         c = ci_outcomes.c
         return (
@@ -3831,12 +3850,16 @@ class _FactSnapshot(_FactReadMixin):
         Window minima are sort coordinates only. Every receipt retains its own
         fields. Consistent runs arrive together by commit and workflow definition.
         """
+        org_id = _EVIDENCE_ORG.validate_python(org_id)
         _require_aware(as_of, "as_of must be timezone-aware")
+        deadline = self._deadline
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _statement_deadline_exceeded()
         c = ci_outcomes.c
         namespace = _ci_run_namespace(c)
 
         def coordinate(column):
-            return func.min(column).over(partition_by=namespace)
+            return func.min(column.collate("C")).over(partition_by=namespace)
 
         statement = (
             select(
@@ -3865,24 +3888,62 @@ class _FactSnapshot(_FactReadMixin):
                 c.captured_at <= as_of,
             )
             .order_by(
-                c.repository_provider,
-                c.repository_host,
+                c.repository_provider.collate("C"),
+                c.repository_host.collate("C"),
                 coordinate(c.repository_id),
                 coordinate(c.commit_sha),
-                c.provider,
-                c.ci_instance_host,
+                c.provider.collate("C"),
+                c.ci_instance_host.collate("C"),
                 coordinate(c.branch),
                 coordinate(c.workflow_id),
                 coordinate(c.workflow_path),
-                c.run_id,
+                c.run_id.collate("C"),
                 c.run_attempt.nulls_first(),
+                c.outcome_id.collate("C"),
             )
         )
         with self._connection.execute(
             statement.execution_options(yield_per=256)
         ) as rows:
-            for row in rows.mappings():
-                yield CIOutcome.model_validate(row)
+            for index, row in enumerate(rows.mappings()):
+                if (
+                    deadline is not None
+                    and (index & 255) == 0
+                    and time.monotonic() >= deadline
+                ):
+                    raise _statement_deadline_exceeded()
+                yield CIOutcome.model_construct(
+                    schema_version=2,
+                    org_id=row["org_id"],
+                    outcome_id=row["outcome_id"],
+                    repository_provider=ForgeProvider(row["repository_provider"]),
+                    repository_host=row["repository_host"],
+                    repository_id=row["repository_id"],
+                    repo=row["repo"],
+                    commit_sha=row["commit_sha"],
+                    branch=row["branch"],
+                    provider=CIProvider(row["provider"]),
+                    ci_instance_host=row["ci_instance_host"],
+                    run_id=row["run_id"],
+                    run_attempt=row["run_attempt"],
+                    workflow_id=row["workflow_id"],
+                    workflow_path=row["workflow_path"],
+                    workflow_name=row["workflow_name"],
+                    result=CIResult(row["result"]),
+                    attestation=AttestationSource(row["attestation"]),
+                    occurred_at=row["occurred_at"],
+                    captured_at=row["captured_at"],
+                    run_url=None,
+                    provider_result=None,
+                    error_type=None,
+                    reason=None,
+                    source_event_type=None,
+                    source_spec_version=None,
+                    source_event_id=None,
+                    pr_numbers=[],
+                    raw={},
+                    ingest_transformations=[],
+                )
 
     @contextmanager
     def stream_context_source(
@@ -4168,8 +4229,11 @@ class _FactSnapshot(_FactReadMixin):
             finally:
                 items.close()
 
-    def __init__(self, connection: Connection) -> None:
+    def __init__(
+        self, connection: Connection, *, deadline: float | None = None
+    ) -> None:
         self._connection = connection
+        self._deadline = deadline
         self._quarantine_revisions: dict[str, int] = {}
 
     def quarantine_revision(self, org_id: str) -> int:

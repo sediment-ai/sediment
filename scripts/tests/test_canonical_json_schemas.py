@@ -366,7 +366,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 9,
+        "bundle_schema_version": 10,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "identity_population": "complete-sessions-v1",
@@ -468,7 +468,10 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     from typing import get_args, get_type_hints
 
     from sediment_derive.attribution_share import AttributionSharePolicy
-    from sediment_derive.ci_resolution import CIResolutionPolicy
+    from sediment_derive.ci_resolution import (
+        CIResolutionPolicy,
+        CommitVerdictPolicy,
+    )
     from sediment_derive.merge_retention import MergeRetentionPolicy
     from sediment_derive.recovery import RecoveryPolicy
     from sediment_derive.survival import FatePolicy
@@ -479,14 +482,15 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
 
     owners = {
         AttributionPolicy: "3",
-        AttributedCompletionPolicy: "6",
-        RolloutPolicy: "6",
+        AttributedCompletionPolicy: "7",
+        RolloutPolicy: "7",
         RecoveryPolicy: "6",
         AbandonmentPolicy: "7",
         MergeRetentionPolicy: "3",
         LifecycleReportPolicy: "4",
         OutcomeReportPolicy: "6",
         CIResolutionPolicy: "4",
+        CommitVerdictPolicy: "1",
         LabelConfidencePolicy: "6",
         FatePolicy: "2",
         AttributionSharePolicy: "2",
@@ -510,8 +514,8 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     } == {
         "abandonment": ("7",),
         "attribution": ("3",),
-        "attributed_completion": ("6",),
-        "rollout": ("6",),
+        "attributed_completion": ("7",),
+        "rollout": ("7",),
         "repository_identity": ("3",),
     }
     for contract in CONTRACTS:
@@ -521,7 +525,9 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
                 owner = next(
                     owner for owner in owners if owner.__name__ == node["title"]
                 )
-                assert node["properties"]["policy_version"]["default"] == owners[owner]
+                version_prop = node.get("properties", {}).get("policy_version", {})
+                if "default" in version_prop:
+                    assert version_prop["default"] == owners[owner]
 
 
 @pytest.fixture

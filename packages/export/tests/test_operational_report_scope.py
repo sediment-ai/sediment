@@ -137,6 +137,98 @@ def test_ci_diagnostics_match_complete_population(postgres_store):
             assert report_ci_counts(
                 snapshot, ORG, START, sources_only=True
             ).outcome_skips == {"repository_identity_absent": 1}
+            # Mixed-case org_id normalizes cleanly; whitespace-padded org_id is rejected.
+            assert report_ci_counts(
+                snapshot, ORG.upper(), START, sources_only=True
+            ).outcome_skips == {"repository_identity_absent": 1}
+            from pydantic import ValidationError
+
+            with pytest.raises(ValidationError):
+                report_ci_counts(snapshot, f"  {ORG}  ", START, sources_only=True)
+
+
+def test_report_ci_counts_parity_on_same_workflow_disputes_and_deadlines(
+    postgres_store, postgres_engine
+):
+    import time
+    from sqlalchemy.exc import OperationalError
+    from sediment_core import AttestationSource, CIOutcome, FactStore
+    from sediment_derive import read_repository_context, derive_ci_resolution_result
+    from sediment_derive.ci_resolution import (
+        CIResolutionPolicy,
+        CommitVerdictPolicy,
+        report_ci_counts,
+    )
+    from sim.capacity_storage import ci_history
+    from sim.capacity_capture import ORG
+    from sim.capacity_workload import START
+
+    seed = next(ci_history(1))
+    # Commit A: conflicting run on workflow "tests" + clean run on same workflow "tests"
+    # Commit B: two name-only opposing runs (workflow_id=None, workflow_path=None)
+    commit_a = "a" * 40
+    commit_b = "b" * 40
+    for idx, (source, changes) in enumerate(
+        [
+            (
+                AttestationSource.FORGE,
+                dict(
+                    commit_sha=commit_a,
+                    run_id="r1",
+                    workflow_id="tests",
+                    result="failed",
+                ),
+            ),
+            (
+                AttestationSource.CI,
+                dict(
+                    commit_sha=commit_a,
+                    run_id="r1",
+                    workflow_id="tests",
+                    result="passed",
+                ),
+            ),
+            (
+                AttestationSource.FORGE,
+                dict(
+                    commit_sha=commit_a,
+                    run_id="r2",
+                    workflow_id="tests",
+                    result="passed",
+                ),
+            ),
+            (
+                AttestationSource.FORGE,
+                dict(commit_sha=commit_b, run_id="k1", result="passed"),
+            ),
+            (
+                AttestationSource.FORGE,
+                dict(commit_sha=commit_b, run_id="k2", result="failed"),
+            ),
+        ]
+    ):
+        postgres_store.store_ci_outcome_receipt(
+            CIOutcome.model_validate(
+                {**seed.model_dump(), **changes, "outcome_id": f"parity-{idx}"}
+            ),
+            source=source,
+        )
+    with postgres_store.read_snapshot() as snapshot:
+        context = read_repository_context(snapshot, ORG, as_of=START)
+        for mode in ("unanimous_only", "any_failed_fails"):
+            policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+            expected = derive_ci_resolution_result(
+                snapshot.read_ci_outcomes(ORG), policy, repository_context=context
+            )
+            actual = report_ci_counts(snapshot, ORG, START, policy)
+            assert actual.by_unit() == expected.by_unit()
+            assert actual.commit_skips == {"ambiguous_workflow_verdicts": 2}
+    expired_store = FactStore(
+        postgres_engine, statement_deadline=time.monotonic() - 1.0
+    )
+    with pytest.raises(OperationalError):
+        with expired_store.read_snapshot() as snapshot:
+            list(snapshot.stream_ci_attempts(ORG, START))
 
 
 @pytest.mark.parametrize(

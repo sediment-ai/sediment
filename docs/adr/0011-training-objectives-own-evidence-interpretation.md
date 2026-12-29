@@ -108,7 +108,10 @@ eligibility must preserve explicit recipe identity and its versioned semantics.
 `CommitVerdictPolicy` v1 defaults to `unanimous_only`. Mixed binary
 workflows leave the commit unresolved. With explicit `any_failed_fails`,
 one failing workflow makes the commit fail. Both modes decline contradictory
-runs of the same workflow and leave a commit without binary results unlabeled.
+runs of the same workflow (including when a conflicting run shares that
+workflow key on the commit, or when contradictory runs lack workflow
+identity) and leave a commit without binary results unlabeled. Unrelated
+clean workflows on the same commit remain unaffected.
 CI Provenance records the mode and version. The resolution digest covers
 both aggregation and reliability.
 

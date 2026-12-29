@@ -1092,6 +1092,16 @@ def test_ambiguous_workflows_do_not_create_report_failures() -> None:
     }
 
 
+def test_row_for_model_empty_fallback_uses_ci_provenance() -> None:
+    from sediment_export.outcome_report import row_for_model
+
+    fallback = row_for_model([], "missing-model", None)
+    assert isinstance(fallback.provenance, CIProvenance)
+    assert fallback.provenance == CIProvenance(
+        "6", 0, commit_verdict=CommitVerdictPolicy()
+    )
+
+
 def test_one_failed_ci_run_on_a_multi_file_commit_counts_once() -> None:
     # Assembly attaches the same CIOutcome to every attributed completion of its
     # commit (the (repo, commit_sha) join): a 3-file commit failing Lint

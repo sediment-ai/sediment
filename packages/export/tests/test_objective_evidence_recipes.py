@@ -397,7 +397,11 @@ def test_recipe_skip_vocabularies_are_closed_and_unique() -> None:
     assert "no_label_source" in DPO_SKIP_REASONS
     assert "no_eligibility_source" in SFT_SKIP_REASONS
     assert "file_diff_unavailable" in DIFF_SFT_SKIP_REASONS
-    assert "ambiguous_workflow_verdicts" in RECOVERY_SKIP_REASONS
+    assert "ambiguous_workflow_verdicts" not in RECOVERY_SKIP_REASONS
+    assert {
+        "workflow_conflict",
+        "source_time_conflict",
+    } <= set(RECOVERY_SKIP_REASONS)
     assert RECOVERY_PROJECTION_SKIP_REASONS == (
         "non_finite_number",
         "unrepresentable_unicode",
@@ -491,3 +495,35 @@ def test_explicit_any_failure_labels_dpo_without_changing_sft_veto():
         assert len(dpo.rows) == count
         if count:
             assert dpo.rows[0].metadata.rejected_label_source == "resolved_ci_fail"
+        # Default dpo_human preserves human labels regardless of commit verdict mode.
+        human_rejected = _attributed("human-rej", decisions=[_decision(False)])
+        human_dpo = project_dpo(
+            [mixed, human_rejected],
+            {**calls, "human-rej": _call("human-rej")},
+            DPOPolicy(recipe_id="dpo_human", label_confidence=confidence),
+        )
+        assert len(human_dpo.rows) == 1
+        assert human_dpo.rows[0].metadata.chosen_label_source == "explicit_accept"
+        assert human_dpo.rows[0].metadata.rejected_label_source == "explicit_reject"
+        # sft_verified rejects mixed commits under both modes (requires clean resolved pass).
+        sft_ver = project_sft(
+            [mixed],
+            calls,
+            SFTPolicy(recipe_id="sft_verified", label_confidence=confidence),
+        )
+        assert not sft_ver.rows
+
+
+def test_label_confidence_settings_loads_commit_verdict_mode():
+    from sediment_export.config import LabelConfidenceSettings
+
+    default_policy = LabelConfidenceSettings().resolve()
+    assert default_policy.ci_resolution.commit_verdict == CommitVerdictPolicy(
+        "unanimous_only"
+    )
+    explicit_policy = LabelConfidenceSettings(
+        commit_verdict="any_failed_fails"
+    ).resolve()
+    assert explicit_policy.ci_resolution.commit_verdict == CommitVerdictPolicy(
+        "any_failed_fails"
+    )

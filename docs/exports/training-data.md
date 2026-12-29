@@ -164,7 +164,8 @@ and oversized diffs.
 
 If lint passes while tests fail, a later tests pass can yield a Recovery
 pair. By default, `unanimous_only` leaves the mixed commit without a
-verdict. Python callers can pass
+verdict. Python callers can import `CIResolutionPolicy` and `CommitVerdictPolicy` from
+`sediment_derive.ci_resolution` and pass
 `CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))`
 to label that commit failed. Both modes produce the same Recovery transition.
 Inspect `provenance.commit_verdict` for the selected mode and version.

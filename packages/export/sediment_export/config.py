@@ -11,8 +11,10 @@ passes ``.resolve()`` into ``resolve_confidence``/``project_dpo``/
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sediment_derive.ci_resolution import CIResolutionPolicy
+from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
 
 from .label_confidence import LabelConfidencePolicy
 
@@ -41,6 +43,7 @@ class LabelConfidenceSettings(BaseSettings):
     clean_reliability: float = CIResolutionPolicy.clean_reliability
     suspected_flake_reliability: float = CIResolutionPolicy.suspected_flake_reliability
     non_verdict_reliability: float = CIResolutionPolicy.non_verdict_reliability
+    commit_verdict: Literal["unanimous_only", "any_failed_fails"] = "unanimous_only"
 
     def resolve(self) -> LabelConfidencePolicy:
         """The loaded policy — validated by ``LabelConfidencePolicy.__post_init__``
@@ -51,5 +54,6 @@ class LabelConfidenceSettings(BaseSettings):
             clean_reliability=values.pop("clean_reliability"),
             suspected_flake_reliability=values.pop("suspected_flake_reliability"),
             non_verdict_reliability=values.pop("non_verdict_reliability"),
+            commit_verdict=CommitVerdictPolicy(mode=values.pop("commit_verdict")),
         )
         return LabelConfidencePolicy(**values, ci_resolution=ci_resolution)

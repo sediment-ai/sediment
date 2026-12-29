@@ -1297,3 +1297,82 @@ def test_recovery_clean_lineage_checks_precede_missing_definition(
         if ambiguous
         else {"unreliable_ci_resolution": 1}
     )
+
+
+@pytest.mark.parametrize("intervening", ["flaky", "disputed"])
+def test_intermediate_flaky_or_disputed_commit_breaks_recovery_chain(
+    tmp_path, postgres_store, intervening
+):
+    work = make_work_repo(tmp_path)
+    c1 = _commit(work, "fail")
+    c2 = _commit(work, "middle")
+    c3 = _commit(work, "pass")
+    mirrors = _mirror_repo(tmp_path, work)
+
+    postgres_store.store_ci_outcome(_outcome(c1, CIResult.FAILED, minutes=1))
+    if intervening == "flaky":
+        postgres_store.store_ci_outcome(
+            _outcome(c2, CIResult.FAILED, minutes=2, run_id="mid", run_attempt=1)
+        )
+        postgres_store.store_ci_outcome(
+            _outcome(c2, CIResult.PASSED, minutes=3, run_id="mid", run_attempt=2)
+        )
+    else:
+        postgres_store.store_ci_outcome_receipt(
+            _outcome(c2, CIResult.FAILED, minutes=2, run_id="mid", run_attempt=1),
+            source=AttestationSource.FORGE,
+        )
+        postgres_store.store_ci_outcome_receipt(
+            _outcome(c2, CIResult.PASSED, minutes=3, run_id="mid", run_attempt=1),
+            source=AttestationSource.CI,
+        )
+    postgres_store.store_ci_outcome(_outcome(c3, CIResult.PASSED, minutes=4))
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert result.pairs == []
+    expected_reason = (
+        "unreliable_ci_resolution"
+        if intervening == "flaky"
+        else "conflicting_run_identity"
+    )
+    assert result.skipped == {expected_reason: 1}
+
+
+def test_recovery_orders_provider_run_attempts_under_scrambled_receipts(
+    tmp_path, postgres_store
+):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for row in (
+        _outcome(
+            green, CIResult.PASSED, minutes=1, run_id="g", run_attempt=2
+        ).model_copy(update={"outcome_id": "g-2"}),
+        _outcome(
+            green, CIResult.TIMED_OUT, minutes=5, run_id="g", run_attempt=1
+        ).model_copy(update={"outcome_id": "g-1"}),
+        _outcome(red, CIResult.FAILED, minutes=2, run_id="r", run_attempt=2).model_copy(
+            update={"outcome_id": "r-2"}
+        ),
+        _outcome(red, CIResult.ERROR, minutes=6, run_id="r", run_attempt=1).model_copy(
+            update={"outcome_id": "r-1"}
+        ),
+    ):
+        postgres_store.store_ci_outcome(row)
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    [pair] = result.pairs
+    assert (pair.failed_outcome_id, pair.fixed_outcome_id) == ("r-2", "g-2")
+    assert not result.skipped
+
+
+def test_single_commit_conflict_without_mirror_counts_workflow_conflict_not_mirror_absent(
+    tmp_path, postgres_store
+):
+    postgres_store.store_ci_outcome(
+        _outcome("a" * 40, CIResult.FAILED, minutes=1, run_id="r1")
+    )
+    postgres_store.store_ci_outcome(
+        _outcome("a" * 40, CIResult.PASSED, minutes=2, run_id="r2")
+    )
+    result = derive_recovery_result(
+        postgres_store, MirrorManager(tmp_path / "empty"), ORG
+    )
+    assert result.pairs == []
+    assert result.skipped == {"workflow_conflict": 1}
