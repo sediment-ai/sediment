@@ -2453,13 +2453,15 @@ def test_redaction_expansion_preserves_bounded_evidence(delivery, field):
     assert suffix.encode() not in clean
     [bounded] = json.loads(clean)["events"]
     assert not validate_native_events([bounded], org_id="acme").skips
+    from sediment_core import redact_fact
+
+    assert bounded[field] == delivery._MARKER
     if field.startswith("context"):
-        assert bounded["context_coverage"] == "unknown"
-        assert "context_before" not in bounded and "context_after" not in bounded
-    elif field == "removed_text":
-        assert field not in bounded
-    else:
-        assert bounded[field] == delivery._MARKER
+        assert bounded["context_coverage"] == "partial"
+    parsed = validate_native_events([bounded], org_id="acme")
+    [item] = parsed.edit_observations or parsed.rejected_edits
+    stored, _ = redact_fact(item)
+    assert [entry.location for entry in stored.ingest_transformations] == [f"/{field}"]
 
 
 def test_gateway_result_content_is_data_even_when_it_has_an_id(delivery):
@@ -2490,3 +2492,69 @@ def test_gateway_result_content_is_data_even_when_it_has_an_id(delivery):
         == json.loads(encoded["content"])
         == {"type": "tool_call", "id": "Bearer " + delivery._MARKER}
     )
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_tool_result_credentials_propagate_before_buffering(
+    delivery, tmp_path, encoded
+):
+    from sediment_capture.gateway import LiteLLMAdapter
+    from sediment_core import redact_fact
+
+    secret = "synthetic-tool-value"
+    result = [{"api_key": secret}]
+    content = json.dumps(result) if encoded else result
+    payload = {
+        "model": "test",
+        "messages": [{"role": "tool", "tool_call_id": "t", "content": content}],
+        "response": {
+            "choices": [{"message": {"role": "assistant", "content": secret}}]
+        },
+    }
+    body = json.dumps({"provider": "litellm", "payload": payload}).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    assert (
+        delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"}).status
+        == "queued"
+    )
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+        assert all(secret.encode() not in path.read_bytes() for path in queue.iterdir())
+    for raw in (body, stored):
+        call = LiteLLMAdapter().normalize(
+            json.loads(raw)["payload"], session_id="s", user_id=None, org_id="acme"
+        )
+        fact, _ = redact_fact(call)
+        assert secret not in fact.model_dump_json()
+        assert fact.output_messages[0].parts[0].content == delivery._MARKER
+
+
+def test_buffered_tool_name_cannot_supply_a_trainer_target(delivery):
+    from sediment_capture.gateway import LiteLLMAdapter
+    from sediment_core import redact_fact
+    from sediment_export.trainer import TrainerMappingError, map_inference_call
+
+    tool = {
+        "id": "t",
+        "type": "function",
+        "function": {"name": _FAKE_KEY, "arguments": "{}"},
+    }
+    message = {"role": "assistant", "tool_calls": [tool]}
+    payload = {
+        "model": "test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "response": {"choices": [{"message": message}]},
+    }
+    body = delivery._redact_body(json.dumps({"payload": payload}).encode())
+    call = LiteLLMAdapter().normalize(
+        json.loads(body)["payload"], session_id="s", user_id=None, org_id="acme"
+    )
+    fact, _ = redact_fact(call)
+    assert fact.output_messages[0].parts[0].name == delivery._MARKER
+    assert [t.location for t in fact.ingest_transformations] == [
+        "/output_messages/0/parts/0/name"
+    ]
+    assert redact_fact(fact)[0] == fact
+    with pytest.raises(TrainerMappingError, match="transformed_content"):
+        map_inference_call(fact)

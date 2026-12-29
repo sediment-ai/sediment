@@ -1225,9 +1225,11 @@ def test_client_extractions_replay_as_dated_evidence(postgres_store, tmp_path, s
     # A deletion never scores as retained text.
     fates = derive_fate_result(observations, four_gram_containment)
     assert [(fate.score, fate.fate) for fate in fates.fates] == [(0.0, "deleted")]
-    reason = {"2": "unsupported_operation", "3": "unknown_edit"}[
-        fates.provenance.policy_version
-    ]
+    reason = (
+        "unsupported_operation"
+        if fates.provenance.policy_version == "2"
+        else "unknown_edit"
+    )
     assert fates.skipped == {reason: 2}
 
 

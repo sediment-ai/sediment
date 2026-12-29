@@ -137,9 +137,10 @@ never stored. Direct delivery sends the original body, which the server redacts.
 
 Identity exemptions apply only at known wire locations. Tool arguments and
 results remain content even when a key matches an identity field. If a marker
-exceeds a field limit, the sender drops oversized optional removed text or
-both context fields, marking lost context unknown. An oversized required text
-field retains the marker alone so training excludes it.
+exceeds a field limit, the sender keeps the marker alone, including in
+optional fields. Affected context becomes partial. Credential discovery
+decodes JSON in arguments, content, output and results before replacing
+whole-line copies. The server audits markers in tool names too.
 
 `delivery.py` runs without the core package, so it restates the rules.
 `test_client_redaction_matches_core` compares the two. The server treats a redaction

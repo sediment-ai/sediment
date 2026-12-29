@@ -49,8 +49,11 @@ typed call reference, `tool_name`, `operation`, `file_path` and
   each. `context_coverage` says whether that context is `complete`, `partial` or
   `unknown`. `unknown` says nothing about the file.
 - `source_event_id` names a refusal by the ID of its transcript entry, when that
-  entry holds one result. An Edit observation has none. The extractor makes the
-  reading, and the edit's own ID would turn a second reading into a conflict.
+  entry holds one result. For multipart observations and empty writes the
+  extractor issues a reading ID, `sediment:read:v1:<uuid-hex>:<parts>:<state>`.
+  The count includes omitted parts. State is `present` or `missing` from the
+  file read. One call and file share an ID across its parts and delivery retries.
+  A new reading gets a fresh UUID. Other observations use their natural key.
 - `observed_at` dates one reading of the file. A later reading is another Fact.
   Derivations score the latest reading of each part.
 
@@ -68,7 +71,7 @@ final newline. A proven file edge has an empty context string. Multiple hunks,
 repeated spans, rendered tabs and conflicting changes leave context unknown.
 `unknown_evidence` counts deletions without complete context.
 
-The extractor keeps the latest result and its evidence together. Conflicting
+For Claude Code and pi the extractor keeps the latest result and its evidence together. Conflicting
 results at the same time supply neither an edit nor a refusal. It reports
 `event_time_unknown` for an undated edit and `empty_write_file_missing` when
 a missing file cannot prove an empty write. It skips both observations.

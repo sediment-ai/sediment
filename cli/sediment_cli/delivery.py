@@ -331,6 +331,9 @@ def _redact_text(text: str, known: set[str]) -> str:
     return text
 
 
+_ENCODED_CONTENT = frozenset({"arguments", "content", "output", "result"})
+
+
 def _credentials(value: object, key: str = "") -> Generator[str]:
     """Yield each credential that also identifies a whole line elsewhere."""
     if isinstance(value, dict):
@@ -345,9 +348,9 @@ def _credentials(value: object, key: str = "") -> Generator[str]:
         named = len(found) >= 8 and "\n" not in found
         if named and found.casefold() not in _PLACEHOLDERS:
             yield found
-    elif isinstance(value, str) and key == "arguments":
+    elif isinstance(value, str) and key in _ENCODED_CONTENT:
         with suppress(ValueError, RecursionError):
-            if isinstance(parsed := json.loads(value), dict):
+            if isinstance(parsed := json.loads(value), (dict, list)):
                 yield from _credentials(parsed)
 
 
@@ -360,12 +363,7 @@ def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
             return value
         bearer = _BEARER.fullmatch(value)
         return (bearer["prefix"] if bearer else "") + _MARKER
-    if key in (
-        "arguments",
-        "content",
-        "output",
-        "result",
-    ) and value.lstrip().startswith(("{", "[")):
+    if key in _ENCODED_CONTENT and value.lstrip().startswith(("{", "[")):
         # Decode escapes before matching credential names. Malformed tool
         # arguments are ordinary text. Never rewrite clean argument bytes.
         try:
@@ -423,15 +421,10 @@ def _bound_redacted_edit(event: dict, original: dict) -> None:
         limit = MAX_CONTEXT_BYTES if context else MAX_TEXT_BYTES
         if len(value.encode("utf-8", "replace")) <= limit:
             continue
+        # The server audits the marker even when the original field was optional.
+        event[name] = _MARKER
         if context:
-            event.pop("context_before", None)
-            event.pop("context_after", None)
-            event["context_coverage"] = "unknown"
-        elif name == "removed_text":
-            del event[name]
-        else:
-            # Keep the marker so the server records a transformation.
-            event[name] = _MARKER
+            event["context_coverage"] = "partial"
 
 
 def prepare_event(event: dict) -> object:

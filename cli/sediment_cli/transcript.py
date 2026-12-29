@@ -26,6 +26,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeGuard
+from uuid import uuid4
 
 from . import delivery
 
@@ -306,6 +307,7 @@ def _claude_edit_parts(
                 **base,
                 **_span_edit(part["new_string"], part.get("old_string")),
                 "edit_part_index": index,
+                "part_count": len(edits),
             }
             for index, part in enumerate(edits)
             if isinstance(part, dict) and isinstance(part.get("new_string"), str)
@@ -362,7 +364,7 @@ def _claude_result(entry: dict, results: int) -> dict[str, object]:
     return evidence
 
 
-def _claude_applied(call: dict, result: dict) -> dict:
+def _applied_edit(call: dict, result: dict) -> dict:
     if call["tool_name"] == "Write" and result.get("created"):
         return {**call, "operation": "create"}
     return _with_deletion_evidence(call, result.get("hunks", []))
@@ -450,7 +452,7 @@ def _parse_claude_transcript(
         key = call["tool_use_id"]
         _, status, evidence = outcome.get(key, (None, None, {}))
         if status == "ok" and call.get("edit_mode") != "delete":
-            edits.append(_claude_applied(call, evidence))
+            edits.append(_applied_edit(call, evidence))
         elif status == "reject":
             event = evidence.get("source_event_id")
             refused.append({**call, "source_event_id": event} if event else call)
@@ -712,13 +714,17 @@ def _pi_edit_parts(name: str, arguments: object) -> list[dict[str, object]]:
             return [{"applied_text": content}]
         case "edit", {"edits": list(edits)}:
             parts: list[dict[str, object]] = [
-                {**_span_edit(new, edit.get("oldText")), "edit_part_index": index}
+                {
+                    **_span_edit(new, edit.get("oldText")),
+                    "edit_part_index": index,
+                    "part_count": len(edits),
+                }
                 for index, edit in enumerate(edits)
                 if isinstance(edit, dict)
                 and isinstance(new := edit.get("newText"), str)
             ]
             if len(edits) == 1 and parts:
-                del parts[0]["edit_part_index"]
+                del parts[0]["edit_part_index"], parts[0]["part_count"]
             return parts
     return []
 
@@ -783,7 +789,7 @@ def extract_edits_pi(
     headers = [entry for entry in entries if entry.get("type") == "session"]
     cwd = headers[0].get("cwd") if len(headers) == 1 else None
     edits: list[dict] = []
-    ok: dict[str, list[list[str]]] = {}
+    outcomes: dict[str, _Result] = {}
     for entry in entries:
         match entry:
             case {
@@ -795,12 +801,19 @@ def extract_edits_pi(
             case {
                 "type": "message",
                 "message": {"role": "toolResult", "toolCallId": str(key)} as message,
-            } if not message.get("isError"):
-                ok[key] = _pi_result_hunks(message)
+            }:
+                failed = message.get("isError")
+                _record_result(
+                    outcomes,
+                    key,
+                    _ms_nanos(message.get("timestamp")),
+                    "error" if failed else "ok",
+                    {"hunks": _pi_result_hunks(message)},
+                )
     return [
-        _with_deletion_evidence(e, ok[e["tool_use_id"]])
-        for e in edits
-        if e["tool_use_id"] in ok
+        _applied_edit(edit, outcome[2])
+        for edit in edits
+        if (outcome := outcomes.get(edit["tool_use_id"])) and outcome[1] == "ok"
     ]
 
 
@@ -1443,6 +1456,11 @@ def _line_delta(before: list[str], after: list[str]) -> tuple[int, int]:
     return added, removed
 
 
+def _window_path(path: str) -> str:
+    """Fold redundant separators and dot segments, keeping symlink-sensitive .. intact."""
+    return str(Path(path))
+
+
 def external_deltas(
     snapshots: list[dict],
     observed_file_states: dict[str, str | None],
@@ -1464,10 +1482,11 @@ def external_deltas(
     window. When the next edit started before this one's file was read, the
     two overlap and neither state separates them.
     """
+    states = {_window_path(path): text for path, text in observed_file_states.items()}
     by_file: dict[str, list[dict]] = {}
     for snap in sorted(snapshots, key=lambda s: (s["ts"], s["call_id"])):
         if snap["call_id"] in applied:
-            by_file.setdefault(snap["file_path"], []).append(snap)
+            by_file.setdefault(_window_path(snap["file_path"]), []).append(snap)
     out: dict[str, tuple[int, int]] = {}
     for file_path, snaps in by_file.items():
         for index, snap in enumerate(snaps):
@@ -1479,7 +1498,7 @@ def external_deltas(
                     continue
                 closed = snaps[index + 1]["pre"]
             else:
-                observed_file_text = observed_file_states.get(file_path)
+                observed_file_text = states.get(file_path)
                 if observed_file_text is None:  # unreadable — absent, not zero
                     continue
                 closed = _line_hashes(observed_file_text)
@@ -1565,7 +1584,7 @@ def build_pairs(
     """A missing observation window invalidates external counts for that file.
 
     Edit and Write windows must tile the whole timeline. MultiEdit contributes
-    when available and NotebookEdit never participates.
+    the same kind of window. NotebookEdit never participates.
     """
     edits = (
         extract_edits_pi(entries, session_id, source_path=source_path)
@@ -1631,21 +1650,20 @@ def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
         )
         if observed_file_text is None:
             if edit["tool_name"] in _FILE_EDIT_TOOLS:
-                holed.add(edit["file_path"])
+                holed.add(_window_path(edit["file_path"]))
             continue
         if _over_cap(edit["applied_text"]) or _over_cap(observed_file_text):
             _trail(f"pair over {MAX_TEXT_BYTES}B for {edit['file_path']}; dropped")
             if edit["tool_name"] in _FILE_EDIT_TOOLS:
-                holed.add(edit["file_path"])
+                holed.add(_window_path(edit["file_path"]))
             continue
         shippable.append((edit, observed_file_text))
     for edit in edits:
         if edit["tool_name"] not in _FILE_EDIT_TOOLS:
             continue
         if edit["tool_use_id"] not in deltas:
-            if edit["tool_name"] == _MULTI_EDIT_TOOL:
-                continue
-            holed.add(edit["file_path"])
+            holed.add(_window_path(edit["file_path"]))
+    readings: dict[tuple[str, str], str] = {}
     pairs = []
     for edit, observed_file_text in shippable:
         pair = {
@@ -1657,9 +1675,18 @@ def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
             "observed_at": observed_at,
         }
         pair.pop("read_path", None)
+        count = pair.pop("part_count", None)
+        if count is not None or (
+            edit["tool_name"] in ("Write", "write") and not edit["applied_text"]
+        ):
+            key = edit["tool_use_id"], edit["file_path"]
+            if key not in readings:
+                state = "missing" if _edit_read_path(edit) in missing else "present"
+                readings[key] = f"sediment:read:v1:{uuid4().hex}:{count or 1}:{state}"
+            pair["source_event_id"] = readings[key]
         if (
             edit["tool_name"] in _FILE_EDIT_TOOLS
-            and edit["file_path"] not in holed
+            and _window_path(edit["file_path"]) not in holed
             and edit["tool_use_id"] in deltas
         ):
             pair["external_lines_added"], pair["external_lines_removed"] = deltas[
@@ -1736,7 +1763,6 @@ def build_payload(
             **_edit_fields(p),
             "applied_text": p["applied_text"],
             "observed_file_text": p["observed_file_text"],
-            # This hook makes the reading, so no producer ID names it.
             "observed_at": p["observed_at"],
             # Omitted, never zeroed, when no window covered the call.
             **{
@@ -1881,7 +1907,17 @@ def _publish(url: str, payload: dict) -> bool:
             break
     queued = attempts.pop("queued", 0)
     acknowledged = attempts.pop("acknowledged", 0)
-    complete = not (oversized or attempts)
+    part_counts = Counter(
+        e["source_event_id"]
+        for e in payload["events"]
+        if e["kind"] == EVENT_NAME and "edit_part_index" in e and "source_event_id" in e
+    )
+    missing_parts = sum(
+        max(0, int(reading.split(":")[-2]) - count)
+        for reading, count in part_counts.items()
+        if reading.startswith("sediment:read:v1:")
+    )
+    complete = not (oversized or attempts or missing_parts)
     summary = {
         "candidate_records": {
             "edit_observations": candidates[EVENT_NAME],
@@ -1898,6 +1934,7 @@ def _publish(url: str, payload: dict) -> bool:
         "unsuccessful_requests": attempts,
         "unsuccessful_records": counts,
         "record_too_large": oversized,
+        "missing_edit_parts": missing_parts,
         "unsubmitted_requests": len(remaining),
         "unsubmitted_records": sum(count for _, count in remaining),
         "delivery_mode": "buffered"

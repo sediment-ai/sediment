@@ -3060,7 +3060,7 @@ def _notebook(cells: list[dict]) -> str:
     return json.dumps({"nbformat": 4, "nbformat_minor": 5, "cells": cells})
 
 
-def test_multiedit_without_snapshot_does_not_hole_edit_counts(
+def test_multiedit_without_snapshot_invalidates_file_counts(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "app.py"
@@ -3087,10 +3087,7 @@ def test_multiedit_without_snapshot_does_not_hole_edit_counts(
     ]
     pairs = mod.build_pairs(entries, "sess-1", agent="claude-code")
     by_id = {p["tool_use_id"]: p for p in pairs}
-    assert (
-        by_id["toolu-edit"]["external_lines_added"],
-        by_id["toolu-edit"]["external_lines_removed"],
-    ) == (1, 0)
+    assert "external_lines_added" not in by_id["toolu-edit"]
     assert "external_lines_added" not in by_id["toolu-multi"]
 
 
@@ -3838,3 +3835,86 @@ def test_buffered_packing_accounts_for_expanded_credentials(tmp_path, monkeypatc
         assert b"abcdefgh12345678" not in request.body
         assert delivery._redact_body(request.body) == request.body
         assert delivery.deliver(request).status == "queued"
+
+
+@pytest.mark.parametrize("failed_at", [2000, 3000])
+def test_pi_superseded_or_tied_success_cannot_prove_application(tmp_path, failed_at):
+    target = tmp_path / "file"
+    target.write_text("kept")
+    call = _pi_tool_call(
+        "w", "write", {"path": str(target), "content": "kept"}, ts_ms=1000
+    )
+    ok = _pi_tool_result("w", ts_ms=2000)
+    failed = _pi_tool_result("w", is_error=True, ts_ms=failed_at)
+    for results in ([ok, failed], [failed, ok]):
+        assert not mod.build_pairs([_pi_header(), call, *results], agent="pi")
+        later = _pi_tool_result("w", ts_ms=4000)
+        assert (
+            len(mod.build_pairs([_pi_header(), call, *results, later], agent="pi")) == 1
+        )
+
+
+@pytest.mark.parametrize("agent", ["pi", "claude-code"])
+def test_reading_counts_dropped_trailing_part(tmp_path, monkeypatch, capsys, agent):
+    target = tmp_path / "file"
+    target.write_text("first")
+    texts = ["first", "x" * (mod.MAX_TEXT_BYTES + 1)]
+    if agent == "pi":
+        args = {"path": str(target), "edits": [{"newText": x} for x in texts]}
+        entries = [_pi_header(), _pi_tool_call("m", "edit", args), _pi_tool_result("m")]
+    else:
+        entries = [
+            _assistant_multiedit("m", str(target), [{"new_string": x} for x in texts]),
+            _tool_result("m"),
+        ]
+    monkeypatch.setenv("SEDIMENT_DELIVERY_DIR", str(tmp_path / "queue"))
+    pairs = mod.build_pairs(entries, agent=agent)
+    payload = mod.build_payload("sess-pi", pairs, agent=agent)
+    [event] = payload["events"]
+    assert event["edit_part_index"] == 0
+    assert event["source_event_id"].endswith(":2:present")
+    assert mod.build_payload("sess-pi", pairs, agent=agent) == payload
+    assert not mod._publish("http://127.0.0.1:9", payload)
+    summary, _ = _emission_summary(capsys)
+    assert summary["missing_edit_parts"] == 1
+    assert summary["outcome"] == "partial"
+
+
+def test_pi_empty_write_proves_file_presence(tmp_path):
+    target = tmp_path / "empty"
+    target.touch()
+    args = {"path": str(target), "content": ""}
+    entries = [_pi_header(), _pi_tool_call("w", "write", args), _pi_tool_result("w")]
+    [item] = _stored_edits(entries, agent="pi")[0].edit_observations
+    assert item.source_event_id.endswith(":1:present")
+    target.unlink()
+    assert not mod.build_pairs(entries, agent="pi")
+
+
+@pytest.mark.parametrize("phase", ["absent", "pre", "both"])
+def test_multiedit_windows_use_normalized_paths(tmp_path, delta_cache, phase):
+    target = tmp_path / "file"
+    alias = f"{tmp_path}/./file"
+    target.write_text("a\nb\n")
+    _snapshot("sess-1", "one", target)
+    _land("sess-1", "one", target, "A\nb\n")
+    if phase != "absent":
+        _snapshot("sess-1", "two", alias, tool_name="MultiEdit")
+    target.write_text("A\nB\n")
+    if phase == "both":
+        _snapshot("sess-1", "two", alias, tool_name="MultiEdit", phase="PostToolUse")
+    target.write_text("A\nB\nextra\n")
+    entries = [
+        _assistant_edit("one", str(target), "A"),
+        _tool_result("one"),
+        _assistant_multiedit("two", alias, [{"old_string": "b", "new_string": "B"}]),
+        _tool_result("two"),
+    ]
+    pairs = mod.build_pairs(entries, "sess-1", agent="claude-code")
+    assert len(pairs) == 2
+    if phase == "both":
+        assert [
+            (p["external_lines_added"], p["external_lines_removed"]) for p in pairs
+        ] == [(0, 0), (1, 0)]
+    else:
+        assert all("external_lines_added" not in p for p in pairs)

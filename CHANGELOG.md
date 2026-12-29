@@ -79,6 +79,10 @@
 
 ### Changed
 
+- Preserve edit part counts and file presence across retries. Decline conflicting
+  pi results and omit external counts across uncovered MultiEdit windows.
+  Redact repeated credentials from encoded tool results and audit redaction
+  even when a marker exceeds an edit field limit (#600).
 - New senders request `retryable_skips` with `Sediment-Events-Receipt: 2`. Older
   clients keep receiving the three-field receipt during upgrades (#600).
 - Drop a buffered events batch after one attempt when the server rejects every

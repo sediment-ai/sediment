@@ -440,7 +440,7 @@ def _transform_message(
     for index, part in enumerate(message.parts):
         path = f"{location}/parts/{index}"
         updates: dict[str, object]
-        for name in ("content", "arguments", "arguments_raw", "result"):
+        for name in ("content", "name", "arguments", "arguments_raw", "result"):
             audit.content(f"{path}/{name}", getattr(part, name, None))
         if isinstance(part, (TextPart, ReasoningPart)):
             updates = {"content": audit.text(f"{path}/content", part.content, redact)}
@@ -455,8 +455,10 @@ def _transform_message(
         else:
             updates = {"result": audit.json(f"{path}/result", part.result, known)}
         parts.append(part.model_copy(update=updates))
+    audit.content(f"{location}/role", message.role)
     updates = {"parts": parts, "role": audit.text(f"{location}/role", message.role)}
     if message.finish_reason is not None:
+        audit.content(f"{location}/finish_reason", message.finish_reason)
         updates["finish_reason"] = audit.text(
             f"{location}/finish_reason", message.finish_reason
         )
