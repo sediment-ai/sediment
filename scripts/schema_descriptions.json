@@ -91,6 +91,7 @@
     "attribution_source": "How the underlying attribution was established.",
     "branch": "The branch the run or commit belongs to.",
     "captured_at": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock.",
+    "disputed_ci_outcome_ids": "Carried verdict receipts whose workflow also has a disputed run on this commit. They cannot supply a commit label.",
     "ci_outcomes": "The CI runs recorded for this commit.",
     "chosen": "The preferred trainer-facing response messages.",
     "commit_sha": "Full-length commit sha, lowercased.",

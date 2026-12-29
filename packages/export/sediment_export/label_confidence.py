@@ -325,6 +325,7 @@ def resolve_ci_resolution_result(
         attributed_completion.ci_outcomes if outcomes is None else outcomes,
         policy,
         quarantine_revision=attributed_completion.provenance.quarantine_revision,
+        disputed_outcome_ids=attributed_completion.disputed_ci_outcome_ids,
         repository_context=repository_context,
     )
 

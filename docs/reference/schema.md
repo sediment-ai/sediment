@@ -577,7 +577,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/edit-
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/attributed-completion/v8.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v8.json`.
+Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/attributed-completion/v9.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v9.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -598,12 +598,13 @@ Canonical schema: [JSON Schema, version 8](../../schemas/derived-artifacts/attri
 | `repository_identity` | [`RepositoryIdentity`](#repositoryidentity) or null | Qualified provider, host, and repository ID. |
 | `source_push_id` | string or null | The Push that triggered this Git-note observation. |
 | `edit_retentions` | array of [`EditRetention`](#editretention) | Edit retention scores for the row's decisions, in the same order. A decision without a score has no entry. |
+| `disputed_ci_outcome_ids` | array of string | Carried verdict receipts whose workflow also has a disputed run on this commit. They cannot supply a commit label. |
 
 ### Rollout
 
 One canonical session trajectory.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/rollout/v9.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/derived-artifacts/rollout/v10.json). ID: `https://sediment.so/schemas/derived-artifacts/rollout/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -616,6 +617,7 @@ Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/rollo
 | `provenance` | [`Provenance`](#provenance) | The structured provenance for this artifact. |
 | `split` | `train` or `eval` | Which side of the deterministic eval split this row is on, hashed on `session_id` so a session never straddles both. |
 | `session_commit_observations` | array of [`SessionCommitObservation`](#sessioncommitobservation) | Captured Facts matching this Session and its repository-qualified commits at the derivation boundary. These Facts do not prove individual-call authorship. |
+| `disputed_ci_outcome_ids` | array of string | Carried verdict receipts whose workflow also has a disputed run on this commit. They cannot supply a commit label. |
 
 ### CommitRef
 

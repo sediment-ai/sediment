@@ -86,7 +86,10 @@ from sediment_derive.attachment import (
     join_decisions_by_call_ref_result,
 )
 from sediment_derive.attribution import AttributionSource
-from sediment_derive.ci_resolution import derive_ci_resolution_result
+from sediment_derive.ci_resolution import (
+    CIResolutionResult,
+    derive_ci_resolution_result,
+)
 from sediment_derive.inference_call import inference_fact_id
 from sediment_derive.repository_context import (
     resolve_derivation_context,
@@ -144,6 +147,7 @@ class AttributedCompletion:
     source_push_id: NonEmptyId | None = None
     # Scores for the decisions above that have one, in the same order.
     edit_retentions: tuple[EditRetention, ...] = ()
+    disputed_ci_outcome_ids: tuple[NonEmptyId, ...] = ()
 
     def __post_init__(self) -> None:
         # Both are ordered and unique, so one pass finds any duplicate, unknown,
@@ -502,7 +506,7 @@ def _emit_attributed_rows(
     context: RepositoryContext,
     decisions_by_completion: dict[str, list[DeveloperDecision]],
     retention: dict[str, EditRetention],
-    outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]],
+    ci_result: CIResolutionResult,
     observation_bindings: dict[
         tuple[CommitKey, str], tuple[SessionCommitObservation, ...]
     ],
@@ -542,7 +546,7 @@ def _emit_attributed_rows(
             decisions_by_completion.get(attribution.inference_call_id, ())
         )
         outcomes = sorted(
-            outcomes_by_commit.get(commit, ()),
+            ci_result.outcomes_by_commit.get(commit, ()),
             key=lambda o: o.outcome_id,
         )
         result.rows.append(
@@ -560,6 +564,7 @@ def _emit_attributed_rows(
                 decisions=turn_decisions,
                 edit_retentions=_retentions(turn_decisions, retention),
                 ci_outcomes=outcomes,
+                disputed_ci_outcome_ids=ci_result.disputed_ids_for(outcomes),
                 provenance=provenance,
                 split=split_of(attribution.session_id, eval_fraction),
                 session_commit_observations=observation_bindings.get(
@@ -822,14 +827,13 @@ def _assemble_attributed_completions_result(
     )
     skipped.update(outcome_result.outcome_skips)
     skipped.update(outcome_result.run_skips)
-    outcomes_by_commit = outcome_result.outcomes_by_commit
     if ci_outcomes is not None:
         selected_keys = {
             CommitKey(resolved.key, item.commit_sha)
             for item in ci_outcomes
             if (resolved := context.resolve_fact(item)).key is not None
         }
-        outcomes_by_commit = {
+        outcome_result.outcomes_by_commit = {
             key: items
             for key, items in outcome_result.outcomes_by_commit.items()
             if key in selected_keys
@@ -856,7 +860,7 @@ def _assemble_attributed_completions_result(
         context=context,
         decisions_by_completion=decisions_by_completion,
         retention=retention,
-        outcomes_by_commit=outcomes_by_commit,
+        ci_result=outcome_result,
         observation_bindings=observation_bindings,
         provenance=provenance,
         eval_fraction=policy.eval_fraction,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -22,6 +23,8 @@ from sediment_core import (
     ForgeHost,
     UtcRepresentableDatetime,
     NonEmptyId,
+    INFERENCE_REPORT_ROW_LIMIT,
+    OperationalReportLimitExceeded,
     OrgId,
     RequiredRepoSlug,
     WorkflowName,
@@ -38,6 +41,7 @@ from .repository_identity import (
     RepositoryKey,
     commit_sort_key,
     repository_identity_of,
+    repository_sort_key,
 )
 
 _VERDICTS = frozenset({CIResult.PASSED, CIResult.FAILED})
@@ -251,11 +255,22 @@ class CIDiagnostics:
 @dataclass
 class CIResolutionResult(CIDiagnostics):
     resolutions: list[CIResolution] = field(default_factory=list)
+    disputed_verdicts: set[tuple[OrgId, NonEmptyId]] = field(default_factory=set)
     disputed_workflows: set[tuple[WorkflowKey, CommitSha]] = field(default_factory=set)
     conflicting_commit_keys: frozenset[CommitKey] = field(default_factory=frozenset)
     outcomes_by_commit: dict[CommitKey, tuple[CIOutcome, ...]] = field(
         default_factory=dict
     )
+
+    def disputed_ids_for(self, outcomes: Iterable[CIOutcome]) -> tuple[NonEmptyId, ...]:
+        """Keep the veto on surviving receipts when a disputed run is excluded."""
+        return tuple(
+            sorted(
+                row.outcome_id
+                for row in outcomes
+                if (row.org_id, row.outcome_id) in self.disputed_verdicts
+            )
+        )
 
 
 def derive_ci_resolution_result(
@@ -263,6 +278,7 @@ def derive_ci_resolution_result(
     policy: CIResolutionPolicy | None = None,
     *,
     quarantine_revision: int = 0,
+    disputed_outcome_ids: Iterable[NonEmptyId] = (),
     repository_context: RepositoryContext | None = None,
 ) -> CIResolutionResult:
     """Resolve attempts within captured repository identity and forge instance.
@@ -280,23 +296,34 @@ def derive_ci_resolution_result(
     )
     result = CIResolutionResult()
 
-    # Collapse only identical copies. A same-ID copy that disagrees is evidence
-    # of a conflict, and input order must not decide which one survives.
-    copies_by_source: dict[tuple[str, str], list[CIOutcome]] = defaultdict(list)
-    for outcome in outcomes:
-        copies = copies_by_source[(outcome.org_id, outcome.outcome_id)]
-        if outcome not in copies:
-            copies.append(outcome)
-    outcomes = tuple(row for copies in copies_by_source.values() for row in copies)
-    if repository_context is not None:
-        outcomes = tuple(
-            outcome
-            for outcome in outcomes
-            if outcome.org_id == repository_context.org_id
-            and outcome.captured_at.astimezone(UTC) <= repository_context.as_of
-        )
+    # Check identity before grouping by provider run or attempt. A changed
+    # run identifier on a second copy must invalidate both claimed runs.
+    first_by_id = {}
+    contradictions = set()
+    visible = []
+    for row in outcomes:
+        if repository_context is not None and (
+            row.org_id != repository_context.org_id
+            or row.captured_at.astimezone(UTC) > repository_context.as_of
+        ):
+            continue
+        source = (row.org_id, row.outcome_id)
+        first = first_by_id.get(source)
+        if first is None:
+            first_by_id[source] = row
+        elif first == row:
+            continue
+        else:
+            contradictions.add(source)
+        visible.append(row)
+    # An explicit context can still diagnose a changed repository witness.
+    # Never build an implicit context from contradictory copies.
     indexed = index_ci_outcomes_by_commit_key_result(
-        outcomes,
+        visible
+        if repository_context is not None
+        else (
+            row for source, row in first_by_id.items() if source not in contradictions
+        ),
         repository_context=repository_context,
     )
     result.outcome_skips.update(indexed.skipped)
@@ -306,13 +333,24 @@ def derive_ci_resolution_result(
             keys_by_source[(outcome.org_id, outcome.outcome_id)].add(commit)
     by_run = defaultdict(list)
     incomplete_runs = set()
-    for outcome in outcomes:
+    invalid_runs = set()
+    for outcome in visible:
         run_key = _run_key(outcome)
         by_run[run_key].append(outcome)
         source = (outcome.org_id, outcome.outcome_id)
-        if source in indexed.declined_sources or not keys_by_source[source]:
+        if source in indexed.declined_sources:
+            incomplete_runs.add(run_key)
+        elif source in contradictions:
+            invalid_runs.add(run_key)
+            if repository_context is None:
+                repository = RepositoryKey(
+                    outcome.org_id, repository_identity_of(outcome)
+                )
+                keys_by_source[source].add(CommitKey(repository, outcome.commit_sha))
+        elif not keys_by_source[source]:
             incomplete_runs.add(run_key)
 
+    conflicting_commits = set()
     by_commit: dict[CommitKey, list[WorkflowCIResolution]] = defaultdict(list)
     sources_by_commit = defaultdict(list)
     for run_key, run_outcomes in by_run.items():
@@ -321,23 +359,25 @@ def derive_ci_resolution_result(
         )
         run_outcomes.sort(key=lambda row: row.run_attempt or 0)
         run = _resolve_run(run_outcomes)
-        if run_key in incomplete_runs or run.conflict or len(keys) != 1:
+        if (
+            run_key in incomplete_runs
+            or run_key in invalid_runs
+            or run.conflict
+            or len(keys) != 1
+        ):
             if run_key not in incomplete_runs:
                 result.run_skips["conflicting_run_identity"] += 1
-                result.conflicting_commit_keys |= keys
+                conflicting_commits.update(keys)
             for row in run_outcomes:
-                repo_keys = {
-                    key.repository
-                    for key in keys_by_source[(row.org_id, row.outcome_id)]
-                } or {RepositoryKey(row.org_id, repository_identity_of(row))}
-                for repo_key in repo_keys:
-                    if workflow := WorkflowKey.of(repo_key, row):
-                        result.disputed_workflows.add((workflow, row.commit_sha))
+                repository = RepositoryKey(row.org_id, repository_identity_of(row))
+                if workflow := WorkflowKey.of(repository, row):
+                    result.disputed_workflows.add((workflow, row.commit_sha))
             continue
         commit = next(iter(keys))
         sources_by_commit[commit].extend(run_outcomes)
         by_commit[commit].append(_resolve_workflow(run_outcomes, policy, run))
 
+    result.conflicting_commit_keys = frozenset(conflicting_commits)
     for commit, sources in sources_by_commit.items():
         result.outcomes_by_commit[commit] = tuple(
             sorted(
@@ -346,6 +386,7 @@ def derive_ci_resolution_result(
             )
         )
 
+    carried_disputes = frozenset(disputed_outcome_ids)
     for commit in sorted(by_commit, key=commit_sort_key):
         repository = commit.repository
         repository_identity = repository.identity
@@ -358,12 +399,17 @@ def derive_ci_resolution_result(
         votes = _Votes()
         for workflow in workflows:
             key = WorkflowKey.of(repository, workflow)
-            votes.add(
-                key,
-                workflow.verdict,
-                disputed=key is not None
-                and (key, commit.commit_sha) in result.disputed_workflows,
+            verdict_id = workflow.verdict_outcome_id
+            disputed = verdict_id is not None and (
+                verdict_id in carried_disputes
+                or (
+                    key is not None
+                    and (key, commit.commit_sha) in result.disputed_workflows
+                )
             )
+            if disputed and verdict_id is not None:
+                result.disputed_verdicts.add((repository.org_id, verdict_id))
+            votes.add(key, workflow.verdict, disputed=disputed)
         verdict = votes.resolve(policy.commit_verdict, result)
         reliability = None
         if verdict is not None:
@@ -597,6 +643,40 @@ def _workflow_key(resolution: WorkflowCIResolution) -> tuple:
     )
 
 
+def _check_report_width(size: int) -> None:
+    if size > INFERENCE_REPORT_ROW_LIMIT:
+        raise OperationalReportLimitExceeded(
+            "CI workflow claims exceed report capacity"
+        )
+
+
+@dataclass
+class _RunClaims:
+    """Collect distinct claim keys while the resolver consumes attempts once."""
+
+    workflows: set[tuple[tuple[str, ...], WorkflowKey]] = field(default_factory=set)
+    coordinate: tuple[str, ...] = ()
+
+    def observe(self, attempts: Iterable[CIOutcome]):
+        for row in attempts:
+            repository = RepositoryKey(row.org_id, repository_identity_of(row))
+            key = (*repository_sort_key(repository), row.commit_sha)
+            # Match the cursor's independent minima, including split runs that
+            # claim different repository lifetimes AND different commits.
+            if not self.coordinate:
+                self.coordinate = key
+            elif key != self.coordinate:
+                self.coordinate = (
+                    *key[:-2],
+                    min(key[-2], self.coordinate[-2]),
+                    min(key[-1], self.coordinate[-1]),
+                )
+            if workflow := WorkflowKey.of(repository, row):
+                self.workflows.add((key, workflow))
+                _check_report_width(len(self.workflows))
+            yield row
+
+
 def report_ci_counts(
     snapshot,
     org_id: OrgId,
@@ -605,7 +685,7 @@ def report_ci_counts(
     *,
     sources_only: bool = False,
 ) -> CIDiagnostics:
-    """Fold complete visible runs and commits with constant application state."""
+    """Fold the ordered cursor with bounded run, commit and forward-dispute state."""
     counts = CIDiagnostics()
     if sources_only:
         if missing := snapshot.count_unnamed_ci_outcomes(org_id, as_of):
@@ -613,54 +693,45 @@ def report_ci_counts(
         return counts
 
     aggregate = (policy or CIResolutionPolicy()).commit_verdict
-    current: CommitKey | None = None
+    current = ()
     votes = _Votes()
-    disputed_by_commit: dict[CommitKey, set[WorkflowKey]] = defaultdict(set)
+    pending = {}
+    heap = []
+    width = 0
 
-    def _flush(commit_key: CommitKey | None) -> None:
-        if commit_key is not None and (
-            votes.seen_keys & disputed_by_commit.pop(commit_key, set())
-        ):
+    def flush():
+        if not votes.seen_keys.isdisjoint(pending.get(current, ())):
             votes.disputed = True
         votes.resolve(aggregate, counts)
 
-    def _stream_order_key(commit_key: CommitKey) -> tuple[str, str, str, str]:
-        ident = commit_key.repository.identity
-        return (
-            ident.provider.value,
-            ident.host,
-            ident.repository_id,
-            commit_key.commit_sha,
-        )
-
     for _, attempts in groupby(snapshot.stream_ci_attempts(org_id, as_of), _run_key):
-        run_rows = list(attempts)
-        run = _resolve_run(run_rows)
+        claims = _RunClaims()
+        run = _resolve_run(claims.observe(attempts))
+        # Advance even if every run is disputed. Keep only claims against
+        # this coordinate or a later one, without rescanning pending keys.
+        if current != claims.coordinate:
+            flush()
+            current = claims.coordinate
+            votes = _Votes()
+            while heap and heap[0] < current:
+                width -= len(pending.pop(heapq.heappop(heap)))
         if run.missing_repo or run.conflict:
             if run.missing_repo:
                 counts.outcome_skips["repository_identity_absent"] += run.missing_repo
             else:
                 counts.run_skips["conflicting_run_identity"] += 1
-            for row in run_rows:
-                repo_key = RepositoryKey(row.org_id, repository_identity_of(row))
-                if workflow := WorkflowKey.of(repo_key, row):
-                    disputed_by_commit[CommitKey(repo_key, row.commit_sha)].add(
-                        workflow
-                    )
+            for key, workflow in claims.workflows:
+                if key not in pending:
+                    heapq.heappush(heap, key)
+                    pending[key] = set()
+                if workflow not in pending[key]:
+                    pending[key].add(workflow)
+                    width += 1
+                    _check_report_width(width)
             continue
         row = run.representative
         repository = RepositoryKey(row.org_id, repository_identity_of(row))
-        commit = CommitKey(repository, row.commit_sha)
-        if current != commit:
-            _flush(current)
-            if disputed_by_commit:
-                cutoff = _stream_order_key(commit)
-                for stale in [
-                    key for key in disputed_by_commit if _stream_order_key(key) < cutoff
-                ]:
-                    del disputed_by_commit[stale]
-            current = commit
-            votes = _Votes()
         votes.add(WorkflowKey.of(repository, row), run.verdict)
-    _flush(current)
+        _check_report_width(len(votes.seen_keys))
+    flush()
     return counts

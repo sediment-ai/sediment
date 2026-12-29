@@ -81,7 +81,10 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v9. Rebuild older bundles from Facts.
+Use bundle v10. Rebuild older bundles from Facts. Attributed completions
+and Rollouts carry `disputed_ci_outcome_ids`. A surviving receipt listed
+there shares a workflow with a disputed run. Keep the marker on replay so
+that the commit cannot supply a verified training label.
 The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.

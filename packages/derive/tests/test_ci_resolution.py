@@ -621,3 +621,101 @@ def test_duplicate_outcome_objects_and_provenance_validation():
         CIProvenance("4", 0, commit_verdict="bad")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown commit verdict mode"):
         CommitVerdictPolicy("invalid")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "changes, runs",
+    [
+        ({"run_attempt": 2}, 1),
+        ({"run_id": "another", "workflow_id": "lint"}, 2),
+        ({"run_id": "another", "commit_sha": "f" * 40}, 2),
+        ({"attestation": AttestationSource.CI}, 1),
+    ],
+)
+def test_incompatible_outcome_copies_decline_every_claimed_run(changes, runs):
+    first = _outcome(CIResult.FAILED, outcome_id="shared", run_attempt=1)
+    second = first.model_copy(update={"result": CIResult.PASSED, **changes})
+    for facts in ([first, second, first], [second, first, second]):
+        for mode in ("unanimous_only", "any_failed_fails"):
+            policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+            result = derive_ci_resolution_result(facts, policy)
+            assert result.run_skips == {"conflicting_run_identity": runs}
+            assert not result.resolutions
+            assert not result.outcomes_by_commit
+
+
+def test_future_duplicate_does_not_poison_visible_outcome():
+    row = _outcome(CIResult.PASSED, outcome_id="shared")
+    later = row.model_copy(
+        update={"run_attempt": 2, "captured_at": BASE + timedelta(days=1)}
+    )
+    result = derive_ci_resolution_result(
+        [later, row], repository_context=_context([row])
+    )
+    [resolution] = result.resolutions
+    assert resolution.verdict == CIResult.PASSED and not result.skipped
+
+
+def test_diagnostic_fold_releases_disputes_and_attempts(monkeypatch):
+    import weakref
+    from sediment_derive import ci_resolution
+
+    monkeypatch.setattr(ci_resolution, "INFERENCE_REPORT_ROW_LIMIT", 3)
+
+    class Cursor:
+        def stream_ci_attempts(self, org_id, as_of):
+            for i in range(100):
+                for result in (CIResult.PASSED, CIResult.FAILED):
+                    yield _outcome(
+                        result,
+                        outcome_id=f"{i}-{result}",
+                        run_id=f"run-{i}",
+                        commit_sha=f"{i:040x}",
+                    )
+            # A long run occupies one workflow key, even with many retries.
+            first = None
+            for attempt in range(1, 1001):
+                row = _outcome(
+                    CIResult.PASSED,
+                    outcome_id=str(attempt),
+                    commit_sha="e" * 40,
+                    run_attempt=attempt,
+                )
+                if attempt == 1:
+                    first = weakref.ref(row)
+                yield row
+                if attempt == 900:
+                    assert first() is None
+
+    counts = ci_resolution.report_ci_counts(Cursor(), ORG, BASE)
+    assert counts.by_unit() == {"runs": {"conflicting_run_identity": 100}}
+
+
+def test_diagnostic_fold_keeps_future_disputes_and_bounds_fanout(monkeypatch):
+    from sediment_core import OperationalReportLimitExceeded
+    from sediment_derive import ci_resolution
+
+    class Cursor:
+        def stream_ci_attempts(self, org_id, as_of):
+            for i in range(3):
+                yield _outcome(
+                    CIResult.PASSED,
+                    outcome_id=str(i),
+                    run_attempt=i + 1,
+                    commit_sha=f"{i:040x}",
+                )
+            yield _outcome(
+                CIResult.FAILED,
+                outcome_id="clean",
+                run_id="sibling",
+                commit_sha=f"{2:040x}",
+            )
+
+    cursor = Cursor()
+    expected = derive_ci_resolution_result(cursor.stream_ci_attempts(ORG, BASE))
+    actual = ci_resolution.report_ci_counts(cursor, ORG, BASE)
+    assert actual.by_unit() == expected.by_unit()
+    assert actual.commit_skips == {"ambiguous_workflow_verdicts": 1}
+    monkeypatch.setattr(ci_resolution, "INFERENCE_REPORT_ROW_LIMIT", 2)
+    with pytest.raises(OperationalReportLimitExceeded):
+        ci_resolution.report_ci_counts(cursor, ORG, BASE)

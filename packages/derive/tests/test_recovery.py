@@ -1376,3 +1376,36 @@ def test_single_commit_conflict_without_mirror_counts_workflow_conflict_not_mirr
     )
     assert result.pairs == []
     assert result.skipped == {"workflow_conflict": 1}
+
+
+def test_recovery_walk_has_linear_space_on_long_history():
+    import tracemalloc
+    from sediment_derive.recovery import _transitions
+
+    def peak(size):
+        nodes = [f"{index:040x}" for index in range(size)]
+        parents = {sha: (nodes[i - 1],) if i else () for i, sha in enumerate(nodes)}
+        red = _outcome(nodes[0], CIResult.FAILED, minutes=0)
+        green = _outcome(nodes[1], CIResult.PASSED, minutes=1)
+        checks = {sha: green if i % 2 else red for i, sha in enumerate(nodes)}
+        skipped = Counter()
+        tracemalloc.start()
+        try:
+            assert sum(1 for _ in _transitions(parents, checks, skipped)) == size // 2
+            assert not skipped
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    # Quadrupling the chain must not require a bit for every ancestor pair.
+    assert peak(20_000) < 7 * peak(5_000)
+
+
+def test_commit_parents_walks_one_input_stream(tmp_path):
+    work = make_work_repo(tmp_path)
+    root = _commit(work, "root")
+    tip = _commit(work, "tip")
+    mirror = RepoMirror(work)
+    assert mirror.commit_parents([tip, root, tip, "f" * 40]) == {root: (), tip: (root,)}
+    with pytest.raises(ValueError):
+        mirror.commit_parents([tip + "\n--all"])

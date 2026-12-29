@@ -5,7 +5,9 @@
 ### Breaking changes
 
 - Re-export Recovery rows (v5), RLVR tasks (v7), RLVR rollouts (v10), and
-  derived bundles (v10; `AttributedCompletion` v7, `Rollout` v7). Derived
+  derived bundles (v10). Attributed completions (schema v9) and Rollouts
+  (schema v10) retain CI disputes through replay. Both derivations use
+  Policy v7. Derived
   artifact contracts advance to `CIResolution` v5, `WorkflowCIResolution` v4
   (renamed from `CIWorkflowResolution`), `RecoverySample` v5 (adds `provider`,
   `ci_instance_host`, and `workflow_id`), and `accepted-work-lifecycle` v5

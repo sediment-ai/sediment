@@ -308,14 +308,14 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "attributed-completion",
                 "One canonical attributed completion.",
-                version=8,
+                version=9,
             ),
             _contract(
                 Rollout,
                 "derived-artifacts",
                 "rollout",
                 "One canonical session trajectory.",
-                version=9,
+                version=10,
             ),
             _contract(
                 CommitRef,

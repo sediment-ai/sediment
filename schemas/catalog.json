@@ -177,18 +177,18 @@
       "output_path": "schemas/derived-artifacts/edit-retention/v1.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/attributed-completion/v8.json",
-      "schema_version": 8,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/attributed-completion/v9.json",
+      "schema_version": 9,
       "python_type": "sediment_export.attributed_completions.AttributedCompletion",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/attributed-completion/v8.json"
+      "output_path": "schemas/derived-artifacts/attributed-completion/v9.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/rollout/v9.json",
-      "schema_version": 9,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/rollout/v10.json",
+      "schema_version": 10,
       "python_type": "sediment_derive.rollout.Rollout",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/rollout/v9.json"
+      "output_path": "schemas/derived-artifacts/rollout/v10.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/commit-ref/v3.json",

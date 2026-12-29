@@ -398,6 +398,7 @@ def _reward_resolution(
         rollout.terminal_outcomes,
         policy,
         quarantine_revision=rollout.provenance.quarantine_revision,
+        disputed_outcome_ids=rollout.disputed_ci_outcome_ids,
         repository_context=repository_context,
     )
     positions = {

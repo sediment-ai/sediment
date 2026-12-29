@@ -72,6 +72,10 @@ not an immutable `is_flake` fact. CI-system errors, timeouts, cancellations,
 skips, neutral results, and unknown results remain visible but neutral unless a
 versioned policy explicitly interprets them.
 
+Apply the visibility boundary before comparing copies of a Fact. Collapse
+identical copies. If one outcome ID names incompatible evidence in the same
+tenant, decline every run it claims, even across different attempt numbers.
+
 Resolve each provider run within its tenant, forge provider and host, CI
 provider and `ci_instance_host`. All attempts must name the same repository
 lifetime, commit, branch and workflow metadata. Receipts of one attempt
@@ -92,6 +96,11 @@ evidence and reliability. A retry that changes verdict defaults to reliability
 when [ADR 0011](0011-training-objectives-own-evidence-interpretation.md)
 supplies a verdict. Count repository declines per source outcome, disputed
 runs per run and ambiguous aggregates per commit.
+
+A disputed run can invalidate a surviving verdict from the same workflow.
+Carry that verdict's outcome ID in `disputed_ci_outcome_ids` on Attributed
+completions and Rollouts. Reapply the dispute before aggregation on replay.
+All artifacts carrying a receipt must agree on its dispute status.
 
 Recovery follows a `WorkflowKey` within one repository lifetime, branch,
 CI provider and CI instance. Use a workflow ID when present, otherwise a

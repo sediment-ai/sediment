@@ -415,28 +415,48 @@ def _agreed_check(rows: list[CIOutcome], skipped: Counter[str]) -> CIOutcome | N
     return min(rows, key=lambda row: row.run_id)
 
 
-def _nearest_checks(
-    parents: dict[str, tuple[str, ...]], positions: dict[str, int]
-) -> tuple[dict[str, frozenset[str]], dict[str, int]]:
-    """Each check's nearest checked ancestors, and a bitmask of all of them."""
-    nearest: dict[str, frozenset[str]] = {}
-    before: dict[str, int] = {}
-    visible: dict[str, frozenset[str]] = {}
-    for commit, above in parents.items():
-        found = frozenset().union(*(visible[parent] for parent in above))
-        older = 0
-        if len(found) > 1 or commit in positions:
-            for sha in found:
-                older |= before[sha]
-            found = frozenset(sha for sha in found if not older >> positions[sha] & 1)
-        if commit in positions:
-            nearest[commit] = found
-            for sha in found:
-                older |= 1 << positions[sha]
-            before[commit] = older
-            found = frozenset((commit,))
-        visible[commit] = found
-    return nearest, before
+def _nearest_checks(sha, parents, checks, rank) -> set[str]:
+    """Walk back to the first check on each path, then remove older merge parents."""
+    pending = list(parents[sha])
+    visited = set()
+    found = set()
+    while pending:
+        node = pending.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        if node in checks:
+            found.add(node)
+        else:
+            pending.extend(parents[node])
+    if len(found) < 2:
+        return found
+
+    # A merge may reach the same check directly and through a later check.
+    # Git supplied parents first. No candidate predates the oldest one.
+    floor = min(rank[node] for node in found)
+    pending = [parent for node in found for parent in parents[node]]
+    visited.clear()
+    while pending:
+        node = pending.pop()
+        if node in visited or rank[node] < floor:
+            continue
+        visited.add(node)
+        found.discard(node)
+        pending.extend(parents[node])
+    return found
+
+
+def _all_passes_precede(sha, parents, passes) -> bool:
+    """A terminal failure is ordinary if every pass is already in its history."""
+    pending = list(parents[sha])
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if node not in visited:
+            visited.add(node)
+            pending.extend(parents[node])
+    return passes <= visited
 
 
 def _transitions(
@@ -444,37 +464,41 @@ def _transitions(
     checks: dict[str, CIOutcome | None],
     skipped: Counter[str],
 ):
-    """Yield each failure whose fix Git proves unique, and count the others."""
-    positions = {sha: index for index, sha in enumerate(checks)}
-    nearest, before = _nearest_checks(parents, positions)
-    following = defaultdict(set)
-    for sha, ancestors in nearest.items():
-        for ancestor in ancestors:
-            following[ancestor].add(sha)
+    """Keep one successor and ambiguity flags per check, never transitive closure."""
+    rank = {sha: index for index, sha in enumerate(parents)}
+    ordered = [sha for sha in parents if sha in checks]
     passes = {
-        sha for sha, row in checks.items() if row and row.result != CIResult.FAILED
+        sha for sha, row in checks.items() if row and row.result == CIResult.PASSED
     }
+    missing_pass = not passes.issubset(parents)
+    following = {}
+    ambiguous = set()
+    has_pass = set()
+    for sha in ordered:
+        nearest = _nearest_checks(sha, parents, checks, rank)
+        for ancestor in nearest:
+            if ancestor in following or len(nearest) > 1:
+                ambiguous.add(ancestor)
+            following[ancestor] = sha
+            if sha in passes:
+                has_pass.add(ancestor)
 
-    for sha in (*nearest, *sorted(checks.keys() - nearest)):
+    for sha in (*ordered, *sorted(checks.keys() - parents.keys())):
         failed = checks[sha]
         if failed is None or failed.result != CIResult.FAILED:
             continue
-        if not (candidates := following[sha]):
-            # No check descends from this failure. That is a lost transition
-            # only if some pass isn't provably older.
-            older = before.get(sha, 0)
-            if unordered := {p for p in passes if not older >> positions[p] & 1}:
-                lost = sha not in nearest or unordered - nearest.keys()
-                skipped["ancestry_check_failed" if lost else "not_ancestor"] += 1
+        if sha not in following:
+            if sha not in parents or missing_pass:
+                skipped["ancestry_check_failed"] += 1
+            elif not _all_passes_precede(sha, parents, passes):
+                skipped["not_ancestor"] += 1
             continue
-        fixes = candidates & passes
-        if not fixes:
+        if sha not in has_pass:
             continue
-        [fixed, *others] = candidates
-        if others or nearest[fixed] != {sha}:
+        if sha in ambiguous:
             skipped["not_ancestor"] += 1
             continue
-        row = checks[fixed]
+        row = checks[following[sha]]
         assert row is not None
         start, end = failed.occurred_at, row.occurred_at
         if start and end and start.astimezone(UTC) >= end.astimezone(UTC):
