@@ -386,7 +386,11 @@ def _run_git(
 
 
 def _git(cwd: Path | None, *args: str, stdin_text: str | None = None) -> str:
-    result = _run_git(cwd, *args, stdin_text=stdin_text)
+    result = (
+        _run_git(cwd, *args)
+        if stdin_text is None
+        else _run_git(cwd, *args, stdin_text=stdin_text)
+    )
     if result.returncode != 0:
         raise MirrorError(
             f"git {args[0]} failed: {result.stderr.strip()}",

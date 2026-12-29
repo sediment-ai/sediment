@@ -435,5 +435,6 @@ def test_disputed_workflow_cannot_regain_label_after_bundle_round_trip(
         [trajectory] = project_sediment_rollouts(
             [rollout], policy, repository_context=context
         ).rows
-        assert trajectory.ci_resolution is None and trajectory.reward_source is None
-        assert trajectory.ci_resolutions[0].verdict is None
+        assert "ci_resolution" not in trajectory.body
+        assert "reward_source" not in trajectory.body
+        assert trajectory.body["ci_resolutions"][0]["verdict"] is None
