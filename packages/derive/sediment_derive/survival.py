@@ -25,7 +25,7 @@ from sediment_core import (
 )
 
 from .provenance import Provenance
-from .survival_scoring import RETENTION_SCORER_VERSION, score_edit
+from .survival_scoring import RETENTION_SCORER_VERSION, reading_evidence, score_edit
 
 logger = logging.getLogger("sediment.derive.survival")
 
@@ -44,8 +44,8 @@ class FatePolicy:
 
     deleted_max: float = 0.1
     unmodified_min: float = 0.9
-    # Version 3 declines conflicting readings and scores supported deletions.
-    policy_version: str = "3"
+    # Version 4 requires evidence of file presence for empty writes.
+    policy_version: str = "4"
 
     def __post_init__(self) -> None:
         for name in ("deleted_max", "unmodified_min"):
@@ -102,23 +102,28 @@ def _file_key(item: EditObservation, path: str) -> _FileKey:
     return item.org_id, item.agent_harness, item.session_id, path
 
 
-def _path_aliases(items: list[EditObservation]) -> dict[_FileKey, str]:
-    """Only resolve a relative name against a unique absolute path in its Session."""
-    relative: set[_FileKey] = set()
-    absolute: set[_FileKey] = set()
+type _AliasKey = tuple[OrgId, AgentHarness, CallRef, str]
+
+
+def _path_aliases(items: list[EditObservation]) -> dict[_AliasKey, str]:
+    """An unrelated call cannot change the file identity of this edit."""
+    paths: dict[_CallKey, set[str]] = defaultdict(set)
     for item in items:
-        path = _edit_path_key(item.file_path)
-        (absolute if _absolute(path) else relative).add(_file_key(item, path))
-    aliases: dict[_FileKey, str] = {}
-    if relative:
-        for org, harness, session, path in absolute:
+        paths[item.org_id, item.agent_harness, item.call_ref].add(
+            _edit_path_key(item.file_path)
+        )
+    aliases = {}
+    for key, names in paths.items():
+        absolute = {name for name in names if _absolute(name)}
+        relative = names - absolute
+        if not relative:
+            continue
+        for path in absolute:
             for i, char in enumerate(path):
-                if char == "/":
-                    key = (org, harness, session, path[i + 1 :])
-                    if key in relative:
-                        previous = aliases.setdefault(key, path)
-                        if previous != path:
-                            aliases[key] = key[-1]
+                if char == "/" and (suffix := path[i + 1 :]) in relative:
+                    alias = (*key, suffix)
+                    if aliases.setdefault(alias, path) != path:
+                        aliases[alias] = suffix
     return aliases
 
 
@@ -160,6 +165,7 @@ def _same_reading(a: EditObservation, b: EditObservation) -> bool:
     """Compare only evidence used for scoring or the external window."""
     return (
         a.occurred_at.astimezone(UTC) == b.occurred_at.astimezone(UTC)
+        and reading_evidence(a) == reading_evidence(b)
         and a.tool_name == b.tool_name
         and a.operation == b.operation
         and a.applied_text == b.applied_text
@@ -186,7 +192,7 @@ def _snapshots(observations: Iterable[EditObservation]) -> list[_Snapshot]:
     groups: dict[EditPartKey, list[EditObservation]] = defaultdict(list)
     for item in items:
         path = _edit_path_key(item.file_path)
-        path = aliases.get(_file_key(item, path), path)
+        path = aliases.get((item.org_id, item.agent_harness, item.call_ref, path), path)
         key = EditPartKey(
             item.org_id, item.agent_harness, item.call_ref, path, item.edit_part_index
         )
@@ -337,19 +343,8 @@ def derive_fate_result(
 
 
 def _participates_in_external_timeline(observation: EditObservation) -> bool:
-    """NotebookEdit, and MultiEdit without counts, never open or close a window."""
-    tool_name = observation.tool_name
-    missing_counts = (
-        observation.external_lines_added is None
-        or observation.external_lines_removed is None
-    )
-    if tool_name == "NotebookEdit":
-        return False
-    if tool_name == "MultiEdit" and missing_counts:
-        return False
-    return not (
-        tool_name is None and observation.edit_part_index is not None and missing_counts
-    )
+    """Only cell edits are outside the file timeline. Missing counts break it."""
+    return observation.tool_name != "NotebookEdit"
 
 
 type _WindowKey = tuple[OrgId, AgentHarness, CallRef, str]
@@ -389,13 +384,31 @@ def _windows(parts: list[_Snapshot]) -> dict[_WindowKey, EditObservation]:
 
 
 def _external_totals(parts: list[_Snapshot]) -> dict[_WindowKey, tuple[int, int]]:
+    # A call that used both spellings can link later windows on the same file.
+    # Never use these Session-wide links to attach a decision to an edit.
+    aliases: dict[_FileKey, str] = {}
+    for part in parts:
+        path = part.key.file_path
+        if not _absolute(path):
+            continue
+        for item in part.latest:
+            relative = _edit_path_key(item.file_path)
+            if relative != path:
+                alias = _file_key(item, relative)
+                if aliases.setdefault(alias, path) != path:
+                    aliases[alias] = relative
+
+    def timeline(item: EditObservation, path: str) -> _FileKey:
+        key = _file_key(item, path)
+        return _file_key(item, aliases.get(key, path))
+
     # A conflicting window is a coverage gap. Never bridge it by dropping the part.
     gaps: dict[_FileKey, tuple[datetime, CallRef]] = {}
     for part in parts:
         if part.selected is None:
             for item in part.latest:
                 if _participates_in_external_timeline(item):
-                    key = _file_key(item, part.key.file_path)
+                    key = timeline(item, part.key.file_path)
                     instant = item.occurred_at.astimezone(UTC), item.call_ref
                     gaps[key] = max(gaps.get(key, instant), instant)
 
@@ -406,7 +419,7 @@ def _external_totals(parts: list[_Snapshot]) -> dict[_WindowKey, tuple[int, int]
         key=lambda pair: (pair[1].occurred_at.astimezone(UTC), pair[1].call_ref),
         reverse=True,
     ):
-        key = _file_key(item, window[-1])
+        key = timeline(item, window[-1])
         instant = item.occurred_at.astimezone(UTC), item.call_ref
         if key in gaps and instant <= gaps[key]:
             continue
@@ -495,6 +508,39 @@ def _decision_path(path: str, siblings: set[str], files: set[str]) -> str | None
     return match if match and _match_path(match, siblings) == path else None
 
 
+def _complete_reading(parts: list[_Snapshot]) -> bool:
+    """A visible prefix or a mixture of file readings cannot prove a whole edit."""
+    first = parts[0].selected
+    if first is None:
+        return False
+    evidence = reading_evidence(first)
+    if first.edit_part_index is None:
+        return (
+            len(parts) == 1
+            and first.tool_name != "MultiEdit"
+            and (evidence is None or evidence[0] == 1)
+        )
+    if evidence is None or evidence[0] != len(parts):
+        return False
+    common_ids = {item.source_event_id for item in parts[0].latest}
+    for index, part in enumerate(parts):
+        item = part.selected
+        if (
+            item is None
+            or item.edit_part_index != index
+            or _instant(item) != _instant(first)
+            or item.occurred_at.astimezone(UTC) != first.occurred_at.astimezone(UTC)
+            or item.tool_name != first.tool_name
+            or item.observed_file_text != first.observed_file_text
+            or reading_evidence(item) != evidence
+        ):
+            return False
+        common_ids.intersection_update(other.source_event_id for other in part.latest)
+        if not common_ids:
+            return False
+    return True
+
+
 def derive_edit_retention_result(
     decisions: Iterable[DeveloperDecision],
     observations: Iterable[EditObservation],
@@ -558,11 +604,7 @@ def derive_edit_retention_result(
             scores = [_score(part, scorer, skipped) for part in selected]
             if None in scores:
                 continue
-            # Part indices are zero based. A gap proves incomplete coverage.
-            if any(
-                part.key.edit_part_index not in (None, index)
-                for index, part in enumerate(selected)
-            ):
+            if not _complete_reading(selected):
                 skipped["incomplete_parts"] += 1
                 continue
             score = math.fsum(value for value in scores if value is not None) / len(

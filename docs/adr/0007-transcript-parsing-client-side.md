@@ -76,12 +76,20 @@ Use the greatest known `observed_at`. If no reading is dated, compare all
 readings. Incompatible ties have no winner. Equivalent readings share a
 score and use the smallest observation ID as their representative.
 
-Scorer v2 uses directional four-gram containment for nonempty additions.
+Scorer v3 uses directional four-gram containment for nonempty additions.
 For deletions, compare the joined context with the same context around
 the removed text. Require complete context and a unique match or an exact
-whole-file state. An empty Write matches only an empty observation.
-Fate Policy v3 counts unknown parts. Only a complete set of scored parts
-can supply the mean for a Developer decision.
+whole-file state. An empty Claude Code Write or pi write
+matches only a dated reading that confirms an empty file exists.
+Fate Policy v4 counts unknown parts.
+
+For multipart edits and empty writes the client sets `source_event_id` to
+`sediment:read:v1:<32 lowercase hex digits>:<part count>:<present|missing>`.
+Require all indices from zero through the declared count minus one, a common
+reading ID, one observation time, one edit time, one tool and one file state.
+A missing part, mixed readings or legacy multipart evidence without a count
+cannot supply a Developer decision score. Individual Fates remain visible.
+Resolve path aliases within a call before matching its Developer decisions.
 
 `derive_edit_retention_result` exposes separate derived and vendor scores,
 the visible observation IDs, the selected ID per part and the scorer and

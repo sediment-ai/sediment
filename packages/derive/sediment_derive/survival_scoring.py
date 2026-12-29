@@ -33,14 +33,33 @@ is linear in the combined length of both strings.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable
 
-from sediment_core import EditContextCoverage, EditObservation, EditOperation
+from sediment_core import (
+    AgentHarness,
+    EditContextCoverage,
+    EditObservation,
+    EditOperation,
+)
 
 
 _FOUR_GRAM_SIZE = 4
-RETENTION_SCORER_VERSION = "2"
+RETENTION_SCORER_VERSION = "3"
+
+
+def reading_evidence(item: EditObservation) -> tuple[int, bool] | None:
+    """Return declared part count and file presence for a dated client reading."""
+    if item.observed_at is None or not item.source_event_id:
+        return None
+    match = re.fullmatch(
+        r"sediment:read:v1:[0-9a-f]{32}:([1-9][0-9]{0,18}):(present|missing)",
+        item.source_event_id,
+    )
+    if not match:
+        return None
+    return int(match[1]), match[2] == "present"
 
 
 def _deletion_score(item: EditObservation) -> float | None:
@@ -90,12 +109,15 @@ def score_edit(
     if item.operation is EditOperation.DELETE:
         return _deletion_score(item)
     if not item.applied_text:
-        if item.tool_name != "Write" or item.operation not in (
-            EditOperation.REPLACE,
-            EditOperation.CREATE,
-        ):
+        if (item.agent_harness, item.tool_name) not in (
+            (AgentHarness.CLAUDE_CODE, "Write"),
+            (AgentHarness.PI, "write"),
+        ) or item.operation not in (EditOperation.REPLACE, EditOperation.CREATE):
             return None
-        return float(item.observed_file_text == "")
+        if item.observed_file_text:
+            return 0.0
+        # Older clients represented both absent and empty files as "".
+        return 1.0 if reading_evidence(item) == (1, True) else None
     return scorer(item.applied_text, item.observed_file_text)
 
 

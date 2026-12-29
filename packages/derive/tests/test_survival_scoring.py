@@ -217,10 +217,14 @@ def test_whole_span_deletion_has_two_known_file_edges(observed, expected):
 
 
 @pytest.mark.parametrize(("observed", "expected"), [("", 1.0), ("new", 0.0)])
-def test_empty_write_is_a_whole_file_observation(observed, expected):
+@pytest.mark.parametrize(("agent", "tool"), [("claude-code", "Write"), ("pi", "write")])
+def test_empty_write_is_a_whole_file_observation(observed, expected, agent, tool):
     item = _deletion(
         operation="create",
-        tool_name="Write",
+        tool_name=tool,
+        agent_harness=agent,
+        source_event_id=f"sediment:read:v1:{'a' * 32}:1:present",
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
         removed_text=None,
         context_coverage="unknown",
         context_before=None,
@@ -228,3 +232,26 @@ def test_empty_write_is_a_whole_file_observation(observed, expected):
         observed_file_text=observed,
     )
     assert score_edit(item, four_gram_containment) == expected
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source_event_id": None},
+        {"source_event_id": "sediment:read:v1:bad:1:present"},
+        {"source_event_id": f"sediment:read:v1:{'a' * 32}:1:missing"},
+        {"source_event_id": f"sediment:read:v1:{'a' * 32}:2:present"},
+        {"observed_at": None},
+        {"agent_harness": "pi"},
+    ],
+)
+def test_missing_or_unproven_empty_file_is_not_retained(changes):
+    fields = dict(
+        operation="create",
+        tool_name="Write",
+        removed_text=None,
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        observed_file_text="",
+        source_event_id=f"sediment:read:v1:{'a' * 32}:1:present",
+    )
+    assert score_edit(_deletion(**{**fields, **changes}), four_gram_containment) is None

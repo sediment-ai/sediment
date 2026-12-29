@@ -494,7 +494,7 @@ def test_explicit_abandonment_emits_one_uncorrelated_attributed_completion(
     assert row.similarity_score is None
     assert row.attribution_source is None
     assert row.ci_outcomes == []
-    assert row.provenance == _provenance("7")
+    assert row.provenance == _provenance("8")
     assert result.abandonment_skipped == {}
 
 
@@ -845,7 +845,7 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     assert attributed_completion.attribution_source == AttributionSource.GIT_NOTES
     assert attributed_completion.decisions == [decision]
     assert attributed_completion.ci_outcomes == [outcome]
-    assert attributed_completion.provenance.policy_version == "7"
+    assert attributed_completion.provenance.policy_version == "8"
     assert attributed_completion.split == "train"
 
 
@@ -1221,7 +1221,7 @@ def test_attributed_completion_policy_requires_one_attribution_definition() -> N
         attribution=attribution,
         abandonment=AbandonmentPolicy(attribution=attribution),
     )
-    assert policy.policy_version == "7"
+    assert policy.policy_version == "8"
 
 
 def test_no_attributions_yields_no_attributed_completions(
@@ -1269,7 +1269,7 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     row = _only(result.rows, call.inference_call_id)
     assert row.decisions == (decisions[1:] if matched else [])
     assert result.skipped == {"unmatched_decision_call_ref": 1}
-    assert row.provenance.policy_version == "7"
+    assert row.provenance.policy_version == "8"
     assert assemble_attributed_completions_result(first_store, mirrors, ORG) == result
     assert (
         assemble_attributed_completions_result(shuffled_store, mirrors, ORG) == result

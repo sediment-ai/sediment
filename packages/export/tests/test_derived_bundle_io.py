@@ -118,7 +118,7 @@ def _bundle() -> DerivedBundle:
         decisions=[],
         ci_outcomes=[],
         provenance=Provenance(
-            policy_version="7",
+            policy_version="8",
             quarantine_revision=0,
             policy_digest=policy.digest,
         ),

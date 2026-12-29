@@ -880,7 +880,7 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
     assert report.accepted_work.accepted_calls == 0
     assert report.accepted_work.skips == {"unmatched_decision_call_ref": 1}
     assert report.accepted_work.coverage.missing == {"unmatched_decision_call_ref": 1}
-    assert report.policy.policy_version == "4"
+    assert report.policy.policy_version == "5"
     assert generate_accepted_work_lifecycle_report(first, mirrors, "acme") == report
     assert generate_accepted_work_lifecycle_report(shuffled, mirrors, "acme") == report
     schema = json.loads(

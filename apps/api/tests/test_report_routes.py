@@ -75,7 +75,7 @@ def test_empty_lifecycle_report_returns_versioned_scoped_envelope(
     assert payload["report"]["org_id"] == "testorg"
     assert payload["report"]["accepted_work"]["accepted_calls"] == 0
     assert payload["report"]["provenance"]["lifecycle"] == {
-        "policy_version": "4",
+        "policy_version": "5",
         "quarantine_revision": 0,
         "policy_digest": None,
     }
@@ -108,7 +108,7 @@ def test_empty_model_report_returns_versioned_scoped_envelope(
     assert payload["scope"]["max_inference_calls"] == 50_000
     assert payload["report"]["rows"] == []
     assert payload["report"]["fate_provenance"] == {
-        "policy_version": "3",
+        "policy_version": "4",
         "quarantine_revision": 0,
         "policy_digest": None,
     }

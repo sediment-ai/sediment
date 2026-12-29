@@ -302,12 +302,12 @@
           "description": "The attribution derivation implementation version."
         },
         "attributed_completion": {
-          "const": "7",
+          "const": "8",
           "type": "string",
           "description": "The attributed-completion assembly implementation version."
         },
         "edit_retention": {
-          "const": "2",
+          "const": "3",
           "type": "string",
           "description": "The edit retention scorer implementation version."
         },

@@ -961,7 +961,11 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
     )
     parts = [
         EditObservation(
-            **_edit_values(accept, source_event_id="event-1", edit_part_index=part),
+            **_edit_values(
+                accept,
+                source_event_id=f"sediment:read:v1:{'a' * 32}:2:present",
+                edit_part_index=part,
+            ),
             applied_text=text,
             observed_file_text="alpha beta gamma delta",
             observed_at=accept.occurred_at,
@@ -975,7 +979,7 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
         )
         for part in range(2)
     ]
-    store, _, bundle = replay([*ontology_facts, *parts, *refusals])
+    store, mirrors, bundle = replay([*ontology_facts, *parts, *refusals])
     assert {f.edit_part_index for f in store.read_edit_observations("alpha")} == {0, 1}
     assert {f.edit_part_index for f in store.read_rejected_edits("alpha")} == {0, 1}
     assert not any(
@@ -991,6 +995,23 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
     }
     assert retention[0] == 0.5
     assert set(retention[1]) == {part.observation_id for part in parts}
+    key = ("alpha", FactTable.EDIT_OBSERVATIONS, parts[1].observation_id)
+    store.quarantine_fact(*key, reason="test")
+    partial = _snapshot(store, mirrors, "alpha")
+    assert partial.skipped["attributed_completion.edit_retention.incomplete_parts"] == 1
+    assert not any(
+        item.decision_id == accept.decision_id
+        for row in partial.attributed_completions
+        for item in row.edit_retentions
+    )
+    store.release_fact(*key, reason="test")
+    released = _snapshot(store, mirrors, "alpha")
+    assert {
+        (item.edit_retention_score, item.observation_ids)
+        for row in released.attributed_completions
+        for item in row.edit_retentions
+        if item.decision_id == accept.decision_id
+    } == {retention}
 
 
 def test_equal_identifiers_in_two_sessions_stay_apart(ontology_facts, replay):

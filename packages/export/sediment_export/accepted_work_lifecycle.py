@@ -181,7 +181,7 @@ class LifecycleReportPolicy:
     """Presentation policy for the lifecycle artifact."""
 
     example_session_limit: PositiveInt = 10
-    policy_version: str = "4"
+    policy_version: str = "5"
 
 
 @dataclass(frozen=True)

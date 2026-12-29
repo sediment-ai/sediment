@@ -5,11 +5,12 @@
 ### Breaking changes
 
 - Rebuild training bundles from Facts for bundle v10. The manifest records
-  edit retention scorer v2 and Attributed completion Policy v7. Curated SFT
+  edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require derived evidence for retention eligibility. Vendor
   measurements remain available separately (#613).
 - Lifecycle report v5 counts conflicting snapshots and unknown edits. Fate
-  Policy v3 scores deletions only with evidence at the affected site (#613).
+  Policy v4 requires proof of file presence for empty writes. Multipart
+  scores require all parts from one visible reading (#613).
 
 - Start with a fresh PostgreSQL 17 database for `0022_capture_evidence`.
   Gateway calls separate fleet agents from users and upstream responses from

@@ -691,7 +691,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
         assert artifact.provenance.quarantine_revision == 0
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
-    } == {"7"}
+    } == {"8"}
     assert captured.rollouts[0].provenance.policy_version == "6"
 
     populations = [captured]
@@ -844,7 +844,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
                     == lifecycle.session_attrition.in_flight
                     == 0
                 ), case
-                assert lifecycle.provenance.lifecycle.policy_version == "4"
+                assert lifecycle.provenance.lifecycle.policy_version == "5"
             report = generate_operational_model_report(
                 population, mirrors, settings.org_id, scope
             )

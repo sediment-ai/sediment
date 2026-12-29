@@ -111,7 +111,7 @@ SKIP_IMPLICIT_ONLY_SESSION = "implicit_only_session"
 SKIP_EXPLICIT_ACCEPT_UNJOINED = "explicit_accept_unjoined"
 
 
-ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "7"
+ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "8"
 
 
 def preserve_integer(value: object, handler: ValidatorFunctionWrapHandler) -> float:

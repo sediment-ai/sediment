@@ -91,7 +91,7 @@ def test_fate_policy_defaults_are_versioned() -> None:
     assert FatePolicy() == FatePolicy(
         deleted_max=0.1,
         unmodified_min=0.9,
-        policy_version="3",
+        policy_version="4",
     )
 
 
@@ -146,7 +146,7 @@ def test_fate_thresholds_are_inclusive_and_scores_are_clamped() -> None:
         "o-high": (1.0, EditFate.UNMODIFIED),
     }
     assert result.skipped == Counter()
-    assert result.provenance == Provenance(policy_version="3", quarantine_revision=0)
+    assert result.provenance == Provenance(policy_version="4", quarantine_revision=0)
     assert (
         derive_fates(observations, lambda original, _final: float(original))
         == result.fates
@@ -313,6 +313,9 @@ def _scored(decisions, observations, scorer, vendor=()) -> list[_Scored]:
     ]
 
 
+_READING = f"sediment:read:v1:{'a' * 32}:2:present"
+
+
 def _outcome(**over) -> EditObservation:
     base = dict(
         org_id="acme",
@@ -376,7 +379,7 @@ def test_vendor_and_derived_scores_have_independent_evidence() -> None:
     result = derive_edit_retention_result(
         [decision], [_outcome()], lambda o, f: 0.9, [vendor], quarantine_revision=7
     )
-    assert result.provenance == Provenance("2", 7)
+    assert result.provenance == Provenance("3", 7)
     assert result.derived[decision.decision_id].edit_retention_score == 0.9
     retention = result.vendor[decision.decision_id]
     assert retention.edit_retention_score == 0.4
@@ -452,10 +455,11 @@ def test_the_latest_dated_snapshot_decides() -> None:
         kept = {item.observed_file_text for item in latest_snapshots(snapshots)}
         assert kept == {"late", "part"}
         assert len(derive_fates(snapshots, lambda o, f: 1.0)) == 2
-    [scored] = _scored(
-        [_decision()], snapshots, lambda o, f: 1.0 if f == "late" else 0.5
+    result = derive_edit_retention_result(
+        [_decision()], snapshots, four_gram_containment
     )
-    assert scored.edit_retention_score == 0.75
+    assert not result.derived
+    assert result.skipped == {"incomplete_parts": 1}
 
 
 def test_multi_file_codex_call_joins_each_file_independently() -> None:
@@ -749,6 +753,8 @@ def test_derive_edit_retention_averages_multiedit_parts() -> None:
             file_path="app.py",
             applied_text="A",
             observed_file_text="A",
+            observed_at=T0,
+            source_event_id=_READING,
             edit_part_index=0,
         ),
         _outcome(
@@ -757,6 +763,8 @@ def test_derive_edit_retention_averages_multiedit_parts() -> None:
             file_path="app.py",
             applied_text="gone",
             observed_file_text="A",
+            observed_at=T0,
+            source_event_id=_READING,
             edit_part_index=1,
         ),
     ]
@@ -779,6 +787,8 @@ def test_derive_edit_retention_multiedit_order_independent() -> None:
             file_path="app.py",
             applied_text="A",
             observed_file_text="A",
+            observed_at=T0,
+            source_event_id=_READING,
             edit_part_index=1,
         ),
         _outcome(
@@ -787,6 +797,8 @@ def test_derive_edit_retention_multiedit_order_independent() -> None:
             file_path="app.py",
             applied_text="gone",
             observed_file_text="A",
+            observed_at=T0,
+            source_event_id=_READING,
             edit_part_index=0,
         ),
     ]
@@ -821,7 +833,7 @@ def test_notebook_edit_does_not_hole_file_edit_windows() -> None:
     assert _key("toolu-nb", "nb.ipynb") not in totals
 
 
-def test_multiedit_without_counts_does_not_hole_edit_windows() -> None:
+def test_multiedit_without_counts_breaks_prior_windows() -> None:
     outcomes = [
         _window("toolu-edit", 0, 1, 0, file_path="app.py", tool_name="Edit"),
         _window(
@@ -843,19 +855,19 @@ def test_multiedit_without_counts_does_not_hole_edit_windows() -> None:
         _window("toolu-write", 2, 3, 0, file_path="app.py", tool_name="Write"),
     ]
     totals = external_lines_after(outcomes)
-    assert totals[_key("toolu-edit", "app.py")] == (4, 0)
+    assert _key("toolu-edit", "app.py") not in totals
     assert totals[_key("toolu-write", "app.py")] == (3, 0)
     assert _key("toolu-multi", "app.py") not in totals
 
 
-def test_unnamed_tool_uses_edit_part_index_for_multiedit() -> None:
+def test_uncovered_unnamed_part_breaks_prior_windows() -> None:
     outcomes = [
         _window("toolu-edit", 0, 1, 0, file_path="app.py"),
         _window("toolu-multi", 1, None, file_path="app.py", edit_part_index=0),
         _window("toolu-write", 2, 3, 0, file_path="app.py"),
     ]
     totals = external_lines_after(outcomes)
-    assert totals[_key("toolu-edit", "app.py")] == (4, 0)
+    assert _key("toolu-edit", "app.py") not in totals
     assert totals[_key("toolu-write", "app.py")] == (3, 0)
 
 
@@ -1082,6 +1094,7 @@ def test_multiedit_uses_one_normalized_window_and_all_compatible_ids():
     a = _removed(
         tool_name="MultiEdit",
         edit_part_index=0,
+        source_event_id=_READING,
         file_path=r"app\math.py",
         observation_id="a",
         external_lines_added=1,
@@ -1101,6 +1114,10 @@ def test_multiedit_uses_one_normalized_window_and_all_compatible_ids():
         1,
         2,
         edit_part_index=1,
+        source_event_id=_READING,
+        observed_at=T0,
+        observed_file_text="start\nend\n",
+        applied_text="gone",
         tool_name="MultiEdit",
         observation_id="c",
         file_path="./app//math.py",
@@ -1181,3 +1198,51 @@ def test_missing_first_multiedit_part_and_missing_snapshot_are_counted():
     absent = derive_edit_retention_result([decision], [], four_gram_containment)
     assert absent.unmatched_decisions == 1
     assert not absent.derived
+
+
+def test_unrelated_absolute_path_cannot_reattach_a_sibling_edit():
+    root = _decision(file_path="util.py")
+    nested = _decision(file_path="src/util.py")
+    kept = _outcome(file_path="util.py", applied_text="kept", observed_file_text="kept")
+    later = _outcome(call_ref_id="later", file_path="/repo/src/util.py")
+    for order in ([kept], [kept, later], [later, kept]):
+        scores = derive_edit_retention([root, nested], order, four_gram_containment)
+        assert set(scores) == {root.decision_id}
+        assert scores[root.decision_id].edit_retention_score == 1.0
+
+
+def test_pi_parts_require_a_single_complete_visible_reading():
+    decision = _decision(agent_harness=AgentHarness.PI)
+
+    def part(index, event, minute, text):
+        return _outcome(
+            agent_harness=AgentHarness.PI,
+            tool_name="edit",
+            edit_part_index=index,
+            applied_text=("first", "second")[index],
+            source_event_id=event,
+            observed_at=T0 + timedelta(minutes=minute),
+            observed_file_text=text,
+        )
+
+    other = f"sediment:read:v1:{'b' * 32}:2:present"
+    early = [part(i, _READING, 0, "second") for i in range(2)]
+    late = [part(i, other, 1, "first") for i in range(2)]
+    for items in (early, early + late, early + [part(0, other, 0, "second")]):
+        for order in (items, items[::-1]):
+            scores = derive_edit_retention([decision], order, four_gram_containment)
+            assert scores[decision.decision_id].edit_retention_score == 0.5
+    for items in (
+        early[:1],
+        early + late[:1],
+        [early[0], part(1, other, 0, "second")],
+        [early[0], part(1, _READING, 0, "first")],
+        [early[0], part(1, _READING, 1, "second")],
+        [part(i, None, 0, "first") for i in range(2)],
+    ):
+        for order in (items, items[::-1]):
+            result = derive_edit_retention_result(
+                [decision], order, four_gram_containment
+            )
+            assert not result.derived
+            assert result.skipped == {"incomplete_parts": 1}

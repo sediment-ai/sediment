@@ -484,3 +484,39 @@ def test_unknown_deletion_and_vendor_score_cannot_admit_curated_sft():
         projection = project_sft([row], {"edit": _call("edit")})
         assert not projection.rows
         assert projection.skipped["no_eligibility_source"] == 1
+
+
+def test_dropped_trailing_part_cannot_admit_curated_sft():
+    applied = _decision(True, explicit=False).model_copy(
+        update={"call_ref_kind": "tool_call", "call_ref_id": "edit"}
+    )
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    parts = [
+        EditObservation(
+            org_id=ORG,
+            session_id=applied.session_id,
+            agent_harness=applied.agent_harness,
+            file_path=applied.file_path,
+            call_ref_kind="tool_call",
+            call_ref_id="edit",
+            tool_name="MultiEdit",
+            operation="replace",
+            occurred_at=when,
+            observed_at=when,
+            edit_part_index=index,
+            source_event_id=f"sediment:read:v1:{'c' * 32}:2:present",
+            applied_text=text,
+            observed_file_text="alpha beta",
+        )
+        for index, text in enumerate(("alpha", "beta"))
+    ]
+    for visible in (parts, parts[:1]):
+        evidence = derive_edit_retention_result(
+            [applied], visible, four_gram_containment
+        )
+        row = replace(
+            _attributed("edit", decisions=[applied]),
+            edit_retentions=tuple(evidence.derived.values()),
+        )
+        projection = project_sft([row], {"edit": _call("edit")})
+        assert len(projection.rows) == int(len(visible) == 2)

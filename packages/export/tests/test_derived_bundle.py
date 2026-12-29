@@ -178,7 +178,7 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
         bundle.mirror_revisions[MIRROR_REVISION_KEY]["refs/heads/main"]
         == bundle.attributed_completions[0].commit_sha
     )
-    assert bundle.attributed_completions[0].provenance.policy_version == "7"
+    assert bundle.attributed_completions[0].provenance.policy_version == "8"
     assert (
         bundle.attributed_completions[0].provenance.policy_digest
         == bundle.policy.digest
