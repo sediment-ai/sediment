@@ -1633,6 +1633,22 @@ def _verified_context(edit: dict, snapshot: dict | None) -> dict:
     return edit
 
 
+def _stamp_reading(
+    pair: dict, readings: dict[tuple[str, str], str], missing: set[str]
+) -> None:
+    """Share one reading ID across all visible parts of a call on one file."""
+    count = pair.pop("part_count", None)
+    if count is None and not (
+        pair["tool_name"] in ("Write", "write") and not pair["applied_text"]
+    ):
+        return
+    key = pair["tool_use_id"], pair["file_path"]
+    if key not in readings:
+        state = "missing" if _edit_read_path(pair) in missing else "present"
+        readings[key] = f"sediment:read:v1:{uuid4().hex}:{count or 1}:{state}"
+    pair["source_event_id"] = readings[key]
+
+
 def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
     # Taken before the first read. A later extraction is another observation.
     observed_at = datetime.now(UTC).isoformat()
@@ -1674,16 +1690,8 @@ def _pair_edits(edits: list[dict], session_id: str | None) -> list[dict]:
             "observed_file_text": observed_file_text,
             "observed_at": observed_at,
         }
+        _stamp_reading(pair, readings, missing)
         pair.pop("read_path", None)
-        count = pair.pop("part_count", None)
-        if count is not None or (
-            edit["tool_name"] in ("Write", "write") and not edit["applied_text"]
-        ):
-            key = edit["tool_use_id"], edit["file_path"]
-            if key not in readings:
-                state = "missing" if _edit_read_path(edit) in missing else "present"
-                readings[key] = f"sediment:read:v1:{uuid4().hex}:{count or 1}:{state}"
-            pair["source_event_id"] = readings[key]
         if (
             edit["tool_name"] in _FILE_EDIT_TOOLS
             and _window_path(edit["file_path"]) not in holed
