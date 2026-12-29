@@ -280,10 +280,14 @@ def derive_ci_resolution_result(
     )
     result = CIResolutionResult()
 
-    seen_sources: dict[tuple[str, str], CIOutcome] = {}
+    # Collapse only identical copies. A same-ID copy that disagrees is evidence
+    # of a conflict, and input order must not decide which one survives.
+    copies_by_source: dict[tuple[str, str], list[CIOutcome]] = defaultdict(list)
     for outcome in outcomes:
-        seen_sources.setdefault((outcome.org_id, outcome.outcome_id), outcome)
-    outcomes = tuple(seen_sources.values())
+        copies = copies_by_source[(outcome.org_id, outcome.outcome_id)]
+        if outcome not in copies:
+            copies.append(outcome)
+    outcomes = tuple(row for copies in copies_by_source.values() for row in copies)
     if repository_context is not None:
         outcomes = tuple(
             outcome
