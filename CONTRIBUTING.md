@@ -141,6 +141,7 @@ uv run --locked ty check @scripts/ty-files.txt
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
 uv run python scripts/check_ai_lint.py
+uv run python scripts/check_test_quality.py
 uv run python -m scripts.check_cli --base origin/main
 uv run python scripts/add_spdx.py --check
 uv run python scripts/check_docs.py --base origin/main
@@ -157,12 +158,18 @@ per line to [scripts/ty-files.txt](scripts/ty-files.txt). The `@` tells ty to
 read explicit paths, so a missing file fails preflight. Run the ty command
 above from the checkout root and fix any diagnostics before adding coverage.
 
+`check_test_quality.py` rejects assertion-light tests, tests that replace
+Sediment storage with `unittest.mock`, and tests that only assert a mock was
+called. Prefer the real PostgreSQL fixtures. Ruff also enables a pytest-style
+(`PT`) subset that already passes on the tree.
+
 Run the role tests on a fresh cluster. Let each command finish before
-starting the next so the serial tests have exclusive access.
+starting the next so the serial tests have exclusive access. Hosted CI uses
+`pytest -n 4 --dist=worksteal` on the parallel shards.
 
 ```bash
 uv run pytest -q -m cluster_roles
-uv run pytest -q -n 4 -m "not cluster_roles and not serial"
+uv run pytest -q -n 4 --dist=worksteal -m "not cluster_roles and not serial"
 uv run pytest -q -m serial
 ```
 

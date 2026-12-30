@@ -76,6 +76,11 @@
 
 ### Changed
 
+- Enforce pytest quality gates for agent-written tests: enable a clean Ruff
+  `PT` subset, add `scripts/check_test_quality.py`, run parallel CI shards with
+  `--dist=worksteal`, move the multi-minute scoped-export case onto the serial
+  shard, and select only changed `test_*.py` modules on narrow pull requests
+  while keeping the full matrix on main (#639).
 - Deduplicate client Facts by the producer's event ID, then by the fields that
   name one occurrence. Keep every other Fact. A reused event ID with different
   content counts as `source_event_conflict`

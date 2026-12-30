@@ -238,9 +238,11 @@ def _seed_scoped_calls(engine, org_id, at, count, *, one_session: bool) -> None:
         )
 
 
+@pytest.mark.serial
 def test_scoped_export_accepts_30001_one_call_sessions(
     postgres_store, postgres_engine, tmp_path
 ):
+    """Keep this multi-minute case off the parallel shards so even/odd stay balanced."""
     from sediment_export.derived_bundle import DerivationScope
 
     _seed_scoped_calls(postgres_engine, "acme", T0, 30_001, one_session=False)
