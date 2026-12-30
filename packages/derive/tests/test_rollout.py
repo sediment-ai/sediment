@@ -1138,7 +1138,7 @@ def test_foundation_typed_continuity_retains_turns_and_counts_boundaries(
         expected_messages[1].parts[0].arguments = {"numbers": [None, None, None]}
         assert rollout.segments[-1][-1].ingest_transformations
     assert rollout.segments[-1][-1].new_messages == expected_messages
-    assert rollout.provenance.policy_version == "6"
+    assert rollout.provenance.policy_version == "7"
 
 
 def test_foundation_fragmentation_determinism_and_default_policy(
@@ -1166,7 +1166,7 @@ def test_foundation_fragmentation_determinism_and_default_policy(
     assert expected.fragmented == {"prior_output_not_replayed": 1}
     assert derive_rollout_result(forward, mirrors, ORG) == expected
     assert derive_rollout_result(shuffled, mirrors, ORG) == expected
-    assert RolloutPolicy().policy_version == "6"
+    assert RolloutPolicy().policy_version == "7"
 
 
 def test_rollout_intentionally_checks_ambiguity_within_each_session(
@@ -1198,7 +1198,7 @@ def test_rollout_intentionally_checks_ambiguity_within_each_session(
     }
     assert decisions == {"s1": [decision], "s2": []}
     assert result.skipped == {}
-    assert all(row.provenance.policy_version == "6" for row in result.rollouts)
+    assert all(row.provenance.policy_version == "7" for row in result.rollouts)
 
 
 def test_public_rollout_observation_identity_boundary_and_permutation(

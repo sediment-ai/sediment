@@ -308,7 +308,7 @@ def test_task_row_shape_and_reference_patch_match_real_git(
     assert "verification" not in body
     assert body["attribution_source"] == "git_notes"
     assert body["split"] == "train"
-    assert body["provenance"]["policy_version"] == "6"
+    assert body["provenance"]["policy_version"] == "7"
 
     assert result.rows[0].body["session_commit_observation_ids"] == (
         f"obs-{head[:12]}",
@@ -1109,6 +1109,7 @@ def test_every_emitted_resolver_skip_is_in_each_target_vocabulary(
         update={
             "outcome_id": "00000000-0000-4000-8000-000000000099",
             "run_id": "run/other-workflow",
+            "occurred_at": rollout.terminal_outcomes[0].captured_at,
             "result": CIResult.FAILED,
             "workflow_name": "Lint",
             "workflow_path": ".github/workflows/lint.yml",
@@ -1138,6 +1139,30 @@ def test_every_emitted_resolver_skip_is_in_each_target_vocabulary(
             rlvr_module.ROLLOUT_SKIP_REASONS,
         ),
     )
+
+    from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
+
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    [neutral] = export_api.project_nemo_gym_rollouts([ambiguous], commands).rows
+    assert "reward" not in neutral.body
+    [negative] = export_api.project_nemo_gym_rollouts(
+        [ambiguous], commands, policy
+    ).rows
+    assert negative.body["reward"] == 0.0
+    resolution = negative.body["metadata"]["ci_resolution"]
+    assert resolution["verdict"] == "failed"
+    assert resolution["provenance"]["commit_verdict"]["mode"] == "any_failed_fails"
+
+    sediment_tasks = project_sediment_tasks([ambiguous], mirrors, commands, policy)
+    assert len(sediment_tasks.rows) == 1
+    assert sediment_tasks.rows[0].body["ci_resolution"]["verdict"] == "failed"
+    swe_tasks = export_api.project_swe_bench_tasks(
+        [ambiguous], mirrors, commands, policy
+    )
+    assert swe_tasks.rows == []
+    sediment_rollouts = project_sediment_rollouts([ambiguous], policy)
+    assert len(sediment_rollouts.rows) == 1
+    assert sediment_rollouts.rows[0].body["ci_resolutions"][0]["verdict"] == "failed"
 
     for projection, vocabulary in projections:
         assert projection.skipped["ambiguous_workflow_verdicts"] == 1

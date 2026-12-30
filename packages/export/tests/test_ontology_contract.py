@@ -33,7 +33,12 @@ from sediment_core import (
 from sediment_core.postgres_schema import push_commits, pushes
 from sediment_derive import MirrorManager
 from sediment_derive.attribution import AttributionSource
-from sediment_derive.ci_resolution import derive_ci_resolution_result
+from sediment_derive.ci_resolution import (
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
+    derive_ci_resolution_result,
+)
+from sediment_derive.recovery import RecoveryPolicy, derive_recovery_result
 from sediment_derive.repository_context import read_repository_context
 from sediment_export import build_derived_bundle
 from sediment_export.bounded_training import project_training_bundle
@@ -1193,3 +1198,68 @@ def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
     assert push.before_sha is None
     assert push.commit_shas == shas
     assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)
+
+
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_workflow_recovery_survives_delayed_receipts(
+    ontology_history, ontology_facts, postgres_store_factory, tmp_path, mode
+):
+    history = ontology_history
+    seed = next(
+        f
+        for f in ontology_facts
+        if isinstance(f, CIOutcome) and f.outcome_id == "green"
+    )
+    changes = (
+        (history.base, "lint", CIResult.PASSED),
+        (history.base, "tests", CIResult.FAILED),
+        (history.source, "tests", CIResult.CANCELLED),
+        (history.head, "lint", CIResult.PASSED),
+        (history.head, "tests", CIResult.PASSED),
+    )
+    policy = RecoveryPolicy(
+        ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+    )
+    expected = run_git(history.remote, "diff", "-M", history.base, history.head)
+    assert expected and expected != run_git(
+        history.remote, "diff", "-M", history.source, history.head
+    )
+    samples = []
+    for reverse in (False, True):
+        _, store = postgres_store_factory()
+        mirrors = MirrorManager(tmp_path / str(reverse))
+        deliver(
+            store, mirrors, [f for f in ontology_facts if not isinstance(f, CIOutcome)]
+        )
+        for i in reversed(range(len(changes))) if reverse else range(len(changes)):
+            sha, name, result = changes[i]
+            receipt = CUTOFF + timedelta(minutes=5 - i if reverse else i + 1)
+            outcome = seed.model_copy(
+                update={
+                    "outcome_id": f"check-{i}",
+                    "run_id": f"run-{i}",
+                    "commit_sha": sha,
+                    "workflow_id": name,
+                    "workflow_name": name,
+                    "result": result,
+                    "occurred_at": START + timedelta(minutes=i),
+                    "captured_at": receipt,
+                }
+            )
+            assert store.store_ci_outcome_receipt(
+                outcome, source=AttestationSource.FORGE
+            ).stored
+        early = derive_recovery_result(
+            store, mirrors, "alpha", policy, as_of=CUTOFF + timedelta(minutes=3)
+        )
+        assert not early.pairs
+        result = derive_recovery_result(store, mirrors, "alpha", policy)
+        [pair] = result.pairs
+        assert (pair.workflow_name, pair.failed_outcome_id, pair.fixed_outcome_id) == (
+            "tests",
+            "check-1",
+            "check-4",
+        )
+        assert pair.recovery_diff == expected
+        samples.append(pair)
+    assert samples[0] == samples[1]

@@ -16,11 +16,17 @@ from sediment_core import (
 )
 from sediment_derive import Provenance, RecoverySample, RepositoryIdentity
 from sediment_derive.attribution import AttributionSource
+from sediment_derive.ci_resolution import (
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
+    CIProvenance,
+)
 from sediment_derive.recovery import RECOVERY_SKIP_REASONS
 from sediment_derive.survival import EditRetention
 from sediment_export import (
     DPOPolicy,
     SFTPolicy,
+    LabelConfidencePolicy,
     project_dpo,
     project_recovery,
     project_sft,
@@ -289,6 +295,9 @@ def test_sft_verified_is_opt_in_and_requires_a_clean_resolved_pass() -> None:
 
 def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
     sample = RecoverySample(
+        provider=CIProvider.GITHUB_ACTIONS,
+        ci_instance_host="ci.example.com",
+        workflow_id="tests",
         org_id=ORG,
         repo=REPO,
         branch="main",
@@ -301,7 +310,7 @@ def test_recovery_rows_name_the_versioned_ci_recipe() -> None:
         recovery_diff="diff --git a/a.py b/a.py\n",
         failed_inference_call_ids=[],
         fixed_inference_call_ids=[],
-        provenance=Provenance(policy_version="3", quarantine_revision=0),
+        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         repository_identity=IDENTITY,
     )
 
@@ -388,7 +397,11 @@ def test_recipe_skip_vocabularies_are_closed_and_unique() -> None:
     assert "no_label_source" in DPO_SKIP_REASONS
     assert "no_eligibility_source" in SFT_SKIP_REASONS
     assert "file_diff_unavailable" in DIFF_SFT_SKIP_REASONS
-    assert "ambiguous_workflow_verdicts" in RECOVERY_SKIP_REASONS
+    assert "ambiguous_workflow_verdicts" not in RECOVERY_SKIP_REASONS
+    assert {
+        "workflow_conflict",
+        "source_time_conflict",
+    } <= set(RECOVERY_SKIP_REASONS)
     assert RECOVERY_PROJECTION_SKIP_REASONS == (
         "non_finite_number",
         "unrepresentable_unicode",
@@ -455,3 +468,62 @@ def test_sft_recipe_jsonl_is_byte_deterministic_under_shuffled_input(tmp_path) -
         for projection, path in zip((first, repeated, shuffled), paths, strict=True):
             write_jsonl(sft_to_export_rows(projection.rows), path, split_enabled=False)
         assert len({path.read_bytes() for path in paths}) == 1
+
+
+def test_explicit_any_failure_labels_dpo_without_changing_sft_veto():
+    mixed = _attributed(
+        "rejected",
+        decisions=[_decision(True)],
+        outcomes=[
+            _ci(CIResult.PASSED, run_id="lint", workflow="lint"),
+            _ci(CIResult.FAILED, run_id="tests", workflow="tests"),
+        ],
+    )
+    chosen = _attributed("chosen", outcomes=[_ci(CIResult.PASSED, run_id="ok")])
+    calls = {name: _call(name) for name in ("chosen", "rejected")}
+    for mode, count in (("unanimous_only", 0), ("any_failed_fails", 1)):
+        confidence = LabelConfidencePolicy(
+            ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+        )
+        sft = project_sft([mixed], calls, SFTPolicy(label_confidence=confidence))
+        assert not sft.rows and sft.skipped["resolved_ci_failure"] == 1
+        dpo = project_dpo(
+            [mixed, chosen],
+            calls,
+            DPOPolicy(recipe_id="dpo_outcome", label_confidence=confidence),
+        )
+        assert len(dpo.rows) == count
+        if count:
+            assert dpo.rows[0].metadata.rejected_label_source == "resolved_ci_fail"
+        # Default dpo_human preserves human labels regardless of commit verdict mode.
+        human_rejected = _attributed("human-rej", decisions=[_decision(False)])
+        human_dpo = project_dpo(
+            [mixed, human_rejected],
+            {**calls, "human-rej": _call("human-rej")},
+            DPOPolicy(recipe_id="dpo_human", label_confidence=confidence),
+        )
+        assert len(human_dpo.rows) == 1
+        assert human_dpo.rows[0].metadata.chosen_label_source == "explicit_accept"
+        assert human_dpo.rows[0].metadata.rejected_label_source == "explicit_reject"
+        # sft_verified rejects mixed commits under both modes (requires clean resolved pass).
+        sft_ver = project_sft(
+            [mixed],
+            calls,
+            SFTPolicy(recipe_id="sft_verified", label_confidence=confidence),
+        )
+        assert not sft_ver.rows
+
+
+def test_label_confidence_settings_loads_commit_verdict_mode():
+    from sediment_export.config import LabelConfidenceSettings
+
+    default_policy = LabelConfidenceSettings().resolve()
+    assert default_policy.ci_resolution.commit_verdict == CommitVerdictPolicy(
+        "unanimous_only"
+    )
+    explicit_policy = LabelConfidenceSettings(
+        commit_verdict="any_failed_fails"
+    ).resolve()
+    assert explicit_policy.ci_resolution.commit_verdict == CommitVerdictPolicy(
+        "any_failed_fails"
+    )

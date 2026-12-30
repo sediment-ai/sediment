@@ -40,6 +40,7 @@ import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, is_dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -84,6 +85,8 @@ def _json_value(value: object) -> object:
                 continue
             body[declared_field.name] = _json_value(field_value)
         return body
+    if isinstance(value, datetime) and value.utcoffset() is not None:
+        return value.isoformat()
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, list):

@@ -234,7 +234,7 @@ class SedimentTaskRow:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SEDIMENT_TASK_ROW_SCHEMA_ID] = SEDIMENT_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[6] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[7] = SEDIMENT_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -258,7 +258,7 @@ class SedimentRolloutRow:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[SEDIMENT_ROLLOUT_ROW_SCHEMA_ID] = SEDIMENT_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[9] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[10] = SEDIMENT_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -277,7 +277,7 @@ class SWEBenchMetadata:
     repository_identity: RepositoryIdentity
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SWE_BENCH_TASK_ROW_SCHEMA_ID] = SWE_BENCH_TASK_ROW_SCHEMA_ID
-    schema_version: Literal[6] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
+    schema_version: Literal[7] = SWE_BENCH_TASK_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -312,7 +312,7 @@ class NemoGymMetadata:
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     repository_identity: RepositoryIdentity | None = None
     schema_id: Literal[NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_ID
-    schema_version: Literal[9] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
+    schema_version: Literal[10] = NEMO_GYM_ROLLOUT_ROW_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -398,6 +398,7 @@ def _reward_resolution(
         rollout.terminal_outcomes,
         policy,
         quarantine_revision=rollout.provenance.quarantine_revision,
+        disputed_outcome_ids=rollout.disputed_ci_outcome_ids,
         repository_context=repository_context,
     )
     positions = {
@@ -873,6 +874,7 @@ def export_rlvr(
     out_dir: str | Path,
     *,
     target: RLVRTarget,
+    ci_resolution_policy: CIResolutionPolicy | None = None,
 ) -> dict:
     """Derive canonical rollouts and write one explicit RLVR target."""
     from .derived_bundle import DerivationPolicy, build_derived_bundle_context
@@ -883,7 +885,13 @@ def export_rlvr(
         org_id,
         policy=DerivationPolicy(),
     ) as bundle:
-        return export_rlvr_from_bundle(bundle, mirrors, out_dir, target=target)
+        return export_rlvr_from_bundle(
+            bundle,
+            mirrors,
+            out_dir,
+            target=target,
+            ci_resolution_policy=ci_resolution_policy,
+        )
 
 
 def export_rlvr_from_bundle(
@@ -892,6 +900,7 @@ def export_rlvr_from_bundle(
     out_dir: str | Path,
     *,
     target: RLVRTarget,
+    ci_resolution_policy: CIResolutionPolicy | None = None,
 ) -> dict:
     """Validate a complete declared bundle before projecting or publishing RLVR."""
     from .derived_bundle import validate_derived_bundle
@@ -904,6 +913,7 @@ def export_rlvr_from_bundle(
         target=target,
         split_enabled=bundle.policy.eval_fraction > 0,
         repository_context=repository_context,
+        ci_resolution_policy=ci_resolution_policy,
     )
     summary["fragmented"] = dict(bundle.fragmented)
     return summary
@@ -933,27 +943,41 @@ def _stage_rlvr_rollout(
     trajectories,
     task_skipped: Counter[str],
     trajectory_skipped: Counter[str],
+    ci_resolution_policy: CIResolutionPolicy | None = None,
 ) -> None:
     if target == "sediment":
         task_proj = project_sediment_tasks(
-            (rollout,), mirrors, commands, repository_context=repository_context
+            (rollout,),
+            mirrors,
+            commands,
+            ci_resolution_policy,
+            repository_context=repository_context,
         )
         tasks.extend(task_proj.rows)
         task_skipped.update(task_proj.skipped)
         rollout_proj = project_sediment_rollouts(
-            (rollout,), repository_context=repository_context
+            (rollout,),
+            ci_resolution_policy,
+            repository_context=repository_context,
         )
         trajectories.extend(rollout_proj.rows)
         trajectory_skipped.update(rollout_proj.skipped)
     elif target == "swe-bench":
         task_proj = project_swe_bench_tasks(
-            (rollout,), mirrors, commands, repository_context=repository_context
+            (rollout,),
+            mirrors,
+            commands,
+            ci_resolution_policy,
+            repository_context=repository_context,
         )
         tasks.extend(task_proj.rows)
         task_skipped.update(task_proj.skipped)
     else:
         rollout_proj = project_nemo_gym_rollouts(
-            (rollout,), commands, repository_context=repository_context
+            (rollout,),
+            commands,
+            ci_resolution_policy,
+            repository_context=repository_context,
         )
         trajectories.extend(rollout_proj.rows)
         trajectory_skipped.update(rollout_proj.skipped)
@@ -967,6 +991,7 @@ def export_rlvr_from_rollouts(
     target: RLVRTarget,
     split_enabled: bool,
     repository_context: RepositoryContext | None = None,
+    ci_resolution_policy: CIResolutionPolicy | None = None,
 ) -> dict:
     """Project and write one RLVR target from trusted canonical Rollouts.
 
@@ -1009,6 +1034,7 @@ def export_rlvr_from_rollouts(
                 trajectories,
                 task_skipped,
                 trajectory_skipped,
+                ci_resolution_policy=ci_resolution_policy,
             )
         tasks.seal()
         trajectories.seal()

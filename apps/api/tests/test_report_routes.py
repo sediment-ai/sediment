@@ -75,7 +75,7 @@ def test_empty_lifecycle_report_returns_versioned_scoped_envelope(
     assert payload["report"]["org_id"] == "testorg"
     assert payload["report"]["accepted_work"]["accepted_calls"] == 0
     assert payload["report"]["provenance"]["lifecycle"] == {
-        "policy_version": "3",
+        "policy_version": "4",
         "quarantine_revision": 0,
         "policy_digest": None,
     }
@@ -319,7 +319,8 @@ def test_model_report_preserves_policy_and_writes_no_state(
     row = response.json()["report"]["rows"][0]
     assert row["model"] == "claude-sonnet-5"
     assert row["provenance"] == {
-        "policy_version": "5",
+        "policy_version": "6",
+        "commit_verdict": {"mode": "unanimous_only", "policy_version": "1"},
         "quarantine_revision": 0,
         "policy_digest": None,
     }

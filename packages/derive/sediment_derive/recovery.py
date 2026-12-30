@@ -1,65 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Recovery-pair derivation (ADR 0001) — mining red-to-green CI transitions into
-error-recovery training rows.
+"""Mine clean failed-to-fixed transitions within one workflow definition.
 
-``derive_recovery_pairs`` is a pure function of (facts, mirrors, policy): it
-reads the org's ``CIOutcome`` facts, groups them by ``(repo, branch,
-workflow)``, and pairs each FAILED run with the next PASSED run of the *same
-check* in that lineage — the error-recovery signal (the error state at red,
-plus the red-to-green diff that fixed it) used to train error recovery.
-Nothing here is persisted: a ``RecoverySample`` is derived data,
-recomputable over all history, versioned by the policy that produced it.
-Repository identity comes from ``CIOutcome.repo``, never from parsing
-``run_url``.
-
-**Why the workflow is part of the group key.** The capture layer stores one
-``CIOutcome`` per workflow per commit, so a repo with two checks (a
-fast lint, a slow test suite) interleaves verdicts in one ``(repo, branch)``
-stream. Pairing across checks fabricates fixes — a ``tests`` FAILED would
-pair with the next ``lint`` PASSED on a commit whose tests still fail — and
-the spent-FAILED rule would let a sibling check's green consume a real red.
-``CIOutcome`` carries the check's identity precisely for this
-through ``CIWorkflowResolution``. The stream partitions by org, repository,
-branch, provider, and resolved definition: workflow ID first, then path in a
-separate namespace. Names and URLs never establish definition identity.
-A name-only clean resolution skips once as ``workflow_identity_absent``.
-
-Purity constraints (ADR 0001): ``CIResolution`` first orders attempts only by
-provider ``run_attempt``. Recovery then orders distinct commit verdicts by
-``(captured_at, outcome_id)`` and walks repo/branch groups in sorted key order,
-so shuffled ingest reproduces identical pairs. Fact metadata never orders
-attempts. All fact reads go through the store's default
-(quarantine-excluding) read path, and the org's ``quarantine_revision`` folds
-into each sample's provenance alongside the policy version.
-
-**The pairing rule.** For each clean resolved FAILED lineage, the next clean
-resolved PASSED lineage is the candidate fix. Suspected-flake resolutions
-cannot seed a recovery pair. CANCELLED outcomes are skipped over (neither
-pass nor fail, not a transition boundary — a run someone aborted is not part
-of the story). Consecutive FAILEDs collapse onto the *last* red before the
-green — the tightest transition window, and the only pairing consistent with
-"what fixed it": FAILED, FAILED, PASSED pairs only (2nd FAILED, PASSED). A
-FAILED is "spent" the first time a PASSED follows it, whether or not that
-candidate pair survives the ancestry/size gates below. The next PASSED is
-the candidate fix; the search does not continue over subsequent PASSEDs.
-
-**The ancestry guard.** ``git merge-base --is-ancestor`` (``RepoMirror.
-is_ancestor``, already used by the task projection) confirms the fixed
-commit actually descends from the failed one before anything is paired. This
-guards against force-pushes, reordered webhook delivery, and branch-name
-reuse producing a nonsense "fix" — two CI outcomes that happen to sit
-adjacent in capture-time order but do not sit in a real ancestor/descendant
-relationship on disk. A same-commit pair (the same workflow re-run to green
-on the identical commit — a flaky-test rerun) is also declined:
-``is_ancestor`` is reflexive (equal shas count as ancestors), but there is no
-diff to recover from, so it is not a recovery pair — and it *spends* the
-FAILED, correctly: the rerun proved the commit was never really red.
-
-**No network fetch.** The diff (``RepoMirror.diff_range``, ``git diff -M
-failed..fixed``) and the ancestry check are both read-only mirror queries — a
-repo never mirrored contributes nothing, fail-soft (log + skip), matching
-``attribution.py``'s and ``rollout.py``'s mirror-absence handling.
+Attempts use provider order. Git orders distinct commits, even when
+notifications arrive backwards. A failure pairs with a pass when each is the
+other's only nearest checked commit in the Git graph. An abandoned or missing
+commit declines its own transition, not the rest of the branch. Provider
+completion times can rule out transitions but cannot establish ancestry. A
+cancellation does not spend a failure. A disputed check breaks the chain. Only
+the last failure before the first pass supplies a candidate, even if its diff
+is unavailable or exceeds the size cap.
 
 **Size cap.** ``RecoveryPolicy.max_recovery_diff_lines`` (default 200) caps
 the diff's changed-line count — every ``+``/``-`` line *inside a hunk*, i.e.
@@ -88,42 +37,54 @@ import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import groupby
 from typing import Literal, assert_never
 
-from sediment_core import CIOutcome, CIResult, FactStore, NonEmptyId
+from sediment_core import (
+    CIOutcome,
+    CIProvider,
+    CIResult,
+    FactStore,
+    ForgeHost,
+    NonEmptyId,
+)
 from sediment_core.store import FactReader
 
 from .attribution import AttributionPolicy, AttributionSource, derive_attributions
 from .repository_context import resolve_derivation_context
 from .ci_resolution import (
-    CI_RESOLUTION_SKIP_REASONS,
+    CIProvenance,
     CIResolutionPolicy,
-    CIResolutionSkipReason,
+    WorkflowKey,
     derive_ci_resolution_result,
 )
 from .mirror import MirrorError, MirrorManager, RepoMirror
-from .provenance import Provenance
 from .repository_identity import (
+    REPOSITORY_IDENTITY_SKIP_REASONS,
     CommitKey,
     RepositoryContext,
     RepositoryIdentity,
+    RepositoryIdentitySkipReason,
     RepositoryKey,
     commit_sort_key,
+    declared_repository_key,
     repository_sort_key,
 )
 from .session_commit import bind_session_commit_keys_result
 
 logger = logging.getLogger("sediment.derive.recovery")
 
-RECOVERY_IMPLEMENTATION_VERSION = "5"
+RECOVERY_IMPLEMENTATION_VERSION = "6"
 DEFAULT_MAX_RECOVERY_DIFF_LINES = 200
 type RecoverySkipReason = (
-    CIResolutionSkipReason
+    RepositoryIdentitySkipReason
     | Literal[
+        "conflicting_run_identity",
         "unreliable_ci_resolution",
         "workflow_identity_absent",
         "mirror_absent",
-        "same_commit",
+        "workflow_conflict",
+        "source_time_conflict",
         "ancestry_check_failed",
         "not_ancestor",
         "diff_unavailable",
@@ -131,11 +92,13 @@ type RecoverySkipReason = (
     ]
 )
 RECOVERY_SKIP_REASONS: tuple[RecoverySkipReason, ...] = (
-    *CI_RESOLUTION_SKIP_REASONS,
+    "conflicting_run_identity",
+    *sorted(REPOSITORY_IDENTITY_SKIP_REASONS),
     "unreliable_ci_resolution",
     "workflow_identity_absent",
     "mirror_absent",
-    "same_commit",
+    "workflow_conflict",
+    "source_time_conflict",
     "ancestry_check_failed",
     "not_ancestor",
     "diff_unavailable",
@@ -180,6 +143,9 @@ class RecoverySample:
     # The check that went red then green — the error state names *what* was
     # failing. Read off the FAILED outcome (the red run defines the error
     # state; both outcomes share the group's workflow identity).
+    provider: CIProvider
+    ci_instance_host: ForgeHost | None
+    workflow_id: NonEmptyId | None
     workflow_name: str
     workflow_path: str | None
     failed_commit_sha: str
@@ -192,7 +158,7 @@ class RecoverySample:
     # eval split — a fix authored by a captured session is eval evidence too.
     failed_inference_call_ids: list[str]
     fixed_inference_call_ids: list[str]
-    provenance: Provenance
+    provenance: CIProvenance
     repository_identity: RepositoryIdentity
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
@@ -250,21 +216,7 @@ def derive_recovery_result(
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
 ) -> RecoveryResult:
-    """Derive the org's recovery pairs from its CI-outcome facts and mirrors.
-
-    CI outcomes are read quarantine-excluded (the default path, ADR 0001),
-    resolved by provider run identity, then grouped by org, repository, branch,
-    provider, and resolved workflow ID (or path when the ID is absent),
-    and walked in ``(captured_at, outcome_id)`` order to find each FAILED->PASSED
-    transition of the same check (see the module docstring for why the
-    workflow partitions the stream). A repo with no local mirror contributes
-    no pairs (fail-soft, logged) — a derivation never fetches from the
-    network.
-
-    Ordering is a function of the facts alone, so a re-run — or a run over
-    the same facts ingested in a different order — reproduces identical
-    samples.
-    """
+    """Derive workflow transitions within one repeatable-read snapshot."""
     with store.read_snapshot() as snapshot:
         return _derive_recovery_result(
             snapshot,
@@ -289,32 +241,23 @@ def _derive_recovery_result(
 ) -> RecoveryResult:
     """Derive recovery pairs inside the caller's fact snapshot."""
 
+    if as_of is None and repository_context is None:
+        as_of = store.training_as_of(org_id)
     context = resolve_derivation_context(
-        store,
-        org_id,
-        as_of=as_of,
-        repository_context=repository_context,
-        implicit_latest=lambda ctx: max(
-            (
-                row.captured_at.astimezone(UTC)
-                for row in store.read_inference_call_summaries(org_id)
-            ),
-            default=ctx.as_of,
-        ),
+        store, org_id, as_of=as_of, repository_context=repository_context
     )
     policy = policy or RecoveryPolicy()
-    provenance = Provenance(
+    provenance = CIProvenance(
+        commit_verdict=policy.ci_resolution.commit_verdict,
         policy_version=policy.policy_version,
         quarantine_revision=store.quarantine_revision(org_id),
         policy_digest=policy_digest,
     )
     result = RecoveryResult(max_recovery_diff_lines=policy.max_recovery_diff_lines)
 
-    outcomes = [
-        item
-        for item in store.read_ci_outcomes(org_id, include_raw=False)
-        if item.org_id == org_id and item.captured_at.astimezone(UTC) <= context.as_of
-    ]
+    outcomes = store.read_ci_outcomes(
+        org_id, include_raw=False, captured_through=context.as_of
+    )
     if not outcomes:
         return result
 
@@ -325,55 +268,41 @@ def _derive_recovery_result(
         quarantine_revision=provenance.quarantine_revision,
         repository_context=context,
     )
-    result.skipped.update(ci_result.skipped)
-
-    # One transition stream per resolved check. Suspected flakes cannot seed
-    # recovery pairs: their categorical verdict remains available to other
-    # projections, but a zero-trust red would fabricate a fixing diff.
-    by_lineage: dict[tuple[RepositoryKey, str, str, str, str], list[CIOutcome]] = (
-        defaultdict(list)
+    result.skipped.update(ci_result.outcome_skips)
+    result.skipped.update(ci_result.run_skips)
+    by_lineage: dict[WorkflowKey, dict[str, list[CIOutcome]]] = defaultdict(
+        lambda: defaultdict(list)
     )
+    blocked = ci_result.disputed_workflows.copy()
     for resolution in ci_result.resolutions:
-        if resolution.verdict is None:
-            continue
-        for workflow_resolution in resolution.workflow_resolutions:
-            if workflow_resolution.verdict is None:
+        repository = declared_repository_key(resolution)
+        for workflow in resolution.workflow_resolutions:
+            if workflow.verdict_outcome_id is None:
                 continue
-            if workflow_resolution.suspected_flake:
+            key = WorkflowKey.of(repository, workflow)
+            if workflow.suspected_flake:
                 result.skipped["unreliable_ci_resolution"] += 1
-                continue
-            verdict_outcome_id = workflow_resolution.verdict_outcome_id
-            if verdict_outcome_id is None:
-                continue
-            outcome = outcome_by_id[verdict_outcome_id]
-            if workflow_resolution.workflow_id:
-                definition_kind = "id"
-                definition_value = workflow_resolution.workflow_id
-            elif workflow_resolution.workflow_path:
-                definition_kind = "path"
-                definition_value = workflow_resolution.workflow_path
-            else:
+                if key:
+                    blocked.add((key, resolution.commit_sha))
+            elif key is None:
                 result.skipped["workflow_identity_absent"] += 1
-                logger.info(
-                    "recovery_workflow_identity_absent",
-                    extra={
-                        "org_id": resolution.org_id,
-                        "repo": resolution.repo,
-                        "provider": workflow_resolution.provider.value,
-                        "run_id": workflow_resolution.run_id,
-                    },
+            else:
+                # The cited receipt can omit fields that another receipt of
+                # the same attempt supplied.
+                by_lineage[key][resolution.commit_sha].append(
+                    outcome_by_id[workflow.verdict_outcome_id].model_copy(
+                        update={
+                            "workflow_id": workflow.workflow_id,
+                            "workflow_name": workflow.workflow_name,
+                            "workflow_path": workflow.workflow_path,
+                        }
+                    )
                 )
-                continue
-            repository = context.resolve_fact(outcome).key
-            assert repository is not None
-            key = (
-                repository,
-                workflow_resolution.branch,
-                workflow_resolution.provider.value,
-                definition_kind,
-                definition_value,
-            )
-            by_lineage[key].append(outcome)
+    for key, sha in sorted(
+        blocked, key=lambda item: (_lineage_order(item[0]), item[1])
+    ):
+        if key in by_lineage:
+            by_lineage[key][sha] = []
 
     attribution_evidence_by_commit = _attribution_evidence_by_commit(
         store,
@@ -390,45 +319,49 @@ def _derive_recovery_result(
         for key, value in attribution_evidence_by_commit.items()
     }
 
-    for lineage in sorted(
-        by_lineage, key=lambda key: (repository_sort_key(key[0]), *key[1:])
-    ):
-        repository, branch, _, _, _ = lineage
+    ordered = sorted(by_lineage, key=_lineage_order)
+    for repository, group in groupby(ordered, key=lambda key: key.repository):
+        checks = {}
+        for lineage in group:
+            history = {
+                sha: _agreed_check(by_lineage[lineage][sha], result.skipped)
+                for sha in sorted(by_lineage[lineage])
+            }
+            # A workflow that never changed state needs no Git work.
+            if len({row.result for row in history.values() if row}) == 2:
+                checks[lineage] = history
+        if not checks:
+            continue
         repo = context.repo_for(repository)
-        ordered = sorted(
-            by_lineage[lineage],
-            key=lambda o: (o.captured_at.astimezone(UTC), o.outcome_id),
-        )
         with mirrors.read_repository_snapshot([repository]):
             mirror = mirrors.open_repository(repository)
             if mirror is None:
-                skipped = _candidate_transition_count(ordered)
-                result.skipped["mirror_absent"] += skipped
-                logger.debug("mirror_absent", extra={"repo": repo, "skipped": skipped})
+                result.skipped["mirror_absent"] += len(checks)
                 continue
-            pending_failed: CIOutcome | None = None
-            for outcome in ordered:
-                if outcome.result not in {CIResult.PASSED, CIResult.FAILED}:
-                    continue  # non-verdict evidence isn't a transition boundary
-                if outcome.result == CIResult.FAILED:
-                    # Last red before the green wins: overwrite, never accumulate.
-                    pending_failed = outcome
-                    continue
-                if pending_failed is None:
-                    continue
+            try:
+                parents = mirror.commit_parents(
+                    sha for history in checks.values() for sha in history
+                )
+            except MirrorError:
+                result.skipped["ancestry_check_failed"] += len(checks)
+                continue
+            for failed, outcome in (
+                transition
+                for history in checks.values()
+                for transition in _transitions(parents, history, result.skipped)
+            ):
                 attempt = _try_pair(
                     mirror,
                     repository,
                     org_id,
                     repo,
-                    branch,
-                    pending_failed,
+                    failed.branch,
+                    failed,
                     outcome,
                     completions_by_commit,
                     policy,
                     provenance,
                 )
-                pending_failed = None
                 match attempt:
                     case RecoveryPaired(sample=sample, diff_line_count=diff_line_count):
                         result.pairs.append(
@@ -453,25 +386,125 @@ def _derive_recovery_result(
     return result
 
 
-def _candidate_transition_count(ordered: list[CIOutcome]) -> int:
-    """Count FAILED->next-PASSED candidate transitions in one ordered lineage.
+def _lineage_order(key: WorkflowKey) -> tuple:
+    return (
+        repository_sort_key(key.repository),
+        key.branch,
+        key.provider.value,
+        key.ci_instance_host or "",
+        key.kind,
+        key.value,
+    )
 
-    Used when a mirror is absent: the real pairing gates cannot run, but the
-    report still needs one ``mirror_absent`` skip per candidate transition
-    that would otherwise have been evaluated.
+
+def _agreed_check(rows: list[CIOutcome], skipped: Counter[str]) -> CIOutcome | None:
+    """One representative of the runs on a commit, or None when they disagree.
+
+    Agreeing runs describe the same transition and diff. Prefer the last dated
+    failure or first dated pass, then the provider's run ID.
     """
-    count = 0
-    pending_failed = False
-    for outcome in ordered:
-        if outcome.result not in {CIResult.PASSED, CIResult.FAILED}:
+    if not rows:
+        return None
+    if len({row.result for row in rows}) > 1:
+        skipped["workflow_conflict"] += 1
+        return None
+    times = [row.occurred_at.astimezone(UTC) for row in rows if row.occurred_at]
+    if times:
+        boundary = (max if rows[0].result == CIResult.FAILED else min)(times)
+        rows = [row for row in rows if row.occurred_at == boundary]
+    return min(rows, key=lambda row: row.run_id)
+
+
+def _nearest_checks(sha, parents, checks, rank) -> set[str]:
+    """Walk back to the first check on each path, then remove older merge parents."""
+    pending = list(parents[sha])
+    visited = set()
+    found = set()
+    while pending:
+        node = pending.pop()
+        if node in visited:
             continue
-        if outcome.result == CIResult.FAILED:
-            pending_failed = True
+        visited.add(node)
+        if node in checks:
+            found.add(node)
+        else:
+            pending.extend(parents[node])
+    if len(found) < 2:
+        return found
+
+    # A merge may reach the same check directly and through a later check.
+    # Git supplied parents first. No candidate predates the oldest one.
+    floor = min(rank[node] for node in found)
+    pending = [parent for node in found for parent in parents[node]]
+    visited.clear()
+    while pending:
+        node = pending.pop()
+        if node in visited or rank[node] < floor:
             continue
-        if pending_failed:
-            count += 1
-            pending_failed = False
-    return count
+        visited.add(node)
+        found.discard(node)
+        pending.extend(parents[node])
+    return found
+
+
+def _all_passes_precede(sha, parents, passes) -> bool:
+    """A terminal failure is ordinary if every pass is already in its history."""
+    pending = list(parents[sha])
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if node not in visited:
+            visited.add(node)
+            pending.extend(parents[node])
+    return passes <= visited
+
+
+def _transitions(
+    parents: dict[str, tuple[str, ...]],
+    checks: dict[str, CIOutcome | None],
+    skipped: Counter[str],
+):
+    """Keep one successor and ambiguity flags per check, never transitive closure."""
+    rank = {sha: index for index, sha in enumerate(parents)}
+    ordered = [sha for sha in parents if sha in checks]
+    passes = {
+        sha for sha, row in checks.items() if row and row.result == CIResult.PASSED
+    }
+    missing_pass = not passes.issubset(parents)
+    following = {}
+    ambiguous = set()
+    has_pass = set()
+    for sha in ordered:
+        nearest = _nearest_checks(sha, parents, checks, rank)
+        for ancestor in nearest:
+            if ancestor in following or len(nearest) > 1:
+                ambiguous.add(ancestor)
+            following[ancestor] = sha
+            if sha in passes:
+                has_pass.add(ancestor)
+
+    for sha in (*ordered, *sorted(checks.keys() - parents.keys())):
+        failed = checks[sha]
+        if failed is None or failed.result != CIResult.FAILED:
+            continue
+        if sha not in following:
+            if sha not in parents or missing_pass:
+                skipped["ancestry_check_failed"] += 1
+            elif not _all_passes_precede(sha, parents, passes):
+                skipped["not_ancestor"] += 1
+            continue
+        if sha not in has_pass:
+            continue
+        if sha in ambiguous:
+            skipped["not_ancestor"] += 1
+            continue
+        row = checks[following[sha]]
+        assert row is not None
+        start, end = failed.occurred_at, row.occurred_at
+        if start and end and start.astimezone(UTC) >= end.astimezone(UTC):
+            skipped["source_time_conflict"] += 1
+        else:
+            yield failed, row
 
 
 @dataclass(frozen=True)
@@ -487,9 +520,7 @@ class DiffOversized:
 
 @dataclass(frozen=True)
 class TransitionSkipped:
-    reason: Literal[
-        "same_commit", "ancestry_check_failed", "not_ancestor", "diff_unavailable"
-    ]
+    reason: Literal["diff_unavailable"]
 
 
 PairAttempt = RecoveryPaired | DiffOversized | TransitionSkipped
@@ -505,42 +536,10 @@ def _try_pair(
     fixed: CIOutcome,
     completions_by_commit: dict[CommitKey, list[str]],
     policy: RecoveryPolicy,
-    provenance: Provenance,
+    provenance: CIProvenance,
 ) -> PairAttempt:
-    """Evaluate one (FAILED, PASSED) transition through ancestry, diff, and size gates."""
+    """Evaluate one (FAILED, PASSED) transition through diff and size gates."""
     failed_sha, fixed_sha = failed.commit_sha, fixed.commit_sha
-    if failed_sha == fixed_sha:
-        logger.debug(
-            "recovery_pair_same_commit",
-            extra={"repo": repo, "branch": branch, "commit": failed_sha},
-        )
-        return TransitionSkipped("same_commit")
-    try:
-        is_ancestor = mirror.is_ancestor(failed_sha, fixed_sha)
-    except MirrorError as exc:
-        logger.warning(
-            "recovery_ancestry_check_failed",
-            extra={
-                "repo": repo,
-                "branch": branch,
-                "failed_commit": failed_sha,
-                "fixed_commit": fixed_sha,
-                "error": str(exc),
-            },
-        )
-        return TransitionSkipped("ancestry_check_failed")
-    if not is_ancestor:
-        logger.debug(
-            "recovery_pair_not_ancestor",
-            extra={
-                "repo": repo,
-                "branch": branch,
-                "failed_commit": failed_sha,
-                "fixed_commit": fixed_sha,
-            },
-        )
-        return TransitionSkipped("not_ancestor")
-
     try:
         diff = mirror.diff_range(failed_sha, fixed_sha)
     except MirrorError as exc:
@@ -576,6 +575,9 @@ def _try_pair(
             org_id=org_id,
             repo=repo,
             branch=branch,
+            provider=failed.provider,
+            ci_instance_host=failed.ci_instance_host,
+            workflow_id=failed.workflow_id,
             workflow_name=failed.workflow_name,
             workflow_path=failed.workflow_path,
             failed_commit_sha=failed_sha,

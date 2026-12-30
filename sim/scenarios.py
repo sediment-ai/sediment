@@ -1491,10 +1491,8 @@ def scenario_edit_observation(world: SimWorld) -> None:
 
 
 def scenario_ci_lineage_recovery(world: SimWorld) -> None:
-    """Per-lineage CI transitions: red→red→green pairs on the LAST red
-    (tightest window), non-verdict runs skipped over as non-boundaries, and
-    aggregate workflow ambiguity excluded. The kept pair is enriched with the
-    completion attributed to the failed commit."""
+    """Pair each workflow's last failure with its first pass, even when
+    siblings disagree. Both fixes share the same failed completion."""
     session = "sess-sim-recov"
     recov = world.fire_gateway(
         session, _RECOV_STATEMENTS, prompt="add statement run close"
@@ -1513,7 +1511,7 @@ def scenario_ci_lineage_recovery(world: SimWorld) -> None:
     c5 = world.write_commit("docs/runbook_audit.md", runbook, "Note yearly archive")
     world.fire_push(before, c5)
 
-    # The interleaved verdict timeline (firing order IS captured_at order):
+    # Workflow results in Git ancestry order
     #   test: fail(c1) fail(c2) PASS(c3) fail(c4) cancelled(c5)
     #   lint: pass(c1) fail(c2) timed_out(c3) PASS(c4)
     world.fire_ci(c1, workflow="test", conclusion="failure")
@@ -1539,14 +1537,19 @@ def scenario_ci_lineage_recovery(world: SimWorld) -> None:
     assert pairs == {
         # last red before the green wins (c1's red superseded by c2's)
         (".github/workflows/test.yml", c2, c3),
+        # Lint skips the timeout and passes even though test fails on c4.
+        (".github/workflows/lint.yml", c2, c4),
     }, pairs
     # Enrichment: the failed commit is c2, which attributes to the statement-run
     # completion (jaccard, applied verbatim).
     assert all(p.failed_inference_call_ids == [recov] for p in result.pairs)
-    assert dict(result.skipped) == {"ambiguous_workflow_verdicts": 2}, result.skipped
-    assert result.kept_diff_line_counts == [1]  # the c3 doc edit
-    # c1 and c4 have conflicting workflow verdicts, so neither supplies a
-    # recovery boundary. The trailing cancelled run also supplies no boundary.
+    assert not result.skipped
+    assert sorted(result.kept_diff_line_counts) == [1, 2]
+    for pair in result.pairs:
+        assert ("+Weekly review." in pair.recovery_diff) == (
+            pair.fixed_commit_sha == c4
+        )
+        assert "+Escalate misses." in pair.recovery_diff
 
     world.expect(
         "ci_lineage_recovery",
@@ -1555,7 +1558,7 @@ def scenario_ci_lineage_recovery(world: SimWorld) -> None:
         file="app/billing/statement_runs.py",
         attribution="jaccard",
         true_link=True,
-        note="applied verbatim at the failed commit; enriches the recovery pair",
+        note="The completion at the failed commit enriches both Recovery pairs.",
     )
 
 
@@ -1597,9 +1600,9 @@ def scenario_recovery_cap_boundary(world: SimWorld) -> None:
     world.fire_ci(e5, workflow="integration", conclusion="success")  # diff = 201
 
     result = world.recovery()
-    # The clean lineage pair from the previous scenario plus 199 and 200 —
+    # Both workflow pairs from the previous scenario plus 199 and 200 —
     # exactly at the cap is KEPT (<=); 201 is dropped and tallied.
-    assert sorted(result.kept_diff_line_counts) == [1, 199, 200], (
+    assert sorted(result.kept_diff_line_counts) == [1, 2, 199, 200], (
         result.kept_diff_line_counts
     )
     assert result.dropped_diff_line_counts == [201]

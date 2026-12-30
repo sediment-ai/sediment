@@ -10,6 +10,7 @@ from typing import get_type_hints
 import pytest
 
 from sediment_core import (
+    AttestationSource,
     BranchName,
     CIOutcome,
     CIProvider,
@@ -22,14 +23,15 @@ from sediment_core import (
     WorkflowName,
 )
 from sediment_derive import (
-    Provenance,
     build_repository_context,
     derive_ci_resolution_result,
 )
 from sediment_derive.ci_resolution import (
     CIResolution,
+    CommitVerdictPolicy,
+    CIProvenance,
     CIResolutionPolicy,
-    CIWorkflowResolution,
+    WorkflowCIResolution,
 )
 from sediment_derive.repository_identity import repository_identity_evidence_of
 
@@ -221,7 +223,7 @@ def test_separate_non_verdict_workflow_adjusts_aggregate_reliability() -> None:
 
 def test_resolution_identity_fields_use_validated_domain_types() -> None:
     resolution = get_type_hints(CIResolution, include_extras=True)
-    workflow = get_type_hints(CIWorkflowResolution, include_extras=True)
+    workflow = get_type_hints(WorkflowCIResolution, include_extras=True)
 
     assert resolution["org_id"] == OrgId
     assert resolution["repo"] == RequiredRepoSlug
@@ -336,7 +338,8 @@ def test_resolution_provenance_uses_the_resolution_policy() -> None:
     _, resolution = _only([_outcome(CIResult.PASSED, outcome_id="passed")], policy)
 
     assert resolution.reliability == 0.9
-    assert resolution.provenance == Provenance(
+    assert resolution.provenance == CIProvenance(
+        commit_verdict=policy.commit_verdict,
         policy_version="7",
         quarantine_revision=0,
         policy_digest=policy.digest,
@@ -369,3 +372,350 @@ def test_resolution_is_identical_across_repeated_and_shuffled_runs() -> None:
     )
 
     assert first == repeated == reordered
+
+
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_workflow_votes_preserve_both_sources_and_neutral_attempts(mode):
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+    red = _outcome(CIResult.FAILED, outcome_id="red", run_attempt=1).model_copy(
+        update={"attestation": AttestationSource.FORGE}
+    )
+    duplicate = red.model_copy(
+        update={
+            "outcome_id": "second",
+            "attestation": AttestationSource.CI,
+            "occurred_at": BASE,
+        }
+    )
+    cancelled = _outcome(CIResult.CANCELLED, outcome_id="stopped", run_attempt=2)
+    lint = _outcome(
+        CIResult.PASSED, outcome_id="lint", run_id="lint", workflow_id="lint"
+    )
+    result, resolution = _only([cancelled, duplicate, lint, red], policy)
+    assert resolution.verdict == (
+        CIResult.FAILED if mode == "any_failed_fails" else None
+    )
+    assert resolution.provenance.commit_verdict == policy.commit_verdict
+    assert resolution.provenance.policy_digest == policy.digest
+    assert (policy.digest == CIResolutionPolicy().digest) == (mode == "unanimous_only")
+    assert result.commit_skips == (
+        {"ambiguous_workflow_verdicts": 1} if mode == "unanimous_only" else {}
+    )
+    assert not result.run_skips and not result.outcome_skips
+    [tests] = [w for w in resolution.workflow_resolutions if w.run_id == red.run_id]
+    assert tests.verdict == CIResult.FAILED and tests.verdict_occurred_at == BASE
+    assert tests.source_outcome_ids == ("red", "second", "stopped")
+    assert tests.non_verdict_outcome_ids == ("stopped",)
+    assert len(resolution.verdict_outcome_ids) == 2
+    assert {AttestationSource.CI, AttestationSource.FORGE} <= set(tests.attestations)
+    assert _only([cancelled], policy)[1].verdict is None
+    conflict = duplicate.model_copy(update={"result": CIResult.PASSED})
+    disputed, clean = _only([red, conflict, lint], policy)
+    assert disputed.run_skips == {"conflicting_run_identity": 1}
+    assert not disputed.commit_skips
+    assert clean.source_outcome_ids == ("lint",)
+
+
+def test_different_instances_are_independent_but_one_disputed_definition_cannot_vote():
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    red = _outcome(CIResult.FAILED, outcome_id="red")
+    green = _outcome(CIResult.PASSED, outcome_id="green", run_id="other")
+    assert _only([red, green], policy)[1].verdict is None
+    sibling = green.model_copy(
+        update={"ci_instance_host": "ci.example.com", "run_id": red.run_id}
+    )
+    _, resolution = _only([red, sibling], policy)
+    assert resolution.verdict == CIResult.FAILED
+    assert len(resolution.workflow_resolutions) == 2
+
+
+def test_ci_losses_have_disjoint_units():
+    facts = [
+        _outcome(CIResult.PASSED, outcome_id="missing", run_id="absent").model_copy(
+            update={"repo": None}
+        ),
+        _outcome(CIResult.PASSED, outcome_id="claims", run_id="conflict"),
+        _outcome(CIResult.FAILED, outcome_id="denies", run_id="conflict"),
+        _outcome(CIResult.PASSED, outcome_id="lint", run_id="lint", workflow_id="lint"),
+        _outcome(CIResult.FAILED, outcome_id="tests", run_id="tests"),
+    ]
+    result, _ = _only(facts)
+    assert result.by_unit() == {
+        "source_outcomes": {"repository_identity_absent": 1},
+        "runs": {"conflicting_run_identity": 1},
+        "commits": {"ambiguous_workflow_verdicts": 1},
+    }
+
+
+@pytest.mark.parametrize("dated", ["signed", "reported"])
+def test_receipts_of_one_attempt_complete_each_other(dated):
+    signed = _outcome(CIResult.FAILED, outcome_id="signed", run_attempt=1).model_copy(
+        update={"attestation": AttestationSource.FORGE}
+    )
+    reported = signed.model_copy(
+        update={
+            "outcome_id": "reported",
+            "attestation": AttestationSource.CI,
+            "workflow_id": None,
+            "workflow_name": "",
+            "workflow_path": None,
+        }
+    )
+    rows = [
+        row.model_copy(update={"occurred_at": BASE}) if row.outcome_id == dated else row
+        for row in (signed, reported)
+    ]
+    for order in (rows, rows[::-1]):
+        result, resolution = _only(order)
+        assert not result.skipped
+        [workflow] = resolution.workflow_resolutions
+        assert workflow.verdict_outcome_id == dated
+        assert (
+            workflow.workflow_id,
+            workflow.workflow_name,
+            workflow.workflow_path,
+        ) == (signed.workflow_id, signed.workflow_name, signed.workflow_path)
+
+
+@pytest.mark.parametrize("field", ["workflow_id", "workflow_name", "workflow_path"])
+def test_workflow_metadata_conflicts_within_or_across_attempts(field):
+    lint = _outcome(CIResult.PASSED, outcome_id="lint", run_id="lint")
+    first = _outcome(CIResult.PASSED, outcome_id="first", run_attempt=1)
+    absent = "" if field == "workflow_name" else None
+    rows = {
+        # Three receipts: an incomplete one between the two that disagree.
+        "receipts": [
+            first,
+            first.model_copy(update={"outcome_id": "gap", field: absent}),
+            first.model_copy(update={"outcome_id": "other", field: "different"}),
+        ],
+        "retry": [
+            first,
+            first.model_copy(
+                update={"outcome_id": "retry", "run_attempt": 2, field: absent}
+            ),
+        ],
+    }
+    for facts in rows.values():
+        for order in (facts, facts[::-1]):
+            result, _ = _only([lint, *order])
+            assert result.run_skips == {"conflicting_run_identity": 1}
+
+
+def test_same_workflow_conflicting_run_blocks_commit_verdict_even_with_clean_sibling_run():
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    disputed_a = _outcome(CIResult.FAILED, outcome_id="r1-a", run_id="r1").model_copy(
+        update={"attestation": AttestationSource.FORGE}
+    )
+    disputed_b = disputed_a.model_copy(
+        update={
+            "outcome_id": "r1-b",
+            "result": CIResult.PASSED,
+            "attestation": AttestationSource.CI,
+        }
+    )
+    clean_same_workflow = _outcome(CIResult.PASSED, outcome_id="r2", run_id="r2")
+    result, resolution = _only([disputed_a, disputed_b, clean_same_workflow], policy)
+    assert resolution.verdict is None
+    assert result.run_skips == {"conflicting_run_identity": 1}
+    assert result.commit_skips == {"ambiguous_workflow_verdicts": 1}
+
+
+def test_name_only_opposing_runs_decline_under_any_failed_fails():
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    passed = _outcome(
+        CIResult.PASSED,
+        outcome_id="p",
+        run_id="r1",
+        workflow_id=None,
+        workflow_path=None,
+    )
+    failed = _outcome(
+        CIResult.FAILED,
+        outcome_id="f",
+        run_id="r2",
+        workflow_id=None,
+        workflow_path=None,
+    )
+    result, resolution = _only([passed, failed], policy)
+    assert resolution.verdict is None
+    assert result.commit_skips == {"ambiguous_workflow_verdicts": 1}
+
+
+def test_verified_source_ranks_ahead_of_dated_self_asserted_client():
+    forge_undated = _outcome(
+        CIResult.PASSED, outcome_id="z-forge", run_id="r1", run_attempt=1
+    ).model_copy(update={"attestation": AttestationSource.FORGE, "occurred_at": None})
+    client_dated = forge_undated.model_copy(
+        update={
+            "outcome_id": "a-client",
+            "attestation": AttestationSource.CLIENT,
+            "occurred_at": BASE,
+        }
+    )
+    _, resolution = _only([client_dated, forge_undated])
+    [wf] = resolution.workflow_resolutions
+    assert wf.verdict_outcome_id == "z-forge"
+    assert wf.verdict_occurred_at is None
+
+    # Among verified sources (FORGE vs CI), dated beats undated and FORGE wins ties.
+    ci_dated = forge_undated.model_copy(
+        update={
+            "outcome_id": "b-ci",
+            "attestation": AttestationSource.CI,
+            "occurred_at": BASE,
+        }
+    )
+    _, res_ci_dated = _only([forge_undated, ci_dated])
+    assert res_ci_dated.workflow_resolutions[0].verdict_outcome_id == "b-ci"
+    assert res_ci_dated.workflow_resolutions[0].verdict_occurred_at == BASE
+
+    forge_dated = forge_undated.model_copy(update={"occurred_at": BASE})
+    _, res_tie = _only([ci_dated, forge_dated])
+    assert res_tie.workflow_resolutions[0].verdict_outcome_id == "z-forge"
+
+
+def test_same_attempt_disagreeing_occurred_at_is_a_run_conflict():
+    first = _outcome(CIResult.PASSED, outcome_id="o1", run_attempt=1).model_copy(
+        update={"attestation": AttestationSource.FORGE, "occurred_at": BASE}
+    )
+    second = first.model_copy(
+        update={
+            "outcome_id": "o2",
+            "attestation": AttestationSource.CI,
+            "occurred_at": BASE + timedelta(seconds=1),
+        }
+    )
+    result = derive_ci_resolution_result([first, second])
+    assert result.resolutions == []
+    assert result.run_skips == {"conflicting_run_identity": 1}
+
+
+def test_any_failed_fails_does_not_let_unrelated_flaky_pass_poison_clean_failure():
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))
+    clean_fail = _outcome(
+        CIResult.FAILED,
+        outcome_id="t1",
+        run_id="rt",
+        workflow_id="tests",
+        run_attempt=1,
+    )
+    flaky_lint_fail = _outcome(
+        CIResult.FAILED, outcome_id="l1", run_id="rl", workflow_id="lint", run_attempt=1
+    )
+    flaky_lint_pass = _outcome(
+        CIResult.PASSED, outcome_id="l2", run_id="rl", workflow_id="lint", run_attempt=2
+    )
+    _, resolution = _only([clean_fail, flaky_lint_fail, flaky_lint_pass], policy)
+    assert resolution.verdict == CIResult.FAILED
+    assert resolution.reliability == 1.0
+    assert resolution.suspected_flake is False
+
+
+def test_duplicate_outcome_objects_and_provenance_validation():
+    fact = _outcome(CIResult.PASSED, outcome_id="dup-1")
+    _, resolution = _only([fact, fact])
+    assert resolution.source_outcome_ids == ("dup-1",)
+    assert "commit_verdict=unanimous_only@1" in str(resolution.provenance)
+    with pytest.raises(ValueError, match="commit_verdict"):
+        CIProvenance("4", 0, commit_verdict="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown commit verdict mode"):
+        CommitVerdictPolicy("invalid")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "changes, runs",
+    [
+        ({"run_attempt": 2}, 1),
+        ({"run_id": "another", "workflow_id": "lint"}, 2),
+        ({"run_id": "another", "commit_sha": "f" * 40}, 2),
+        ({"attestation": AttestationSource.CI}, 1),
+    ],
+)
+def test_incompatible_outcome_copies_decline_every_claimed_run(changes, runs):
+    first = _outcome(CIResult.FAILED, outcome_id="shared", run_attempt=1)
+    second = first.model_copy(update={"result": CIResult.PASSED, **changes})
+    for facts in ([first, second, first], [second, first, second]):
+        for mode in ("unanimous_only", "any_failed_fails"):
+            policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+            result = derive_ci_resolution_result(facts, policy)
+            assert result.run_skips == {"conflicting_run_identity": runs}
+            assert not result.resolutions
+            assert not result.outcomes_by_commit
+
+
+def test_future_duplicate_does_not_poison_visible_outcome():
+    row = _outcome(CIResult.PASSED, outcome_id="shared")
+    later = row.model_copy(
+        update={"run_attempt": 2, "captured_at": BASE + timedelta(days=1)}
+    )
+    result = derive_ci_resolution_result(
+        [later, row], repository_context=_context([row])
+    )
+    [resolution] = result.resolutions
+    assert resolution.verdict == CIResult.PASSED and not result.skipped
+
+
+def test_diagnostic_fold_releases_disputes_and_attempts(monkeypatch):
+    import weakref
+    from sediment_derive import ci_resolution
+
+    monkeypatch.setattr(ci_resolution, "INFERENCE_REPORT_ROW_LIMIT", 3)
+
+    class Cursor:
+        def stream_ci_attempts(self, org_id, as_of):
+            for i in range(100):
+                for result in (CIResult.PASSED, CIResult.FAILED):
+                    yield _outcome(
+                        result,
+                        outcome_id=f"{i}-{result}",
+                        run_id=f"run-{i}",
+                        commit_sha=f"{i:040x}",
+                    )
+            # A long run occupies one workflow key, even with many retries.
+            first = None
+            for attempt in range(1, 1001):
+                row = _outcome(
+                    CIResult.PASSED,
+                    outcome_id=str(attempt),
+                    commit_sha="e" * 40,
+                    run_attempt=attempt,
+                )
+                if attempt == 1:
+                    first = weakref.ref(row)
+                yield row
+                if attempt == 900:
+                    assert first() is None
+
+    counts = ci_resolution.report_ci_counts(Cursor(), ORG, BASE)
+    assert counts.by_unit() == {"runs": {"conflicting_run_identity": 100}}
+
+
+def test_diagnostic_fold_keeps_future_disputes_and_bounds_fanout(monkeypatch):
+    from sediment_core import OperationalReportLimitExceeded
+    from sediment_derive import ci_resolution
+
+    class Cursor:
+        def stream_ci_attempts(self, org_id, as_of):
+            for i in range(3):
+                yield _outcome(
+                    CIResult.PASSED,
+                    outcome_id=str(i),
+                    run_attempt=i + 1,
+                    commit_sha=f"{i:040x}",
+                )
+            yield _outcome(
+                CIResult.FAILED,
+                outcome_id="clean",
+                run_id="sibling",
+                commit_sha=f"{2:040x}",
+            )
+
+    cursor = Cursor()
+    expected = derive_ci_resolution_result(cursor.stream_ci_attempts(ORG, BASE))
+    actual = ci_resolution.report_ci_counts(cursor, ORG, BASE)
+    assert actual.by_unit() == expected.by_unit()
+    assert actual.commit_skips == {"ambiguous_workflow_verdicts": 1}
+    monkeypatch.setattr(ci_resolution, "INFERENCE_REPORT_ROW_LIMIT", 2)
+    with pytest.raises(OperationalReportLimitExceeded):
+        ci_resolution.report_ci_counts(cursor, ORG, BASE)
