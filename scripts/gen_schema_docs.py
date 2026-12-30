@@ -47,6 +47,7 @@ from sediment_core.models import (
     QuarantineAction,
     TransformationOperation,
     TransformationReason,
+    ToolCallPhase,
     VendorRetentionMetric,
 )
 from sediment_derive.attribution import AttributionSource
@@ -105,6 +106,7 @@ ENUMS: list[tuple[type[enum.Enum], str]] = [
         EditOperation,
         EditContextCoverage,
         VendorRetentionMetric,
+        ToolCallPhase,
         CIProvider,
         CIResult,
         ForgeProvider,

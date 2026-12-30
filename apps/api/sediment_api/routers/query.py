@@ -9,6 +9,10 @@ No investigation result is persisted (ADR 0001).
 from __future__ import annotations
 
 from sediment_derive.session_commit import bind_session_commit_keys_result
+from sediment_derive.tool_decisions import (
+    ToolDecisionSkipReason,
+    read_developer_decisions,
+)
 
 import base64
 import binascii
@@ -67,6 +71,7 @@ from sediment_core.store import (
     RepositoryReadKey,
     SessionTimelineProjection,
     SessionFactCoverage,
+    timeline_order,
 )
 from sediment_derive import Attribution, MirrorManager, derive_commit_attributions
 from sediment_derive.attachment import join_decisions_by_call_ref
@@ -829,6 +834,7 @@ class SessionCoverageResponse:
     rejected_edits: SessionFactCoverageResponse
     retry_linkages: SessionFactCoverageResponse
     vendor_retention_observations: SessionFactCoverageResponse
+    tool_call_observations: SessionFactCoverageResponse
     compute_allocations: SessionFactCoverageResponse
     session_commit_observations: SessionFactCoverageResponse
 
@@ -914,6 +920,9 @@ class SessionDossierFound:
     ci_outcomes: list[SessionCIOutcomeSummary]
     session_commit_unobserved: int = 0
     repository_skipped: dict[RepositoryIdentitySkipReason, int] = field(
+        default_factory=dict
+    )
+    tool_decision_skipped: dict[ToolDecisionSkipReason, int] = field(
         default_factory=dict
     )
 
@@ -1347,6 +1356,39 @@ def _run_session_query(
         if dossier is None:
             return SessionDossierNotFound(found=False)
 
+        tool_decisions = read_developer_decisions(
+            snapshot,
+            settings.org_id,
+            include_raw=False,
+            captured_through=boundary,
+            session_ids={session_id},
+            limit=_SESSION_DOSSIER_LIMIT,
+        )
+        timeline = [
+            *dossier.timeline,
+            *(
+                SessionTimelineProjection(
+                    event_type="developer_decision",
+                    fact_id=item.decision_id,
+                    occurred_at=item.occurred_at,
+                    agent_harness=item.agent_harness,
+                    verdict_kind=item.verdict_kind,
+                    interaction_mode=item.interaction_mode,
+                    has_file_path=item.file_path is not None,
+                    call_ref_kind=item.call_ref_kind,
+                    call_ref_id=item.call_ref_id,
+                    tool_name=item.tool_name,
+                    tool_call_observation_ids=tool_decisions.observation_ids[
+                        item.decision_id
+                    ],
+                )
+                for item in tool_decisions.decisions
+                if item.decision_id in tool_decisions.observation_ids
+            ),
+        ]
+        if len(timeline) > _SESSION_DOSSIER_LIMIT:
+            raise ValueError("Session exceeds the dossier limit")
+        timeline.sort(key=timeline_order)
         allocations = (
             snapshot.read_compute_allocations(
                 settings.org_id,
@@ -1414,7 +1456,10 @@ def _run_session_query(
         ("retry_linkages", "no_retry_linkages_observed"),
     )
     gaps: list[SessionGap] = [
-        gap for fact_type, gap in gap_pairs if dossier.coverage[fact_type].visible == 0
+        gap
+        for fact_type, gap in gap_pairs
+        if dossier.coverage[fact_type].visible == 0
+        and not (fact_type == "developer_decisions" and tool_decisions.decisions)
     ]
     if not attributed_commits:
         gaps.append("session_commit_unobserved")
@@ -1439,7 +1484,7 @@ def _run_session_query(
             if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
         ),
         gaps=gaps,
-        timeline=[SessionTimelineEvent(**vars(event)) for event in dossier.timeline],
+        timeline=[SessionTimelineEvent(**vars(event)) for event in timeline],
         compute_allocations=[
             ComputeAllocationSummary(
                 allocation_id=item.allocation_id,
@@ -1457,6 +1502,7 @@ def _run_session_query(
         attributed_commits=attributed_commits,
         session_commit_unobserved=int(not attributed_commits),
         repository_skipped=repository_skipped,
+        tool_decision_skipped=dict(tool_decisions.skipped),
         pushes=[_push_summary(push) for push in pushes],
         ci_outcomes=[
             _session_ci_summary(outcome, as_of=boundary) for outcome in ci_outcomes
@@ -1723,11 +1769,13 @@ def _run_query(
                 )
                 if item.captured_at.astimezone(UTC) <= boundary.astimezone(UTC)
             }
-            decisions = snapshot.read_decisions(
+            decisions = read_developer_decisions(
+                snapshot,
                 settings.org_id,
+                include_raw=False,
                 captured_through=boundary,
                 session_ids={item.session_id for item in by_inference_call_id.values()},
-            )
+            ).decisions
             # The witnesses cover each Session's visible calls, including the
             # calls that this commit doesn't select.
             identities = snapshot.read_inference_call_identity_witnesses(

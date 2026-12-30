@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 
 import pytest
+from sediment_derive.tool_decisions import derive_tool_decisions
 
 from sediment_capture import (
     LiteLLMAdapter,
-    parse_otlp_decisions,
+    parse_otlp_logs,
     parse_pull_request_revision,
 )
 from sediment_core import ReasoningPart, TextPart
@@ -77,7 +78,11 @@ def test_otlp_discriminator_preserves_valid_sibling(source, field, value, caplog
     }
     caplog.set_level("INFO")
 
-    decisions = parse_otlp_decisions(payload, org_id="acme")
+    capture = parse_otlp_logs(payload, org_id="acme", client_id="dev")
+    decisions = [
+        *capture.decisions,
+        *derive_tool_decisions(capture.tool_call_observations).decisions,
+    ]
 
     by_call = {decision.call_ref_id: decision for decision in decisions}
     assert by_call["good"].verdict_kind.applied is True

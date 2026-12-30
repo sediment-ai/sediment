@@ -198,7 +198,8 @@ Stored Facts remain.
 5. [Uninstall local capture](local.md#uninstall-capture) in each clone.
    Remove the prefix after the last hook stops using it. Revoke unused Mirror credentials.
 
-## Route vendor logs
+## Scale vendor log ingest
 
-Keep each credential on one API worker for [split tool exports](local.md#split-tool-exports).
-Use separate credentials for unrelated clients. A worker restart discards unmatched records.
+Send each client's `/v1/logs` traffic to any API worker. PostgreSQL holds both
+halves of [split tool exports](local.md#split-tool-exports). Give unrelated clients
+separate credentials, because halves from two credentials never match.

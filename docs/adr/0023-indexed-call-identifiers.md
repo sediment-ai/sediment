@@ -98,6 +98,10 @@ each decision's complete visible Session through `as_of`. More than 30,000 disti
 refuses the complete operation. The cohort and supporting-Fact bounds remain.
 The report no longer materializes all organization call identities for attachment.
 
+Amendment, 2026-12-30: [ADR 0033](0033-split-tool-call-facts.md) derives some
+decisions from Tool-call observations. Their `tool_call` references resolve through
+the same index and the same unique-or-drop rule.
+
 Complete-population identity reads used by bundles and unscoped consumers retain
 their contract and limits. Witnesses cannot replace bundle identity evidence or
 its offline completeness declarations.

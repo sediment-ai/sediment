@@ -153,23 +153,27 @@ and inline completion records when verifying decision counts.
 
 ### Split tool exports
 
-Send Claude and Codex OTLP logs for one credential to the same API worker.
-A decision and its tool result can arrive in either order. The worker matches
-the tenant, credential, agent harness, Session, user, tool and tool-call ID.
-Claude Code refusals need no result. A Codex shell command needs a complete
-`apply_patch` heredoc before it can count as an edit.
+Claude Code and Codex send a decision and its tool result as separate OTLP
+records. They can arrive in either order, in separate requests and at different
+API processes. Sediment stores each record before it answers 200, so a restart
+loses no acknowledged record.
 
-The worker holds pending decisions and scrubbed results in memory. Several
-verdicts can share a result without extending its lifetime. If no result
-arrives within 15 minutes, the credential's next export stores the verdict
-without a file path. If a complete export of that call arrives later, its
-file decisions are stored too, and Attribution ignores the one without a path.
-An unmatched shell decision expires instead. Limits are
-2,048 entries, 512 KiB per entry and 8 MiB total. The worker evicts results
-before decisions. A worker restart loses pending decisions, and so does
-eviction once decisions alone exceed the limits. If storage
-fails, retry the failed export. The sender buffer at `SEDIMENT_DELIVERY_DIR`
-covers first-party deliveries only. It cannot replay vendor OTLP logs.
+Reports and exports match the two records when they read. Both must come from the
+same credential, Agent harness, Session, tool and tool-call ID. Keep a client's
+[credential name](team.md#create-a-capture-token-for-each-developer) when you rotate its
+token. Records sent under a new name don't match earlier ones.
+
+- A decision without a result counts without a file path. Claude Code refusals
+  never have one.
+- Results that disagree about the input prove no file.
+- A Codex shell command needs a complete `apply_patch` heredoc before it counts
+  as an edit. Sediment stores no command text or output for other commands.
+
+The [Session timeline](../reference/api.md#get-querysessionsession_id) lists the
+matched decisions and counts the rest under `tool_decision_skipped`. If storage
+fails, the API answers with an error and stores nothing from the request. The
+exporter decides whether to retry. The sender buffer at `SEDIMENT_DELIVERY_DIR` covers first-party deliveries only. It cannot replay
+vendor OTLP logs.
 
 ## Opt in to transcript capture
 
@@ -206,8 +210,8 @@ Expect a decision and an observation for `HEAD`. For Codex or pi, add
 `--transcripts` or `--inference-calls` if enabled. For Claude Code or
 Copilot Chat, send the operator the Session ID after an isolated edit. With
 a local operator login and database access, you can also compare
-`developer_decisions` in `sediment facts` before and after. Counts alone
-can't identify a Session.
+`sediment facts` before and after. Claude Code adds `tool_call_observations`.
+Copilot Chat adds `developer_decisions`. Counts alone can't identify a Session.
 
 ## Repair or recover capture
 

@@ -172,7 +172,7 @@ def main() -> int:
         f"fact_id={body.get('fact_id')} (stored=False = dedup, fine on re-run)",
     )
 
-    # OTLP door → developer_decisions (every wire-verified fixture)
+    # OTLP door → tool_call_observations and Copilot Facts (every wire-verified fixture)
     for path in sorted(FIXTURES.glob("otlp/*/*.json")):
         status, body = _post(f"{base}/v1/logs", path.read_bytes(), bearer)
         # Empty ExportLogsServiceResponse ({}) = full success (OTLP/HTTP JSON).

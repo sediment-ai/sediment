@@ -33,7 +33,8 @@ Each client Fact takes the first tier that its evidence supports.
 
 Sediment never creates an identity from a receipt time, a missing field or a
 digest of the payload. Either one would merge two real events. Consumers count
-keyless rows as separate evidence.
+keyless rows as separate evidence. A digest can add a component to a complete key,
+because that only keeps more rows apart.
 
 A repeated source or natural key returns the retained Fact ID. When a source key
 arrives with different content, the first Fact stays. The receipt reports a
@@ -58,6 +59,8 @@ Every key starts with the organization. "Session" and "harness" are the
 | Edit observation | Harness, Session, event ID, path, **part** | Harness, Session, call reference, path, **part**, **`observed_at`** | Never |
 | Rejected edit | Harness, Session, event ID, path, **part** | Harness, Session, call reference, path, **part** | Never |
 | Vendor retention observation | Harness, Session, event ID, path, metric, **delay** | Harness, Session, `occurred_at`, call reference, path, metric, **delay** | The vendor sent no time |
+| Tool-call decision | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, verdict | The source named no call |
+| Tool-call result | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, **input digest** | The source sent no time |
 | Retry linkage | None | Harness, Session, tool, path, both tool call IDs | Never |
 | Session-to-commit observation | None | Session, repository, commit | Never |
 | Compute allocation | None | Session, `occurred_at`, **sequence**, allocation source, **limits**, **verified source** | Never |
@@ -77,6 +80,9 @@ These rules explain the less obvious keys.
   collapse. Consumers score the latest snapshot of each part.
 - **Undated vendor scores are keyless.** One Copilot request can contain two
   edits of one file.
+- **Contradictory results both stay.** Two results of one call at one instant can
+  name different inputs. Keeping only the first would make a match depend on arrival
+  order. See [ADR 0033](0033-split-tool-call-facts.md).
 - **The first copy of a model call stays.** A gateway can log one call twice with
   different metadata, so a repeated `model_call_id` isn't a conflict. The same ID
   in another Session is another call.

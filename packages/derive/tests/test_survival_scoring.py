@@ -51,7 +51,7 @@ def test_four_gram_matches_copilot_fixture_consumed_value() -> None:
     # Copilot's already-computed survival_rate_four_gram=1. Match that
     # consumed value with an equivalent unchanged edit pair.
     capture = parse_otlp_logs(
-        _fixture("copilot", "edit_survival.json"), org_id="acme-corp"
+        _fixture("copilot", "edit_survival.json"), org_id="acme-corp", client_id="dev"
     )
     [observation] = [
         item

@@ -28,6 +28,8 @@ EXPECTED_FACT_NATURAL_KEY_INDEXES: frozenset[tuple[str, str]] = frozenset(
         ("uq_rejected_edits_part", "rejected_edits"),
         ("uq_vendor_retention_source", "vendor_retention_observations"),
         ("uq_vendor_retention_window", "vendor_retention_observations"),
+        ("uq_tool_calls_decision", "tool_call_observations"),
+        ("uq_tool_calls_result", "tool_call_observations"),
         ("uq_retry_linkages_calls", "retry_linkages"),
         ("uq_compute_allocations_natural", "compute_allocations"),
         ("uq_ci_run", "ci_outcomes"),

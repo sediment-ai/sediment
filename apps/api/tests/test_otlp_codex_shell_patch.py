@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +13,8 @@ import pytest
 from pydantic import SecretStr
 from sediment_api.config import settings, IngestCredential
 from sediment_api.main import app
-from sediment_core import AgentHarness
+from sediment_core import AgentHarness, FactTable
+from sediment_derive import read_developer_decisions
 
 INGEST_AUTH = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
 OPERATOR_AUTH = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
@@ -30,6 +32,12 @@ _PATCH_COMMAND = (
     "*** End Patch\n"
     "PATCH"
 )
+
+
+def _decisions() -> list:
+    return list(
+        read_developer_decisions(app.state.fact_store, settings.org_id).decisions
+    )
 
 
 def _otlp_attrs(mapping: dict[str, object]) -> list[dict[str, object]]:
@@ -123,16 +131,13 @@ def test_otlp_split_codex_shell_patch_preserves_verdict_time_files_and_dedups_re
     r1 = client.post("/v1/logs", json=first_batch, headers=INGEST_AUTH)
     assert r1.status_code == 200
     assert r1.json() == {}
-    store = app.state.fact_store
-    assert store.read_decisions(settings.org_id) == []
+    assert _decisions() == []
 
     r2 = client.post("/v1/logs", json=second_batch, headers=INGEST_AUTH)
     assert r2.status_code == 200
     assert r2.json() == {}
 
-    stored = sorted(
-        store.read_decisions(settings.org_id), key=lambda row: row.file_path
-    )
+    stored = sorted(_decisions(), key=lambda row: row.file_path)
     assert [row.file_path for row in stored] == ["calc.py", "util.py"]
     expected_time = datetime.fromtimestamp(1783542925478460000 / 1_000_000_000, tz=UTC)
     for row in stored:
@@ -152,12 +157,12 @@ def test_otlp_split_codex_shell_patch_preserves_verdict_time_files_and_dedups_re
         assert replay.status_code == 200
         assert replay.json() == {}
 
-    after = sorted(store.read_decisions(settings.org_id), key=lambda row: row.file_path)
+    after = sorted(_decisions(), key=lambda row: row.file_path)
     assert after == stored
     receipts = [r for r in caplog.records if r.message.startswith("otlp_logs_received")]
     assert any(
-        r.fact_counts["developer_decisions"]
-        == {"candidates": 2, "stored": 0, "duplicates": 2, "conflicts": 0}
+        r.fact_counts["tool_call_observations"]
+        == {"candidates": 1, "stored": 0, "duplicates": 1, "conflicts": 0}
         for r in receipts
     )
 
@@ -225,7 +230,7 @@ def test_otlp_split_codex_shell_patch_isolates_unrelated_sessions_and_credential
         ).status_code
         == 200
     )
-    assert app.state.fact_store.read_decisions(settings.org_id) == []
+    assert _decisions() == []
 
     # Alice posting the matching Session and call_id succeeds cleanly.
     assert (
@@ -238,11 +243,11 @@ def test_otlp_split_codex_shell_patch_isolates_unrelated_sessions_and_credential
         ).status_code
         == 200
     )
-    rows = app.state.fact_store.read_decisions(settings.org_id)
+    rows = _decisions()
     assert {r.file_path for r in rows} == {"calc.py", "util.py"}
 
 
-def test_otlp_split_codex_non_edit_exec_command_records_nothing(client) -> None:
+def test_otlp_split_codex_non_edit_exec_command_derives_nothing(client) -> None:
     assert (
         client.post(
             "/v1/logs",
@@ -261,11 +266,13 @@ def test_otlp_split_codex_non_edit_exec_command_records_nothing(client) -> None:
         ).status_code
         == 200
     )
-    assert app.state.fact_store.read_decisions(settings.org_id) == []
-    assert len(app.state.tool_exports) == 0
+    assert _decisions() == []
+    halves = app.state.fact_store.read_tool_call_observations(settings.org_id)
+    assert len(halves) == 2
+    assert "calc.py" not in "".join(half.model_dump_json() for half in halves)
 
 
-def test_otlp_split_codex_shell_patch_rolls_back_pending_decision_on_storage_failure(
+def test_otlp_split_codex_shell_patch_retries_after_storage_failure(
     client, postgres_engine
 ) -> None:
     assert (
@@ -278,8 +285,8 @@ def test_otlp_split_codex_shell_patch_rolls_back_pending_decision_on_storage_fai
     )
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
-            "ALTER TABLE developer_decisions ADD CONSTRAINT block_shell_patch_once "
-            "CHECK (call_ref_id <> 'call-fail')"
+            "ALTER TABLE tool_call_observations ADD CONSTRAINT block_shell_patch_once "
+            "CHECK (phase <> 'result')"
         )
     try:
         failed = client.post(
@@ -288,10 +295,12 @@ def test_otlp_split_codex_shell_patch_rolls_back_pending_decision_on_storage_fai
             headers=INGEST_AUTH,
         )
         assert failed.status_code == 500
+        store = app.state.fact_store
+        assert store.count_facts(settings.org_id, FactTable.TOOL_CALL_OBSERVATIONS) == 1
     finally:
         with postgres_engine.begin() as connection:
             connection.exec_driver_sql(
-                "ALTER TABLE developer_decisions DROP CONSTRAINT block_shell_patch_once"
+                "ALTER TABLE tool_call_observations DROP CONSTRAINT block_shell_patch_once"
             )
 
     # After DB recovers, replaying only the second batch still pairs cleanly.
@@ -301,7 +310,7 @@ def test_otlp_split_codex_shell_patch_rolls_back_pending_decision_on_storage_fai
         headers=INGEST_AUTH,
     )
     assert retried.status_code == 200
-    rows = app.state.fact_store.read_decisions(settings.org_id)
+    rows = _decisions()
     assert {r.file_path for r in rows} == {"calc.py", "util.py"}
 
 
@@ -334,3 +343,75 @@ def test_slow_storage_does_not_block_the_credentials_next_export(
         finally:
             release.set()
         assert slow.result(timeout=30) == 200
+
+
+def test_otlp_halves_are_scrubbed_and_redacted_before_storage(
+    client, postgres_engine
+) -> None:
+    secret = "sk-proj-" + "a1B2c3D4" * 6
+    patch = _PATCH_COMMAND.replace("+    return True", f"+    KEY = '{secret}'")
+    result = _result_record(patch)
+    result["attributes"].extend(_otlp_attrs({"output": f"Bearer {secret}"}))
+    for half in (_decision_record(), result):
+        response = client.post(
+            "/v1/logs", json=_otlp_payload(half), headers=INGEST_AUTH
+        )
+        assert response.status_code == 200
+    with postgres_engine.connect() as connection:
+        rows = connection.exec_driver_sql(
+            "SELECT t::text, tool_input, tool_input_sha256, attestation, client_id "
+            "FROM tool_call_observations t"
+        ).all()
+    assert len(rows) == 2
+    for text, _, _, attestation, client_id in rows:
+        assert secret not in text
+        assert "dev@example.com" not in text
+        assert "acct-private" not in text
+        assert (attestation, client_id) == ("client_self_asserted", "legacy")
+    [(_, stored, digest, *_)] = [row for row in rows if row[1]]
+    assert "[REDACTED_CREDENTIAL]" in stored
+    # A digest of the original text would let someone test guesses.
+    assert digest == hashlib.sha256(stored.encode()).hexdigest()
+    [half] = [
+        item
+        for item in app.state.fact_store.read_tool_call_observations(settings.org_id)
+        if item.phase == "result"
+    ]
+    assert {item.location for item in half.ingest_transformations} == {
+        "/raw",
+        "/tool_input",
+    }
+    assert {row.file_path for row in _decisions()} == {"calc.py", "util.py"}
+
+
+def test_session_dossier_lists_derived_decisions_and_their_halves(client) -> None:
+    halves = [_decision_record(), _result_record()]
+    assert (
+        client.post(
+            "/v1/logs", json=_otlp_payload(*halves), headers=INGEST_AUTH
+        ).status_code
+        == 200
+    )
+
+    def dossier():
+        response = client.get("/query/session/codex-sess-1", headers=OPERATOR_AUTH)
+        assert response.status_code == 200
+        return response.json()
+
+    body = dossier()
+    assert body["coverage"]["tool_call_observations"]["visible"] == 2
+    assert "no_developer_decisions_observed" not in body["gaps"]
+    assert [event["event_type"] for event in body["timeline"]] == [
+        "developer_decision"
+    ] * 2
+    [ids] = {tuple(event["tool_call_observation_ids"]) for event in body["timeline"]}
+    app.state.fact_store.quarantine_fact(
+        settings.org_id, FactTable.TOOL_CALL_OBSERVATIONS, ids[1], reason="review"
+    )
+    body = dossier()
+    assert body["timeline"] == []
+    assert body["tool_decision_skipped"] == {"missing_result": 1}
+    evidence = client.get(
+        "/v1/facts/session/codex-sess-1/compatibility-evidence", headers=OPERATOR_AUTH
+    )
+    assert evidence.json()["developer_decisions"] == []

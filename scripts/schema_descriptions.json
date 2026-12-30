@@ -515,6 +515,18 @@
     "VendorRetentionObservation.metric_kind": "The vendor's metric. Sediment can't recompute it.",
     "VendorRetentionObservation.score": "The vendor's score in [0, 1]. It never establishes that a person accepted the change.",
     "VendorRetentionObservation.occurred_at": "When the vendor measured the edit. Null when the source doesn't document a time.",
+    "ToolCallObservation.observation_id": "Stable ID for this half of the tool call. Quarantine it to exclude the half.",
+    "ToolCallObservation.client_id": "The configured name of the credential that delivered the event. The API sets it. Halves from two credentials never match.",
+    "ToolCallObservation.attestation": "The source that the API verified. A payload can't choose it.",
+    "ToolCallObservation.phase": "Which half this is: the verdict on the call, or its result.",
+    "ToolCallObservation.tool_name": "The tool that the event names.",
+    "ToolCallObservation.call_ref_kind": "The namespace of `call_ref_id`. Null exactly when `call_ref_id` is null.",
+    "ToolCallObservation.call_ref_id": "The tool call that both halves name. Null only for a verdict whose source named no call.",
+    "ToolCallObservation.verdict_kind": "Who or what decided, and how. Set on a decision and null on a result.",
+    "ToolCallObservation.file_paths": "The files that a result's input names, in its order. Empty on a decision, and when nothing proves an edit.",
+    "ToolCallObservation.tool_input": "The input as the source serialized it, after Basic redaction. Null on a decision and for a shell command that isn't a proven patch.",
+    "ToolCallObservation.tool_input_sha256": "SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one.",
+    "ToolCallObservation.occurred_at": "When the event happened, by the source's clock. A decision always has one.",
     "EditRetention.decision_id": "The decision in this row whose edit was scored.",
     "EditRetention.edit_retention_score": "The share of the applied text that was left, in [0, 1].",
     "EditRetention.retention_source": "`vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived from the whole edit, `partial_edit_observation` for one derived while some parts are unknown or missing. Only `edit_observation` can grant training eligibility.",
@@ -572,6 +584,7 @@
     "DecisionVerdictKind": "What happened to a proposed change, and who or what decided it.",
     "EditOperation": "What one edit does to the text it names.",
     "EditContextCoverage": "How much of the file around a removed span was captured.",
-    "VendorRetentionMetric": "Which retention score a vendor reported."
+    "VendorRetentionMetric": "Which retention score a vendor reported.",
+    "ToolCallPhase": "Which half of a tool call an event reports."
   }
 }

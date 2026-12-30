@@ -36,6 +36,7 @@ from sediment_core import (
     RetryLinkage,
     SessionCommitObservation,
     TextPart,
+    ToolCallObservation,
     ToolCallPart,
     FactStore,
     VendorRetentionObservation,
@@ -872,6 +873,25 @@ def test_postgres_retry_linkage_quarantine_hides_fact_but_keeps_dedup(
     )
 
 
+def _tool_call(**changes) -> ToolCallObservation:
+    values = dict(
+        org_id="acme",
+        session_id="session-tool-call",
+        user_id="user-1",
+        agent_harness="codex",
+        client_id="laptop",
+        phase="result",
+        tool_name="apply_patch",
+        call_ref_kind="tool_call",
+        call_ref_id="call-1",
+        file_paths=["a.py"],
+        tool_input="*** Add File: a.py",
+        occurred_at=T0,
+        captured_at=T0,
+    )
+    return ToolCallObservation(**{**values, **changes})
+
+
 def _vendor_retention(**changes) -> VendorRetentionObservation:
     return VendorRetentionObservation(
         **{
@@ -1433,6 +1453,7 @@ def test_available_fact_tables_tracks_physical_schema_without_mutation(
             FactTable.REPOSITORY_RENAMES,
             FactTable.COMPUTE_ALLOCATIONS,
             FactTable.VENDOR_RETENTION_OBSERVATIONS,
+            FactTable.TOOL_CALL_OBSERVATIONS,
         }
         assert set(store.available_fact_tables()) == expected
         assert inspect(engine).get_table_names() == before
@@ -2044,40 +2065,23 @@ def test_postgres_reconciliation_read_projects_and_bounds_one_session(
         store.read_compatibility_inference_evidence("acme", "session-target", limit=0)
 
 
-def test_postgres_compatibility_evidence_projects_join_fields_for_one_session(
+def test_postgres_compatibility_edits_project_join_fields_for_one_session(
     postgres_engine,
 ) -> None:
     store = FactStore(postgres_engine)
-    store.store_decision(
-        _decision(
-            session_id="session-target", call_ref_kind="tool_call", call_ref_id="tool-1"
+    for session in ("session-target", "session-other"):
+        store.store_edit_observation(
+            _observation(
+                observation_id=session,
+                session_id=session,
+                call_ref_kind="tool_call",
+                call_ref_id=f"tool-{session}",
+            )
         )
-    )
-    store.store_decision(
-        _decision(
-            decision_id="decision-other",
-            session_id="session-other",
-            call_ref_kind="tool_call",
-            call_ref_id="tool-other",
-        )
-    )
-    store.store_edit_observation(
-        _observation(
-            session_id="session-target", call_ref_kind="tool_call", call_ref_id="tool-1"
-        )
-    )
-
-    decisions, observations = store.read_compatibility_evidence(
-        "acme", "session-target", limit=1
-    )
-
-    assert len(decisions) == 1
-    assert decisions[0].call_ref_id == "tool-1"
-    assert decisions[0].verdict_kind == "explicit_accept"
-    assert len(observations) == 1
-    assert observations[0].call_ref_id == "tool-1"
+    [edit] = store.read_compatibility_edits("acme", "session-target", limit=1)
+    assert edit.call_ref_id == "tool-session-target"
     with pytest.raises(ValueError, match="exceeds the compatibility limit"):
-        store.read_compatibility_evidence("acme", "session-target", limit=0)
+        store.read_compatibility_edits("acme", "session-target", limit=0)
 
 
 def test_postgres_bulk_quarantine_rolls_back_on_database_failure(
@@ -2711,6 +2715,10 @@ def _session_examples(postgres_store):
         FactTable.VENDOR_RETENTION_OBSERVATIONS: (
             postgres_store.store_vendor_retention_observation,
             _vendor_retention(),
+        ),
+        FactTable.TOOL_CALL_OBSERVATIONS: (
+            postgres_store.store_tool_call_observation,
+            _tool_call(),
         ),
         FactTable.COMPUTE_ALLOCATIONS: (
             postgres_store.store_compute_allocation,

@@ -25,3 +25,4 @@ cli/sediment_cli/reports/recovery_yield_report.py
 cli/sediment_cli/store.py
 cli/sediment_cli/transcript.py
 cli/sediment_cli/ui.py
+packages/derive/sediment_derive/tool_decisions.py

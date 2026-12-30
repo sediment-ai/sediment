@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from itertools import islice
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sediment_capture import OTLPCaptureResult, parse_otlp_logs
@@ -33,7 +34,10 @@ router = APIRouter(tags=["otlp"])
     "/v1/logs",
     summary="External vendor OTLP log records (Claude Code, Codex and Copilot).",
     description=(
-        "Stores Developer decisions, and separate Copilot retention scores. Split tool exports require the same worker and credential within 15 minutes. "
+        "Stores Copilot decisions and retention scores, and each half of a Claude Code "
+        "or Codex tool call. The halves can arrive in any order, in separate exports and "
+        "at different API processes, with the same credential. The response follows the "
+        "PostgreSQL commit. "
         "Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which "
         "means full success. Per-record dedup is invisible to the exporter: a "
         "redelivered record is counted in the server log, never reported back."
@@ -86,17 +90,12 @@ async def ingest_otlp_logs(
         )
 
     def store_export():
-        exports = request.app.state.tool_exports
-        with exports.batch(
-            org_id=settings.org_id, credential=(identity.authority, identity.client_id)
-        ) as batch:
-            capture = parse_otlp_logs(payload, org_id=settings.org_id, batch=batch)
-        try:
-            return capture, _store_translated(store, capture, source)
-        except BaseException:
-            exports.restore(batch)
-            raise
+        capture = parse_otlp_logs(
+            payload, org_id=settings.org_id, client_id=identity.client_id
+        )
+        return capture, _store_translated(store, capture, source)
 
+    # Acknowledge only after PostgreSQL commits every Fact in the export.
     capture, receipts = await run_in_threadpool(store_export)
     record_counts = {
         "received": capture.records_received,
@@ -135,11 +134,14 @@ def _store_translated(
     store: FactStore, capture: OTLPCaptureResult, source: AttestationSource
 ) -> dict[str, list[SessionFactReceipt]]:
     """Store one translated external OTLP batch outside the event loop."""
-    decisions = len(capture.decisions)
-    receipts = store.store_session_facts(
-        [*capture.decisions, *capture.vendor_retention_observations], source=source
-    )
-    return {
-        "developer_decisions": receipts[:decisions],
-        "vendor_retention_observations": receipts[decisions:],
+    batches = {
+        "developer_decisions": capture.decisions,
+        "vendor_retention_observations": capture.vendor_retention_observations,
+        "tool_call_observations": capture.tool_call_observations,
     }
+    receipts = iter(
+        store.store_session_facts(
+            [fact for facts in batches.values() for fact in facts], source=source
+        )
+    )
+    return {name: list(islice(receipts, len(facts))) for name, facts in batches.items()}

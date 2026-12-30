@@ -46,6 +46,7 @@ from .rollout import (
 from .session_commit import SessionCommitBindingResult, bind_session_commit_keys_result
 from .split import Split, split_of
 from .survival import derive_fate_result, derive_fates
+from .tool_decisions import read_developer_decisions
 
 __all__ = [
     "REPOSITORY_IDENTITY_POLICY_VERSION",
@@ -93,6 +94,7 @@ __all__ = [
     "derive_rollouts",
     "index_ci_outcomes_by_commit_key_result",
     "project_session_turns",
+    "read_developer_decisions",
     "read_repository_context",
     "repository_identity_of",
     "repository_sort_key",

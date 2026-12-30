@@ -31,6 +31,7 @@ from .mirror import MirrorManager
 from .provenance import Provenance
 from .rollout import CommitRef
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
+from .tool_decisions import read_developer_decisions
 from .repository_context import (
     resolve_derivation_context,
     validate_context_boundary,
@@ -216,7 +217,11 @@ def _derive_abandonment(
     result = AbandonmentResult(provenance=provenance, as_of=as_of)
 
     decision_facts = (
-        store.read_decisions(org_id, include_raw=False)
+        list(
+            read_developer_decisions(
+                store, org_id, include_raw=False, captured_through=as_of
+            ).decisions
+        )
         if decisions is None
         else list(decisions)
     )

@@ -8,11 +8,18 @@ from pathlib import Path
 
 import pytest
 from sediment_capture import sign_payload
+from sediment_derive import read_developer_decisions
 
 from sediment_api.config import settings
 from sediment_api.main import app
 
 AUTH = {"Authorization": "Bearer test-ingest-token-3a7e-9d21"}
+
+
+def _decisions(org_id):
+    """Every visible decision, stored or derived from a tool call."""
+    evidence = read_developer_decisions(app.state.fact_store, org_id)
+    return list(evidence.decisions)
 
 
 def _record(call_id, *, tool_name="Edit"):
@@ -52,7 +59,7 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
     )
     assert response.status_code == 200
     assert response.json() == {}
-    retained = store.read_decisions(settings.org_id)
+    retained = _decisions(settings.org_id)
     assert len(retained) == 5_000
     assert {decision.call_ref_id for decision in retained} == {
         f"large-{index}" for index in range(5_000)
@@ -72,7 +79,7 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
         "untranslated": 0,
         "malformed": 0,
     }
-    assert receipt.fact_counts["developer_decisions"] == {
+    assert receipt.fact_counts["tool_call_observations"] == {
         "candidates": 5_000,
         "stored": 5_000,
         "duplicates": 0,
@@ -95,13 +102,13 @@ def test_otlp_5000_decisions_commit_and_replay_with_exact_receipts(client, caplo
         if record.message.startswith("otlp_logs_received")
     ]
     assert duplicate.record_counts == receipt.record_counts
-    assert duplicate.fact_counts["developer_decisions"] == {
+    assert duplicate.fact_counts["tool_call_observations"] == {
         "candidates": 5_000,
         "stored": 0,
         "duplicates": 5_000,
         "conflicts": 0,
     }
-    assert store.read_decisions(settings.org_id) == retained
+    assert _decisions(settings.org_id) == retained
     assert store.read_sessions(settings.org_id) == sessions
 
 
@@ -120,13 +127,12 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
         "call_ref_id": "cursor-write",
         "tool_name": "Write",
     }
-    store = app.state.fact_store
     response = client.post(
         "/v1/events", json={"schema_version": 1, "events": [event]}, headers=AUTH
     )
     assert response.status_code == 200
     assert response.json() == {"stored": 1, "duplicates": 0, "skipped": {}}
-    [first] = store.read_decisions(settings.org_id)
+    [first] = _decisions(settings.org_id)
     [receipt] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert receipt.fact_counts["developer_decisions"] == {
         "candidates": 1,
@@ -140,7 +146,7 @@ def test_cursor_redelivery_preserves_first_fact_and_accounts_for_duplicate(
     )
     assert response.status_code == 200
     assert response.json() == {"stored": 0, "duplicates": 1, "skipped": {}}
-    assert store.read_decisions(settings.org_id) == [first]
+    assert _decisions(settings.org_id) == [first]
     [duplicate] = [r for r in caplog.records if r.message.startswith("events_received")]
     assert duplicate.fact_counts["developer_decisions"] == {
         "candidates": 1,
@@ -204,28 +210,25 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
     assert getattr(receipt, "org_id", None) == settings.org_id
     assert receipt.record_counts == {
         "received": 6 + extra_decisions,
-        "translated": 2 + extra_decisions,
-        "untranslated": 3,
+        "translated": 3 + extra_decisions,
+        "untranslated": 2,
         "malformed": 1,
     }
     assert receipt.malformed_containers == 0
     assert receipt.fact_counts == {
-        "developer_decisions": {
+        "tool_call_observations": {
             "candidates": 3 + extra_decisions,
             "stored": 3 + extra_decisions,
             "duplicates": 0,
             "conflicts": 0,
         },
-        "vendor_retention_observations": {
-            "candidates": 0,
-            "stored": 0,
-            "duplicates": 0,
-            "conflicts": 0,
+        **{
+            kind: {"candidates": 0, "stored": 0, "duplicates": 0, "conflicts": 0}
+            for kind in ("developer_decisions", "vendor_retention_observations")
         },
     }
-    store = app.state.fact_store
-    assert len(store.read_decisions(settings.org_id)) == 3 + extra_decisions
-    before = store.read_decisions(settings.org_id)
+    assert len(_decisions(settings.org_id)) == 3 + extra_decisions
+    before = _decisions(settings.org_id)
     # Operational fields must also survive the default message-only formatter.
     assert f"org_id={settings.org_id}" in receipt.message
     assert (
@@ -246,20 +249,18 @@ def test_otlp_completed_receipt_partitions_records_and_all_fact_types(
     ]
     assert duplicate.record_counts == receipt.record_counts
     assert duplicate.fact_counts == {
-        "developer_decisions": {
+        "tool_call_observations": {
             "candidates": 3 + extra_decisions,
             "stored": 0,
             "duplicates": 3 + extra_decisions,
             "conflicts": 0,
         },
-        "vendor_retention_observations": {
-            "candidates": 0,
-            "stored": 0,
-            "duplicates": 0,
-            "conflicts": 0,
+        **{
+            kind: {"candidates": 0, "stored": 0, "duplicates": 0, "conflicts": 0}
+            for kind in ("developer_decisions", "vendor_retention_observations")
         },
     }
-    assert store.read_decisions(settings.org_id) == before
+    assert _decisions(settings.org_id) == before
 
 
 @pytest.mark.parametrize(
@@ -293,7 +294,11 @@ def test_otlp_empty_receipt_keeps_record_and_container_units(
     assert receipt.malformed_containers == containers
     assert receipt.fact_counts == {
         kind: {"candidates": 0, "stored": 0, "duplicates": 0, "conflicts": 0}
-        for kind in ("developer_decisions", "vendor_retention_observations")
+        for kind in (
+            "developer_decisions",
+            "vendor_retention_observations",
+            "tool_call_observations",
+        )
     }
 
 
@@ -338,7 +343,7 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     assert not any(r.message.startswith("events_received") for r in caplog.records)
     store = app.state.fact_store
     # All Session Facts in the batch commit or roll back atomically (ADR 0003).
-    assert store.read_decisions(settings.org_id) == []
+    assert _decisions(settings.org_id) == []
     assert store.read_edit_observations(settings.org_id) == []
     assert store.read_sessions(settings.org_id) == []
     with postgres_engine.begin() as connection:
@@ -349,7 +354,7 @@ def test_events_partial_storage_failure_has_no_completed_receipt_and_replay_conv
     replay = client.post("/v1/events", json=payload, headers=AUTH)
     assert replay.status_code == 200
     assert replay.json() == {"stored": 3, "duplicates": 0, "skipped": {}}
-    [decision] = store.read_decisions(settings.org_id)
+    [decision] = _decisions(settings.org_id)
     assert decision.call_ref_id == "first"
     assert {o.call_ref_id for o in store.read_edit_observations(settings.org_id)} == {
         "edit",
@@ -366,7 +371,7 @@ def test_otlp_malformed_record_keeps_valid_sibling_and_receipt(client, invalid, 
     assert response.status_code == 200
     assert response.json() == {}
     store = app.state.fact_store
-    decisions = store.read_decisions(settings.org_id)
+    decisions = _decisions(settings.org_id)
     assert [decision.call_ref_id for decision in decisions] == ["good"]
     assert [session.session_id for session in store.read_sessions(settings.org_id)] == [
         "session-good"
@@ -378,7 +383,7 @@ def test_otlp_malformed_record_keeps_valid_sibling_and_receipt(client, invalid, 
         for record in caplog.records
     )
     assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
-    assert store.read_decisions(settings.org_id) == decisions
+    assert _decisions(settings.org_id) == decisions
 
 
 def test_otlp_database_failure_rolls_back_valid_decisions_and_sessions(
@@ -387,7 +392,7 @@ def test_otlp_database_failure_rolls_back_valid_decisions_and_sessions(
     # A real constraint failure must reject the write and roll back the batch.
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
-            "ALTER TABLE developer_decisions ADD CONSTRAINT reject_second_call "
+            "ALTER TABLE tool_call_observations ADD CONSTRAINT reject_second_call "
             "CHECK (call_ref_id <> 'second')"
         )
 
@@ -398,20 +403,18 @@ def test_otlp_database_failure_rolls_back_valid_decisions_and_sessions(
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "database_operation_failed"
     store = app.state.fact_store
-    assert store.read_decisions(settings.org_id) == []
+    assert _decisions(settings.org_id) == []
     assert store.read_sessions(settings.org_id) == []
 
     with postgres_engine.begin() as connection:
         connection.exec_driver_sql(
-            "ALTER TABLE developer_decisions DROP CONSTRAINT reject_second_call"
+            "ALTER TABLE tool_call_observations DROP CONSTRAINT reject_second_call"
         )
     retry = client.post(
         "/v1/logs", json=_payload(_record("first"), _record("second")), headers=AUTH
     )
     assert retry.status_code == 200
-    assert {
-        decision.call_ref_id for decision in store.read_decisions(settings.org_id)
-    } == {
+    assert {decision.call_ref_id for decision in _decisions(settings.org_id)} == {
         "first",
         "second",
     }
@@ -452,7 +455,7 @@ def test_otlp_oversized_retention_integer_preserves_facts_and_raw(client, field)
 
     assert response.status_code == 200
     assert response.json() == {}
-    decisions = app.state.fact_store.read_decisions(settings.org_id)
+    decisions = _decisions(settings.org_id)
     by_call = {decision.call_ref_id: decision for decision in decisions}
     assert set(by_call) == {"good"}
     copilot = app.state.fact_store.read_vendor_retention_observations(settings.org_id)[
@@ -471,7 +474,7 @@ def test_otlp_oversized_retention_integer_preserves_facts_and_raw(client, field)
     )
     assert copilot.raw == record
     assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
-    assert app.state.fact_store.read_decisions(settings.org_id) == decisions
+    assert _decisions(settings.org_id) == decisions
 
 
 @pytest.mark.parametrize("invalid", [[], {}])
@@ -582,7 +585,7 @@ def test_otlp_vendor_write_failure_rolls_back_whole_batch(client, postgres_engin
             )
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "database_operation_failed"
-    assert store.read_decisions(org) == []
+    assert _decisions(org) == []
     assert store.read_vendor_retention_observations(org) == []
     assert store.read_sessions(org) == []
     with postgres_engine.connect() as connection:
@@ -592,6 +595,6 @@ def test_otlp_vendor_write_failure_rolls_back_whole_batch(client, postgres_engin
         )
     for _ in range(2):
         assert client.post("/v1/logs", json=payload, headers=AUTH).status_code == 200
-        assert len(store.read_decisions(org)) == 1
+        assert len(_decisions(org)) == 1
         assert len(store.read_vendor_retention_observations(org)) == 2
         assert len(store.read_sessions(org)) == 2

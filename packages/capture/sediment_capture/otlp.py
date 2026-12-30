@@ -1,33 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
-Translate external vendor OTLP/JSON *log* exports from coding agents into
-``DeveloperDecision`` and ``VendorRetentionObservation`` facts. Committed
-sanitized fixtures cover Claude Code 2.1.200, Copilot Chat, and Codex CLI
-0.142.5 wire payloads. First-party Sediment clients post native typed JSON to ``POST /v1/events`` instead of
-wrapping Facts inside OTLP envelopes.
+Translate external vendor OTLP/JSON *log* exports from coding agents into Facts.
+Copilot Chat records become ``DeveloperDecision`` and ``VendorRetentionObservation``
+Facts. Claude Code and Codex report a tool call as two events, and each one
+becomes its own ``ToolCallObservation`` (ADR 0033). Committed sanitized fixtures
+cover Claude Code 2.1.200, Copilot Chat, and Codex CLI 0.142.5 wire payloads.
+First-party Sediment clients post native typed JSON to ``POST /v1/events`` instead
+of wrapping Facts inside OTLP envelopes.
 
-Pure payload→fact translation — no I/O, no storage, no attribution at ingest
-(ADR 0001). ``org_id`` arrives as a parameter: the payload's own org
-attributes are untrusted and never read for tenancy; binding the tenant to
-the ingest credential is the routes' job.
+Pure payload→fact translation — no I/O, no storage, no matching or attribution
+at ingest (ADR 0001). ``org_id`` and ``client_id`` arrive as parameters: the
+payload's own org attributes are untrusted and never read for tenancy; binding
+the tenant and the credential is the route's job.
 
-The generic plumbing here (``_as_list``, ``_scalar``, ``_attrs``,
-``_iter_records``, ``_occurred_at``, ``_body``) is source-agnostic. Per-agent
-knowledge lives in *translator* functions listed in ``_TRANSLATORS``.
-``parse_otlp_logs`` walks the envelope once and returns the translated Facts
-with record and container counts.
-
-Translators accept a verified organization and optional correlation batch:
-
-  - No I/O; unit-tested against committed fixtures.
-  - Takes the **whole batch payload** (decision/result pairs correlate by call
-    ID across scopes and, with a correlator, across exports).
-  - Self-filters by event name — it silently skips events it doesn't
-    recognize. There is no central dispatch; each translator owns its match.
-  - Best-effort per record: one malformed record never sinks the batch.
-  - Accepts the private ``_translated_records`` set and marks its object-only
-    record position after emitting a Fact. Several emitted Facts still mark
-    one position. Supporting tool-result records emit no Facts themselves.
+``parse_otlp_logs`` walks the envelope once and returns the translated Facts with
+record and container counts. Each translator filters by event name, and one
+malformed record never sinks the batch. A record counts as translated when it
+emits a Fact.
 
 Record counts partition every supplied ``logRecords`` list entry: translated
 (one or more Facts), untranslated (an object emitting none), or malformed
@@ -49,20 +38,16 @@ Decision records require two fields:
 
 from __future__ import annotations
 
-import itertools
 import json
 import logging
 import math
 import re
-import threading
-import time
-from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from sediment_core import (
     AgentHarness,
@@ -70,6 +55,9 @@ from sediment_core import (
     DecisionVerdictKind,
     DeveloperDecision,
     InteractionMode,
+    NonEmptyScalar,
+    ToolCallObservation,
+    ToolCallPhase,
     VendorRetentionMetric,
     VendorRetentionObservation,
     normalize_commit_sha,
@@ -211,15 +199,9 @@ def _required(value: object, field: str, source: str, org_id: str) -> object | N
 
 
 def _iter_records(
-    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
-    *,
-    counts: Counter[str] | None = None,
+    payload: dict[str, object], *, counts: Counter[str]
 ) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
-    """Walk the OTLP envelope once (or reuse pre-collected records)."""
-    if not isinstance(payload, dict):
-        yield from payload
-        return
-    counts = counts if counts is not None else Counter()
+    """Walk the OTLP envelope once."""
 
     def items(container: dict[str, object], key: str) -> list[object]:
         value = container.get(key, [])
@@ -296,16 +278,12 @@ def _in_range(value: object, upper: float) -> int | float | None:
     return value if 0 <= value <= upper else None
 
 
-def _copilot_decisions(
-    payload,
-    *,
-    org_id: str,
-    batch: _Batch | None = None,
-    _translated_records: set[int] | None = None,
+def _copilot_facts(
+    payload: Sequence[_Record], *, org_id: str, _translated_records: set[int]
 ) -> list[TranslatedFact]:
     """Feedback records are decisions. Survival records only report scores."""
     facts: list[TranslatedFact] = []
-    for position, (resource, record) in enumerate(_iter_records(payload)):
+    for position, (resource, record) in enumerate(payload):
         attrs = _attrs(record.get("attributes"))
         name = _str_or_none(attrs.get("event.name"))
         survival = name == "copilot_chat.edit.survival"
@@ -376,7 +354,7 @@ def _copilot_decisions(
                         commit_sha=commit_sha,
                     )
                 )
-            if len(facts) > before and _translated_records is not None:
+            if len(facts) > before:
                 _translated_records.add(position)
         except ValidationError:
             logger.warning(
@@ -443,412 +421,97 @@ def _scrub_record(record: dict[str, object]) -> dict[str, object]:
     }
 
 
-# Expiry of an entry that waits for nothing more.
-_DUE = float("-inf")
-# Position of a decision that an earlier export delivered.
-_EARLIER_EXPORT = -1
-
 type _Record = tuple[dict[str, object], dict[str, object]]
-# The last part separates decisions that failed to store from live entries.
-type _Key = tuple[str, str, str, str, str | None, int]
+_FILE_NAME = TypeAdapter(NonEmptyScalar)
 
 
-@dataclass(frozen=True)
-class _Waiting:
-    expiry: float
-    size: int
-    decisions: tuple[_Record, ...]
-    result: _Record | None
+def _without(record: dict[str, object], key: str) -> dict[str, object]:
+    """Copy a scrubbed record without one attribute that another field stores."""
+    attrs = record.get("attributes")
+    if not isinstance(attrs, list):
+        return record
+    return {
+        **record,
+        "attributes": [
+            item
+            for item in attrs
+            if not (isinstance(item, dict) and item.get("key") == key)
+        ],
+    }
 
 
-def _waiting(
-    key: _Key, decisions: Sequence[_Record], result: _Record | None, expiry: float
-) -> _Waiting:
-    """Measure an entry, collapsing redelivered decisions."""
-    unique = {json.dumps(row): row for row in decisions}
-    size = len(json.dumps((key, result))) + sum(map(len, unique))
-    return _Waiting(expiry, size, tuple(unique.values()), result)
-
-
-def _storable(key: _Key, entry: _Waiting) -> bool:
-    """Whether an expired entry still proves a verdict on an edit.
-
-    A shell command without its result could be anything, so it proves nothing.
-    """
-    return bool(entry.decisions) and (
-        key[3] != _CX_SHELL_TOOL or entry.result is not None
-    )
-
-
-@dataclass
-class _Batch:
-    scope: tuple[str, str, str]
-    pending: dict[_Key, _Waiting]
-    expired: dict[_Key, _Waiting]
-    expiry: float
-    limit: int
-    # Earlier exports' decisions that this batch emitted, each with its result.
-    # See ``restore``.
-    consumed: list[tuple[_Key, tuple[_Record, ...], _Record | None]]
-
-    @property
-    def org_id(self) -> str:
-        return self.scope[0]
-
-    def retain(
-        self,
-        key: _Key,
-        decisions: Sequence[_Record],
-        result: _Record | None,
-        expiry: float,
-    ) -> bool:
-        """Hold an entry, collapsing redelivered decisions. False if oversized."""
+def _named_files(paths: Iterable[str], source: str, org_id: str) -> list[str]:
+    """Keep the paths that a Fact can hold. One bad name can't sink its siblings."""
+    named = []
+    for path in paths:
         try:
-            entry = _waiting(key, decisions, result, expiry)
-        except (ValueError, RecursionError):
-            entry = None
-        if entry is None or entry.size > self.limit:
-            logger.warning("otlp_pending_oversized", extra={"org_id": self.org_id})
-            return False
-        self.pending[key] = entry
-        return True
-
-
-class ToolExportCorrelator:
-    """Match the scrubbed halves of a tool call across exports.
-
-    A batch reads and publishes one credential's entries under its lock.
-    Store the Facts after the batch closes, so that a slow database never
-    holds the lock, and call ``restore`` if storage fails.
-    """
-
-    def __init__(
-        self,
-        *,
-        ttl_seconds: float = 900,
-        max_entries: int = 2048,
-        max_bytes: int = 8 * 1024 * 1024,
-        max_entry_bytes: int = 512 * 1024,
-        clock: Callable[[], float] = time.monotonic,
-    ):
-        self._clock = clock
-        self._ttl = ttl_seconds
-        self._max_entries = max_entries
-        self._max_bytes = max_bytes
-        self._limit = max_entry_bytes
-        self._lock = threading.Lock()
-        self._writers = [threading.Lock() for _ in range(64)]
-        self._attempts = itertools.count(1)
-        self._waiting: OrderedDict[tuple[tuple[str, str, str], _Key], _Waiting] = (
-            OrderedDict()
-        )
-
-    def _writer(self, scope: tuple[str, str, str]) -> threading.Lock:
-        return self._writers[hash(scope) % len(self._writers)]
-
-    def _prune(self, now: float) -> None:
-        """Drop expired context, then enforce the limits, oldest entry first.
-
-        An expired decision stays for its credential's next batch to store.
-        Results go before decisions: a result only adds context to a verdict,
-        and most of them already matched one.
-        """
-        for (scope, key), entry in list(self._waiting.items()):
-            if now >= entry.expiry and not _storable(key, entry):
-                del self._waiting[scope, key]
-        size = sum(entry.size for entry in self._waiting.values())
-        lost = 0
-        for owner, entry in sorted(
-            self._waiting.items(), key=lambda item: bool(item[1].decisions)
-        ):
-            if size <= self._max_bytes and len(self._waiting) <= self._max_entries:
-                break
-            del self._waiting[owner]
-            size -= entry.size
-            lost += len(entry.decisions)
-        if lost:
-            logger.warning("otlp_pending_decisions_evicted", extra={"count": lost})
-
-    def __len__(self) -> int:
-        with self._lock:
-            self._prune(self._clock())
-            return len(self._waiting)
-
-    @contextmanager
-    def batch(self, *, org_id: str, credential: tuple[str, str]) -> Iterator[_Batch]:
-        scope = (org_id, *credential)
-        with self._writer(scope):
-            with self._lock:
-                now = self._clock()
-                self._prune(now)
-                original = {
-                    k: v for (owner, k), v in self._waiting.items() if owner == scope
-                }
-            expired = {k: v for k, v in original.items() if now >= v.expiry}
-            pending = {k: v for k, v in original.items() if k not in expired}
-            consumed = [(k, v.decisions, v.result) for k, v in expired.items()]
-            yield _Batch(
-                scope, pending, expired, now + self._ttl, self._limit, consumed
-            )
-            with self._lock:
-                for key in original.keys() - pending.keys():
-                    self._waiting.pop((scope, key), None)
-                for key, value in pending.items():
-                    if value is not original.get(key):
-                        self._waiting[scope, key] = value
-                        self._waiting.move_to_end((scope, key))
-                self._prune(self._clock())
-
-    def restore(self, batch: _Batch) -> None:
-        """Hold earlier exports' decisions again after this batch failed to store.
-
-        The sender retries the failed export only, so nothing else holds them.
-        Each keeps the context that it already matched, apart from newer entries
-        for its call ID, and goes out with the credential's next batch.
-        """
-        with self._writer(batch.scope), self._lock:
-            for key, decisions, result in batch.consumed:
-                entry = _waiting(key, decisions, result, _DUE)
-                if entry.size > self._limit:
-                    entry = _waiting(key, decisions, None, _DUE)
-                self._waiting[batch.scope, (*key[:5], next(self._attempts))] = entry
-            self._prune(self._clock())
-
-
-def _tool_records(payload, *, codex: bool, batch: _Batch | None):
-    """Keep all verdicts for one tool invocation. A result only supplies context."""
-    session_field, call_field = (
-        (_CX_CONV, "call_id") if codex else (_SESSION, "tool_use_id")
-    )
-    decision, result = (
-        (_CX_DECISION, _CX_RESULT) if codex else (_CC_DECISION, _CC_RESULT)
-    )
-    evidence = "arguments" if codex else "tool_input"
-    # Claude Code emits no result for a refusal. Codex reports one for every call.
-    awaited = _CX_ACCEPT | _CX_REJECT if codex else {"accept"}
-    grouped: dict[_Key, list[tuple[int, bool, _Record]]] = {}
-    # No result came in time. The verdict stands without its file path.
-    ready = [
-        (_EARLIER_EXPORT, row, entry.result)
-        for key, entry in (batch.expired.items() if batch else ())
-        if key[0] == decision
-        for row in entry.decisions
-    ]
-    for pos, (resource, record) in enumerate(_iter_records(payload)):
-        attrs = _attrs(record.get("attributes"))
-        name = attrs.get("event.name") if codex else _body(record)
-        if name not in (decision, result):
-            continue
-        session = _id_or_none(attrs.get(session_field)) or _id_or_none(
-            resource.get(session_field)
-        )
-        call = _id_or_none(attrs.get(call_field))
-        tool = attrs.get("tool_name")
-        if (
-            name == result
-            and tool is None
-            and codex
-            and _files_from_v4a(attrs.get("arguments"))
-        ):
-            tool = _CX_PATCH_TOOL
-        valid_tool = isinstance(tool, str) and tool in (
-            (_CX_PATCH_TOOL, _CX_SHELL_TOOL) if codex else _CC_EDIT_TOOLS
-        )
-        verdict = attrs.get("decision")
-        waits = tool == _CX_SHELL_TOOL or (
-            isinstance(verdict, str) and verdict in awaited
-        )
-        if (
-            not session
-            or not call
-            or not valid_tool
-            or (name == decision and not waits)
-        ):
-            if name == decision:
-                ready.append((pos, (resource, record), None))
-            continue
-        user = canonical_user_id(resource.get(_USER)) or canonical_user_id(
-            attrs.get(_USER)
-        )
-        key = (decision, session, call, tool, user, 0)
-        clean = ({session_field: session, _USER: user}, _scrub_record(record))
-        grouped.setdefault(key, []).append((pos, name == decision, clean))
-
-    def emit(key, old, decisions, match) -> None:
-        ready.extend((pos, row, match) for pos, row in decisions)
-        if batch and old and old.decisions:
-            batch.consumed.append((key, old.decisions, match))
-
-    for key, items in grouped.items():
-        old = batch.pending.pop(key, None) if batch else None
-        decisions = [(pos, row) for pos, is_decision, row in items if is_decision]
-        results = [row for _, is_decision, row in items if not is_decision]
-        if old:
-            decisions[:0] = [(items[0][0], row) for row in old.decisions]
-            # A complete export supplies its own context, even if the
-            # sender reused a call ID from a previous complete export.
-            if old.result and not (decisions and results):
-                results.insert(0, old.result)
-        if results:
-            matched = results[0]
-            context = _attrs(matched[1].get("attributes")).get(evidence)
-            if any(
-                _attrs(row[1].get("attributes")).get(evidence) != context
-                for row in results
-            ):
-                # Neither input is proven, but the verdict on the call is.
-                logger.warning("otlp_ambiguous_tool_result")
-                if key[3] != _CX_SHELL_TOOL:
-                    emit(key, old, decisions, None)
-                continue
-            if key[3] == _CX_SHELL_TOOL and not _v4a_from_shell_arguments(context):
-                continue
-            if batch:
-                # Later exports may carry another verdict on this call. Keep
-                # the result, preserving its original expiry on every match.
-                same = old is not None and old.result == matched
-                batch.retain(key, (), matched, old.expiry if same else batch.expiry)
-            emit(key, old, decisions, matched)
-        elif not (
-            batch
-            and batch.retain(
-                key,
-                [row for _, row in decisions],
-                None,
-                old.expiry if old else batch.expiry,
-            )
-        ):
-            emit(key, old, decisions, None)
-    for pos, (resource, record), match in sorted(ready, key=lambda item: item[0]):
-        yield (
-            pos,
-            resource,
-            record,
-            _attrs(record.get("attributes")),
-            match[1] if match else None,
-        )
-
-
-def _claude_code_decisions(
-    payload,
-    *,
-    org_id: str,
-    _translated_records: set[int] | None = None,
-    batch: _Batch | None = None,
-) -> list[TranslatedFact]:
-    out: list[TranslatedFact] = []
-    for position, resource, record, attrs, matched in _tool_records(
-        payload, codex=False, batch=batch
-    ):
-        tool_name = attrs.get("tool_name")
-        if not isinstance(tool_name, str) or tool_name not in _CC_EDIT_TOOLS:
-            logger.info(
-                "otlp_record_unsupported_tool",
-                extra={
-                    "org_id": org_id,
-                    "source": "claude-code",
-                    "record_position": position,
-                    "reason": "unsupported_discriminator"
-                    if isinstance(tool_name, str)
-                    else "malformed_discriminator",
-                },
-            )
-            continue
-        tool_use_id = _str_or_none(attrs.get("tool_use_id"))
-        decision = attrs.get("decision")
-        if not isinstance(decision, str) or decision not in ("accept", "reject"):
-            logger.warning(
-                "otlp_record_unknown_decision",
-                extra={
-                    "org_id": org_id,
-                    "source": "claude-code",
-                    "call_id": tool_use_id,
-                    "decision": decision,
-                    "record_position": position,
-                    "reason": "unsupported_discriminator"
-                    if isinstance(decision, str)
-                    else "malformed_discriminator",
-                },
-            )
-            continue
-        occurred = _required(
-            _occurred_at(record.get("timeUnixNano")), "time", "claude-code", org_id
-        )
-        # session.id/user.id are record-scope on this wire (the record user.id
-        # is an anonymous per-install hash; the resource user.id comes from
-        # OTEL_RESOURCE_ATTRIBUTES and is the reliable identity when set).
-        session_id = _required(
-            _id_or_none(attrs.get(_SESSION)) or _id_or_none(resource.get(_SESSION)),
-            "session",
-            "claude-code",
-            org_id,
-        )
-        if occurred is None or session_id is None:
-            continue
-        result = (matched, _attrs(matched.get("attributes"))) if matched else None
-        decision_source = attrs.get("source")
-        explicit = (
-            isinstance(decision_source, str) and decision_source in _CC_EXPLICIT_SOURCES
-        )
-        classifier = decision == "reject" and decision_source in (
-            "auto_classifier",
-            "auto_reviewer",
-        )
-        if not isinstance(decision_source, str) or (
-            not classifier
-            and not explicit
-            and decision_source not in _CC_IMPLICIT_SOURCES
-        ):
-            logger.warning(
-                "otlp_record_unknown_source",
-                extra={
-                    "org_id": org_id,
-                    "source": "claude-code",
-                    "call_id": tool_use_id,
-                    "decision_source": decision_source,
-                    "record_position": position,
-                    "reason": "unsupported_discriminator"
-                    if isinstance(decision_source, str)
-                    else "malformed_discriminator",
-                },
-            )
-            continue
-        try:
-            out.append(
-                DeveloperDecision(
-                    org_id=org_id,
-                    session_id=session_id,
-                    user_id=canonical_user_id(resource.get(_USER))
-                    or canonical_user_id(attrs.get(_USER)),
-                    agent_harness=AgentHarness.CLAUDE_CODE,
-                    file_path=_cc_file_path(result[1]) if result else None,
-                    tool_name=tool_name,
-                    verdict_kind=DecisionVerdictKind.AUTO_CLASSIFIER_DENY
-                    if classifier
-                    else _verdict(accepted=decision == "accept", human=explicit),
-                    interaction_mode=InteractionMode.AGENT,
-                    **_call_reference("tool_call", tool_use_id),
-                    occurred_at=occurred,
-                    raw={
-                        "decision": _scrub_record(record),
-                        "result": _scrub_record(result[0]) if result else None,
-                    },
-                )
-            )
-            if _translated_records is not None:
-                _translated_records.add(position)
+            named.append(_FILE_NAME.validate_python(path))
         except ValidationError:
             logger.warning(
-                "otlp_record_invalid",
-                extra={
-                    "org_id": org_id,
-                    "source": "claude-code",
-                    "call_id": tool_use_id,
-                    "record_position": position,
-                    "reason": "invalid_fact",
-                },
+                "otlp_result_invalid_path", extra={"org_id": org_id, "source": source}
             )
-    return out
+    return named
+
+
+def _skip(
+    message: str, source: str, org_id: str, position: int, value: object, **extra
+) -> None:
+    """Leave a trail for a discriminator that no translator documents."""
+    logger.warning(
+        message,
+        extra={
+            "org_id": org_id,
+            "source": source,
+            "record_position": position,
+            "reason": "unsupported_discriminator"
+            if isinstance(value, str)
+            else "malformed_discriminator",
+            **extra,
+        },
+    )
+
+
+def _claude_verdict(attrs: dict[str, object], org_id: str, position: int):
+    decision, source = attrs.get("decision"), attrs.get("source")
+    call = _str_or_none(attrs.get("tool_use_id"))
+    if not isinstance(decision, str) or decision not in ("accept", "reject"):
+        _skip(
+            "otlp_record_unknown_decision",
+            "claude-code",
+            org_id,
+            position,
+            decision,
+            call_id=call,
+            decision=decision,
+        )
+        return None
+    if isinstance(source, str):
+        if decision == "reject" and source in ("auto_classifier", "auto_reviewer"):
+            return DecisionVerdictKind.AUTO_CLASSIFIER_DENY
+        explicit = source in _CC_EXPLICIT_SOURCES
+        if explicit or source in _CC_IMPLICIT_SOURCES:
+            return _verdict(accepted=decision == "accept", human=explicit)
+    _skip(
+        "otlp_record_unknown_source",
+        "claude-code",
+        org_id,
+        position,
+        source,
+        call_id=call,
+        decision_source=source,
+    )
+    return None
+
+
+def _claude_input(
+    attrs: dict[str, object], record: dict[str, object]
+) -> tuple[str | None, list[str], dict[str, object]]:
+    path = _cc_file_path(attrs)
+    return (
+        _str_or_none(attrs.get("tool_input")),
+        [path] if path else [],
+        _without(_scrub_record(record), "tool_input"),
+    )
 
 
 # Codex CLI wires (captured live against Codex 0.142.5). Unlike Claude Code,
@@ -875,15 +538,19 @@ _CX_REJECT = frozenset({"denied", "abort"})
 _CX_REVIEWER = "automatedreviewer"
 
 
-def _cx_scrub(attrs: object) -> object:
+# All that a shell command without a patch leaves behind. Its text and output
+# were never evidence of an edit.
+_CX_CALL_ATTRS = frozenset(
+    {"event.name", "event.timestamp", "tool_name", _CX_CONV, "call_id", "success"}
+)
+
+
+def _cx_scrub(attrs: dict[str, object]) -> dict[str, object]:
     """Drop per-developer PII from a flattened attrs dict for the ``raw`` field.
 
     ``raw`` is opaque audit provenance; it must honour the same privacy promise
-    as the extracted fields. Passes ``None`` through so a missing
-    ``tool_result`` stays ``None``.
+    as the extracted fields.
     """
-    if not isinstance(attrs, dict):
-        return attrs
     return {k: v for k, v in attrs.items() if k not in _ACCOUNT_IDENTITY_ATTRS}
 
 
@@ -947,165 +614,229 @@ def _v4a_from_shell_arguments(arguments: object) -> str | None:
     return "\n".join(lines[1:-1])
 
 
-def _codex_decisions(
-    payload,
+def _codex_verdict(attrs: dict[str, object], org_id: str, position: int):
+    decision, source = attrs.get("decision"), attrs.get("source")
+    call = _str_or_none(attrs.get("call_id"))
+    accepted = isinstance(decision, str) and decision in _CX_ACCEPT
+    if not accepted and not (isinstance(decision, str) and decision in _CX_REJECT):
+        # An unknown verdict is never guessed.
+        _skip(
+            "otlp_record_unknown_decision",
+            "codex",
+            org_id,
+            position,
+            decision,
+            call_id=call,
+            decision=decision,
+        )
+        return None
+    kind = source.casefold() if isinstance(source, str) else None
+    if kind == _CX_REVIEWER and not accepted:
+        return DecisionVerdictKind.AUTO_CLASSIFIER_DENY
+    if kind in (_CX_REVIEWER, "user", "config", "hook"):
+        return _verdict(accepted=accepted, human=kind == "user")
+    _skip(
+        "otlp_record_unknown_source",
+        "codex",
+        org_id,
+        position,
+        source,
+        call_id=call,
+        decision_source=source,
+    )
+    return None
+
+
+def _codex_input(
+    attrs: dict[str, object], record: dict[str, object]
+) -> tuple[str | None, list[str], dict[str, object]]:
+    """Keep a patch and its files. Any other shell command leaves no content."""
+    arguments = _str_or_none(attrs.get("arguments"))
+    patch: object = arguments
+    if attrs.get("tool_name") == _CX_SHELL_TOOL:
+        patch = _v4a_from_shell_arguments(arguments)
+    files = _files_from_v4a(patch)
+    if attrs.get("tool_name") == _CX_SHELL_TOOL and not files:
+        return None, [], {k: v for k, v in attrs.items() if k in _CX_CALL_ATTRS}
+    raw = _cx_scrub(attrs)
+    raw.pop("arguments", None)
+    return arguments, files, raw
+
+
+@dataclass(frozen=True)
+class _Wire:
+    """How one harness spells the two halves of a tool call."""
+
+    harness: AgentHarness
+    decision: str
+    result: str
+    session: str
+    call: str
+    tools: frozenset[str]
+    # The namespaced event name is the record body, or else ``event.name``.
+    name_in_body: bool
+    verdict: Callable[[dict[str, object], str, int], DecisionVerdictKind | None]
+    tool_input: Callable[
+        [dict[str, object], dict[str, object]],
+        tuple[str | None, list[str], dict[str, object]],
+    ]
+
+
+_WIRES = (
+    _Wire(
+        AgentHarness.CLAUDE_CODE,
+        _CC_DECISION,
+        _CC_RESULT,
+        _SESSION,
+        "tool_use_id",
+        _CC_EDIT_TOOLS,
+        True,
+        _claude_verdict,
+        _claude_input,
+    ),
+    _Wire(
+        AgentHarness.CODEX,
+        _CX_DECISION,
+        _CX_RESULT,
+        _CX_CONV,
+        "call_id",
+        frozenset({_CX_PATCH_TOOL, _CX_SHELL_TOOL}),
+        False,
+        _codex_verdict,
+        _codex_input,
+    ),
+)
+
+
+def _tool_call_half(
+    wire: _Wire,
+    position: int,
+    resource: dict[str, object],
+    record: dict[str, object],
+    attrs: dict[str, object],
     *,
     org_id: str,
-    _translated_records: set[int] | None = None,
-    batch: _Batch | None = None,
-) -> list[TranslatedFact]:
-    out: list[TranslatedFact] = []
-    for position, resource, record, attrs, matched in _tool_records(
-        payload, codex=True, batch=batch
+    client_id: str,
+) -> ToolCallObservation | None:
+    """Translate one half on its own. Matching belongs to a Derivation."""
+    source = wire.harness.value
+    is_result = (_body(record) if wire.name_in_body else attrs["event.name"]) == (
+        wire.result
+    )
+    tool = attrs.get("tool_name")
+    if (
+        is_result
+        and tool is None
+        and wire.harness is AgentHarness.CODEX
+        and _files_from_v4a(attrs.get("arguments"))
     ):
-        tool_name = attrs.get("tool_name")
-        if not isinstance(tool_name, str) or tool_name not in {
-            _CX_PATCH_TOOL,
-            _CX_SHELL_TOOL,
-        }:
+        tool = _CX_PATCH_TOOL
+    if not isinstance(tool, str) or tool not in wire.tools:
+        if not is_result:
             logger.info(
                 "otlp_record_unsupported_tool",
                 extra={
                     "org_id": org_id,
-                    "source": "codex",
+                    "source": source,
                     "record_position": position,
                     "reason": "unsupported_discriminator"
-                    if isinstance(tool_name, str)
+                    if isinstance(tool, str)
                     else "malformed_discriminator",
                 },
             )
-            continue
-        decision = attrs.get("decision")
-        if isinstance(decision, str) and decision in _CX_ACCEPT:
-            accepted = True
-        elif isinstance(decision, str) and decision in _CX_REJECT:
-            accepted = False
-        else:
-            logger.warning(
-                "otlp_record_unknown_decision",
-                extra={
-                    "org_id": org_id,
-                    "source": "codex",
-                    "call_id": _str_or_none(attrs.get("call_id")),
-                    "decision": decision,
-                    "record_position": position,
-                    "reason": "unsupported_discriminator"
-                    if isinstance(decision, str)
-                    else "malformed_discriminator",
-                },
-            )
-            continue  # unknown verdict — don't guess
-        source = attrs.get("source")
-        normalized_source = source.casefold() if isinstance(source, str) else None
-        explicit = normalized_source == "user"
-        call_id = _id_or_none(attrs.get("call_id"))
-        reviewer = normalized_source == _CX_REVIEWER
-        classifier = reviewer and not accepted
-        if not reviewer and normalized_source not in ("user", "config", "hook"):
-            logger.warning(
-                "otlp_record_unknown_source",
-                extra={
-                    "org_id": org_id,
-                    "source": "codex",
-                    "call_id": call_id,
-                    "decision_source": source,
-                    "record_position": position,
-                    "reason": "unsupported_discriminator"
-                    if isinstance(source, str)
-                    else "malformed_discriminator",
-                },
-            )
-            continue
-        occurred = _occurred_at(record.get("timeUnixNano")) or _occurred_at(
-            record.get("observedTimeUnixNano")
+        return None
+    call = _id_or_none(attrs.get(wire.call))
+    if is_result and call is None:
+        # No verdict can ever name it.
+        logger.warning(
+            "otlp_result_missing_call_ref", extra={"org_id": org_id, "source": source}
         )
-        occurred = _required(occurred, "time", "codex", org_id)
-        session_id = _required(
-            _id_or_none(attrs.get(_CX_CONV)) or _id_or_none(resource.get(_CX_CONV)),
-            "session",
-            "codex",
-            org_id,
+        return None
+    verdict = None if is_result else wire.verdict(attrs, org_id, position)
+    if not is_result and verdict is None:
+        return None
+    # Codex sends zero as timeUnixNano and its real time as the observed one.
+    occurred = _occurred_at(record.get("timeUnixNano"))
+    if occurred is None and wire.harness is AgentHarness.CODEX:
+        occurred = _occurred_at(record.get("observedTimeUnixNano"))
+    if not is_result and not _required(occurred, "time", source, org_id):
+        return None
+    session = _required(
+        _id_or_none(attrs.get(wire.session)) or _id_or_none(resource.get(wire.session)),
+        "session",
+        source,
+        org_id,
+    )
+    if session is None:
+        return None
+    text, files = None, []
+    if is_result:
+        text, files, raw = wire.tool_input({**attrs, "tool_name": tool}, record)
+        files = _named_files(files, source, org_id)
+    elif wire.name_in_body:
+        raw = _scrub_record(record)
+    else:
+        raw = _cx_scrub(attrs)
+    try:
+        return ToolCallObservation(
+            org_id=org_id,
+            session_id=session,
+            # The resource user comes from OTEL_RESOURCE_ATTRIBUTES. Claude Code's
+            # record user is an anonymous hash of the installation.
+            user_id=canonical_user_id(resource.get(_USER))
+            or canonical_user_id(attrs.get(_USER)),
+            agent_harness=wire.harness,
+            client_id=client_id,
+            phase=ToolCallPhase.RESULT if is_result else ToolCallPhase.DECISION,
+            tool_name=tool,
+            verdict_kind=verdict,
+            file_paths=files,
+            tool_input=text,
+            occurred_at=occurred,
+            raw=raw,
+            **_call_reference("tool_call", call),
         )
-        if occurred is None or session_id is None:
-            continue
-        result = _attrs(matched.get("attributes")) if matched else None
-        patch = result.get("arguments") if result else None
-        if tool_name == _CX_SHELL_TOOL:
-            patch = _v4a_from_shell_arguments(patch)
-            if patch is None:
-                continue
-        files = _files_from_v4a(patch)
-        if tool_name == _CX_SHELL_TOOL and not files:
-            continue
-        for file_path in files or [None]:  # one decision per patched file
-            try:
-                out.append(
-                    DeveloperDecision(
-                        org_id=org_id,
-                        session_id=session_id,
-                        user_id=canonical_user_id(resource.get(_USER)),
-                        agent_harness=AgentHarness.CODEX,
-                        file_path=file_path,
-                        tool_name=tool_name,
-                        verdict_kind=DecisionVerdictKind.AUTO_CLASSIFIER_DENY
-                        if classifier
-                        else _verdict(accepted=accepted, human=explicit),
-                        interaction_mode=InteractionMode.AGENT,
-                        **_call_reference("tool_call", call_id),
-                        occurred_at=occurred,
-                        # Store scrubbed flattened attrs (not the raw record):
-                        # account identity attributes must not be persisted.
-                        raw={
-                            "decision": _cx_scrub(attrs),
-                            "result": _cx_scrub(result),
-                        },
-                    )
-                )
-                if _translated_records is not None:
-                    _translated_records.add(position)
-            except ValidationError:
-                logger.warning(
-                    "otlp_record_invalid",
-                    extra={
-                        "org_id": org_id,
-                        "source": "codex",
-                        "call_id": call_id,
-                        "record_position": position,
-                        "reason": "invalid_fact",
-                    },
-                )
-    return out
+    except ValidationError:
+        logger.warning(
+            "otlp_record_invalid",
+            extra={
+                "org_id": org_id,
+                "source": source,
+                "call_id": call,
+                "record_position": position,
+                "reason": "invalid_fact",
+            },
+        )
+        return None
 
 
-_TRANSLATORS = [
-    _copilot_decisions,
-    _claude_code_decisions,
-    _codex_decisions,
-]
-
-
-def _translate(
-    payload: dict[str, object] | Sequence[tuple[dict[str, object], dict[str, object]]],
+def _tool_call_observations(
+    payload: Sequence[_Record],
     *,
     org_id: str,
-    batch: _Batch | None = None,
-    _translated_records: set[int] | None = None,
-) -> list[TranslatedFact]:
-    """Concatenate every vendor translator's output; each filters its own events."""
-    return [
-        fact
-        for translate in _TRANSLATORS
-        for fact in translate(
-            payload, org_id=org_id, batch=batch, _translated_records=_translated_records
-        )
-    ]
-
-
-def parse_otlp_decisions(
-    payload: dict[str, object], *, org_id: str
-) -> list[DeveloperDecision]:
-    """Map an OTLP/JSON ExportLogsServiceRequest into DeveloperDecision facts."""
-    return parse_otlp_logs(payload, org_id=org_id).decisions
+    client_id: str,
+    _translated_records: set[int],
+) -> list[ToolCallObservation]:
+    halves = []
+    for position, (resource, record) in enumerate(payload):
+        attrs = _attrs(record.get("attributes"))
+        for wire in _WIRES:
+            name = _body(record) if wire.name_in_body else attrs.get("event.name")
+            if name not in (wire.decision, wire.result):
+                continue
+            half = _tool_call_half(
+                wire,
+                position,
+                resource,
+                record,
+                attrs,
+                org_id=org_id,
+                client_id=client_id,
+            )
+            if half is not None:
+                halves.append(half)
+                _translated_records.add(position)
+    return halves
 
 
 @dataclass(frozen=True)
@@ -1114,6 +845,7 @@ class OTLPCaptureResult:
 
     decisions: list[DeveloperDecision]
     vendor_retention_observations: list[VendorRetentionObservation]
+    tool_call_observations: list[ToolCallObservation]
     records_received: int
     records_translated: int
     records_untranslated: int
@@ -1122,24 +854,26 @@ class OTLPCaptureResult:
 
 
 def parse_otlp_logs(
-    payload: dict[str, object], *, org_id: str, batch: _Batch | None = None
+    payload: dict[str, object], *, org_id: str, client_id: str
 ) -> OTLPCaptureResult:
-    """Walk the OTLP envelope once and dispatch external translators over the cached list."""
+    """Walk the OTLP envelope once and dispatch external translators over the cached list.
+
+    ``client_id`` names the verified credential. The payload can't supply it.
+    """
     counts: Counter[str] = Counter()
     records = list(_iter_records(payload, counts=counts))
     objects = len(records)
     translated: set[int] = set()
-    if batch is not None and org_id != batch.org_id:
-        raise ValueError("OTLP batch belongs to another organization")
-    facts = _translate(
-        records, org_id=org_id, batch=batch, _translated_records=translated
+    facts = _copilot_facts(records, org_id=org_id, _translated_records=translated)
+    halves = _tool_call_observations(
+        records, org_id=org_id, client_id=client_id, _translated_records=translated
     )
-    translated.discard(_EARLIER_EXPORT)
     return OTLPCaptureResult(
         decisions=[fact for fact in facts if isinstance(fact, DeveloperDecision)],
         vendor_retention_observations=[
             fact for fact in facts if isinstance(fact, VendorRetentionObservation)
         ],
+        tool_call_observations=halves,
         records_received=objects + counts["records_malformed"],
         records_translated=len(translated),
         records_untranslated=objects - len(translated),

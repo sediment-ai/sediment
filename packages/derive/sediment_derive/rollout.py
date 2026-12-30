@@ -80,6 +80,7 @@ from .repository_identity import (
 )
 from .split import Split, split_of
 from .session_commit import bind_session_commit_keys_result
+from .tool_decisions import read_developer_decisions
 from datetime import UTC, datetime
 
 logger = logging.getLogger("sediment.derive.rollout")
@@ -275,7 +276,13 @@ def _derive_rollout_result(
     elif any(call.org_id != org_id for call in call_summaries):
         raise ValueError("Rollout calls must belong to the requested organization")
     if decisions is None:
-        decisions = store.read_decisions(org_id, include_raw=False)
+        evidence = read_developer_decisions(
+            store, org_id, include_raw=False, captured_through=validated_as_of
+        )
+        decisions = list(evidence.decisions)
+        result.skipped.update(
+            {f"tool_decision.{key}": count for key, count in evidence.skipped.items()}
+        )
     elif any(item.org_id != org_id for item in decisions):
         raise ValueError("Rollout Decisions must belong to the requested organization")
     repository_context = resolve_derivation_context(
@@ -453,7 +460,14 @@ def _derive_rollout_result(
         outcome_ids = {outcome.outcome_id for outcome in rollout.terminal_outcomes}
         exact_decisions = {
             decision.decision_id: decision
-            for decision in store.read_decisions(org_id, decision_ids=decision_ids)
+            for decision in read_developer_decisions(
+                store,
+                org_id,
+                decision_ids=decision_ids,
+                session_ids={session_id},
+                # The cutoff that selected ``decisions`` derives the same IDs.
+                captured_through=validated_as_of,
+            ).decisions
         }
         exact_outcomes = {
             outcome.outcome_id: outcome

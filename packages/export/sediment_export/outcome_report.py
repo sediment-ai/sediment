@@ -88,6 +88,7 @@ from sediment_derive.session_commit import (
 from sediment_derive.stats import MIN_DRIFT_CASES, wilson_score_interval
 from sediment_derive.survival import FatePolicy, FateResult
 from sediment_derive.survival_scoring import four_gram_containment
+from sediment_derive.tool_decisions import iter_session_acceptance
 
 from .attributed_completions import (
     AbandonmentSummary,
@@ -1185,7 +1186,8 @@ class _HistoricalModelEvidence(_ModelEvidence):
         observed = {session for _, session in self.share_bindings.bindings}
         skips = Counter(
             session_skip_reason(accepted=accepted, observed=session in observed)
-            for session, accepted in self.snapshot.iter_session_acceptance(
+            for session, accepted in iter_session_acceptance(
+                self.snapshot,
                 self.org_id,
                 captured_through=self.context.as_of,
                 exclude_session_ids=self.cohort.session_ids,

@@ -86,6 +86,13 @@
       "output_path": "schemas/facts/vendor-retention-observation/v1.json"
     },
     {
+      "schema_id": "https://sediment.so/schemas/facts/tool-call-observation/v1.json",
+      "schema_version": 1,
+      "python_type": "sediment_core.models.ToolCallObservation",
+      "artifact_family": "facts",
+      "output_path": "schemas/facts/tool-call-observation/v1.json"
+    },
+    {
       "schema_id": "https://sediment.so/schemas/facts/compute-allocation/v2.json",
       "schema_version": 2,
       "python_type": "sediment_core.models.ComputeAllocation",
@@ -128,11 +135,11 @@
       "output_path": "schemas/facts/session-commit-observation/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/facts/quarantine-record/v9.json",
-      "schema_version": 9,
+      "schema_id": "https://sediment.so/schemas/facts/quarantine-record/v10.json",
+      "schema_version": 10,
       "python_type": "sediment_core.models.QuarantineRecord",
       "artifact_family": "facts",
-      "output_path": "schemas/facts/quarantine-record/v9.json"
+      "output_path": "schemas/facts/quarantine-record/v10.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/facts/repository-rename/v1.json",

@@ -189,6 +189,7 @@ def test_session_facts_counts_only_the_named_session(client: TestClient) -> None
             "rejected_edits": {"total": 0, "visible": 0},
             "retry_linkages": {"total": 0, "visible": 0},
             "vendor_retention_observations": {"total": 0, "visible": 0},
+            "tool_call_observations": {"total": 0, "visible": 0},
             "compute_allocations": {"total": 0, "visible": 0},
             "session_commit_observations": {"total": 0, "visible": 0},
         },

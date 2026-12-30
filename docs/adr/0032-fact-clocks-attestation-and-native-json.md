@@ -46,7 +46,8 @@ and bounds cohorts and lookback windows. LiteLLM's `endTime` supplies its
 ### Persist the verified source
 
 `attestation` stores the `AttestationSource` that the API verified on CI outcomes,
-Compute allocations and Session-to-commit observations. The store stamps it over
+Compute allocations, Session-to-commit observations and
+[Tool-call observations](0033-split-tool-call-facts.md). The store stamps it over
 whatever the payload claims. Without an explicit source from the writer, the
 store always stamps `client_self_asserted`, even for offline writes.
 

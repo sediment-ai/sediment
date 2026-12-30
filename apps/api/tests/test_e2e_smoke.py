@@ -17,7 +17,9 @@ from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
-from sediment_capture import parse_otlp_decisions, sign_payload
+from sediment_capture import parse_otlp_logs, sign_payload
+from sediment_derive import read_developer_decisions
+from sediment_derive.tool_decisions import derive_tool_decisions
 from sediment_core import FactStore
 
 from sediment_api.config import settings
@@ -176,13 +178,22 @@ def test_gateway_whitespace_ids_are_422_not_500(client: TestClient) -> None:
     assert _store().read_inference_calls(settings.org_id) == []
 
 
+def _decisions() -> list:
+    return list(read_developer_decisions(_store(), settings.org_id).decisions)
+
+
+def _expected_decisions(payload: dict) -> int:
+    capture = parse_otlp_logs(payload, org_id=settings.org_id, client_id="legacy")
+    derived = derive_tool_decisions(capture.tool_call_observations)
+    return len(capture.decisions) + len(derived.decisions)
+
+
 def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
     assert OTLP_FIXTURES, "capture OTLP fixtures not found"
     # The translator (same function the route calls) defines how many
     # decisions each fixture yields; the HTTP path must lose none of them.
     expected = sum(
-        len(parse_otlp_decisions(json.loads(p.read_text()), org_id=settings.org_id))
-        for p in OTLP_FIXTURES
+        _expected_decisions(json.loads(p.read_text())) for p in OTLP_FIXTURES
     )
     assert expected > 0
     for path in OTLP_FIXTURES:
@@ -193,7 +204,7 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
         # Empty ExportLogsServiceResponse = full success (OTLP/HTTP JSON).
         assert resp.json() == {}, path.name
 
-    decisions = _store().read_decisions(settings.org_id)
+    decisions = _decisions()
     assert len(decisions) == expected
     assert {d.agent_harness for d in decisions} == {
         "claude-code",
@@ -212,7 +223,7 @@ def test_otlp_fixtures_to_decision_facts(client: TestClient) -> None:
             ).status_code
             == 200
         )
-    assert len(_store().read_decisions(settings.org_id)) == expected
+    assert len(_decisions()) == expected
 
 
 def test_claude_code_account_identity_removed_before_storage(
@@ -251,16 +262,11 @@ def test_claude_code_account_identity_removed_before_storage(
 
     assert response.status_code == 200
     assert response.json() == {}
-    [decision] = _store().read_decisions(settings.org_id)
+    [decision] = _decisions()
     assert "account@example.test" not in decision.model_dump_json()
     assert "account-123" not in decision.model_dump_json()
     assert "22222222-2222-4222-8222-222222222222" not in decision.model_dump_json()
-    stored_input = next(
-        attr["value"]["stringValue"]
-        for attr in decision.raw["result"]["attributes"]
-        if attr["key"] == "tool_input"
-    )
-    assert json.loads(stored_input) == {
+    assert json.loads(decision.raw["tool_input"]) == {
         **tool_input,
         "new_string": f"Bearer {REDACTION_MARKER}",
     }
@@ -271,7 +277,7 @@ def test_claude_code_account_identity_removed_before_storage(
     assert decision.verdict_kind.applied is True
     assert decision.verdict_kind.explicit is False
     assert client.post("/v1/logs", json=payload, headers=_auth()).status_code == 200
-    assert _store().read_decisions(settings.org_id) == [decision]
+    assert _decisions() == [decision]
 
 
 def test_otlp_chunked_transfer_body(client: TestClient) -> None:
@@ -290,8 +296,8 @@ def test_otlp_chunked_transfer_body(client: TestClient) -> None:
         headers={**_auth(), "Content-Type": "application/json"},
     )
     assert resp.status_code == 200
-    expected = len(parse_otlp_decisions(payload, org_id=settings.org_id))
-    assert len(_store().read_decisions(settings.org_id)) == expected
+    expected = _expected_decisions(payload)
+    assert len(_decisions()) == expected
 
 
 def test_native_edit_observation_to_fact(client: TestClient) -> None:

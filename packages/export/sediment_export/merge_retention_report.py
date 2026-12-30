@@ -35,6 +35,7 @@ from sediment_derive.repository_identity import (
     repository_identity_evidence_of,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
+from sediment_derive.tool_decisions import read_developer_decisions
 
 from .jsonl import ExportRow
 from .significance import _percentile
@@ -356,7 +357,13 @@ def generate_merge_retention_report_result(
                 snapshot.read_inference_call_identities(
                     org_id, captured_through=as_of, limit=50_000
                 ),
-                snapshot.read_decisions(org_id, captured_through=as_of, limit=50_000),
+                read_developer_decisions(
+                    snapshot,
+                    org_id,
+                    include_raw=False,
+                    captured_through=as_of,
+                    limit=50_000,
+                ).decisions,
             )
     explicit_ids = {
         inference_call_id

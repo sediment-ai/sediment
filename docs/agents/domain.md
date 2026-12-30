@@ -24,12 +24,12 @@ implementation. Record the replacement decision and update the [glossary](../../
 ## Capture and reads
 
 - [First-party clients](capture-clients.md) send typed events. For vendor logs,
-  extend `otlp.py::_TRANSLATORS` and add frozen fixtures without replacing
-  existing samples. Document source drift in the fixture README.
+  extend `otlp.py::_WIRES` or add a Translator, with frozen fixtures that replace
+  no existing samples. Document source drift in the fixture README.
 - In `otlp.py::parse_otlp_logs`, count a record as translated only when it emits
-  a Fact. Preserve batch joins and original positions. Count malformed containers
-  separately. Isolate bad records but roll back storage failures.
-- Scrub `otlp.py::_ACCOUNT_IDENTITY_ATTRS` from copies of joined records.
+  a Fact. Translate each record alone and keep original positions. Count malformed
+  containers separately. Isolate bad records but roll back storage failures.
+- Scrub `otlp.py::_ACCOUNT_IDENTITY_ATTRS` from copies of records.
   Tool arguments can contain code even when transcript capture stays off.
 - Keep retrieval scope independent of ingest credentials. In
   `context_retrieval.py::_distinct_matches`, suppress repeated matches per
@@ -43,6 +43,9 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Resolve repository scope in `repository_context`. Apply `Unique-or-drop`
   before narrowing candidates. A call reference resolves within its complete
   visible Session, never within a cohort.
+- Read decisions through `tool_decisions.py::read_developer_decisions`, not
+  `FactStore.read_decisions`, which omits split Claude Code and Codex tool calls.
+  Pass the same cutoff to read a derived decision again by its ID.
 - Tune `attribution.py::AttributionPolicy` alongside Confidence thresholds.
   Keep `similarity.py::tokenize` independent of `context_retrieval.py::_context_tokens`.
   `mirror.py::list_push_commits` keeps the newest commits under the cap.

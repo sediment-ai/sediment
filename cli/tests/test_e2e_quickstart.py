@@ -208,8 +208,9 @@ def test_quickstart_end_to_end(quickstart_server, installed_repo, tmp_path, caps
     # sediment facts — remote, via the stored login.
     assert cli.main(["facts"]) == 0
     out = capsys.readouterr().out
-    row = next(line for line in out.splitlines() if "developer_decisions" in line)
-    assert row.split() == ["developer_decisions", "1", "1"]
+    row = next(line for line in out.splitlines() if "tool_call_observations" in line)
+    # The fixture holds the verdict and its result.
+    assert row.split() == ["tool_call_observations", "2", "2"]
 
     # The Compose operator command needs database/org settings only. The
     # operator role that provisioning created has quarantine read authority.

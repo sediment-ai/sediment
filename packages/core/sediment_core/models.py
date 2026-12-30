@@ -9,6 +9,7 @@ indexes (ADR 0003). Do not define fact shapes anywhere else.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 import re
 from datetime import UTC, datetime
@@ -381,6 +382,15 @@ class VendorRetentionMetric(StrEnum):
 CallRefKind = Literal["model_call", "tool_call"]
 
 
+class ToolCallPhase(StrEnum):
+    """Which half of one tool call a source event reports."""
+
+    # Someone or something allowed or refused the call.
+    DECISION = "decision"
+    # The harness finished the call and reported its input.
+    RESULT = "result"
+
+
 class CallRef(NamedTuple):
     """The complete key that one typed call reference resolves by."""
 
@@ -402,6 +412,7 @@ class FactTable(StrEnum):
     REJECTED_EDITS = "rejected_edits"
     RETRY_LINKAGES = "retry_linkages"
     VENDOR_RETENTION_OBSERVATIONS = "vendor_retention_observations"
+    TOOL_CALL_OBSERVATIONS = "tool_call_observations"
     SESSION_COMMIT_OBSERVATIONS = "session_commit_observations"
     REPOSITORY_RENAMES = "repository_renames"
     COMPUTE_ALLOCATIONS = "compute_allocations"
@@ -750,6 +761,75 @@ class VendorRetentionObservation(_EditFact):
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
     raw: dict[str, Any] = Field(default_factory=dict)
     ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
+
+
+class ToolCallObservation(BaseModel):
+    """One half of a tool call that a coding agent reported (ADR 0033).
+
+    Claude Code and Codex send the verdict and the result as separate events,
+    in any order and in any export. Neither half names a file-level decision.
+    A Derivation matches the visible halves and derives those.
+
+    A shell command that isn't a patch keeps no input. ``file_paths`` is empty
+    and ``tool_input`` is None.
+    """
+
+    observation_id: NonEmptyId = Field(default_factory=_uuid)
+    org_id: OrgId
+    session_id: NonEmptyId
+    user_id: NonEmptyId | None = None
+    agent_harness: AgentHarness
+    # The configured name of the credential that delivered the event. Halves
+    # from two credentials never match.
+    client_id: NonEmptyId
+    # The store replaces this with the source that the API verified.
+    attestation: AttestationSource = AttestationSource.CLIENT
+    phase: ToolCallPhase
+    tool_name: NonEmptyScalar
+    # None only for a verdict whose source named no call.
+    call_ref_kind: CallRefKind | None = None
+    call_ref_id: NonEmptyId | None = None
+    # Set on a decision, None on a result.
+    verdict_kind: DecisionVerdictKind | None = None
+    # Files that a result's input names, in its order.
+    file_paths: list[NonEmptyScalar] = Field(default_factory=list)
+    # The input as the source serialized it, after redaction.
+    tool_input: str | None = None
+    # SHA-256 of the stored input. It tells two results apart without reading
+    # their text, and never proves that two events are one.
+    tool_input_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # Source event time. A decision needs one.
+    occurred_at: UtcRepresentableDatetime | None = None
+    captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
+    raw: dict[str, object] = Field(default_factory=dict)
+    ingest_transformations: list[IngestTransformation] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _require_a_consistent_half(self) -> ToolCallObservation:
+        if (self.call_ref_kind is None) != (self.call_ref_id is None):
+            raise ValueError("a call reference needs both its kind and its ID")
+        if self.phase is ToolCallPhase.DECISION:
+            if self.verdict_kind is None or self.occurred_at is None:
+                raise ValueError("a decision needs its verdict and event time")
+            if self.file_paths or self.tool_input is not None:
+                raise ValueError("only a result carries tool input")
+        elif self.verdict_kind is not None or self.call_ref_id is None:
+            raise ValueError("a result needs a call reference and has no verdict")
+        if self.tool_input is not None:
+            # Reads without content keep the digest that the store wrote.
+            self.tool_input_sha256 = tool_input_digest(self.tool_input)
+        return self
+
+    @property
+    def call_ref(self) -> CallRef | None:
+        if self.call_ref_kind is None or self.call_ref_id is None:
+            return None
+        return CallRef(self.session_id, self.call_ref_kind, self.call_ref_id)
+
+
+def tool_input_digest(value: str) -> str:
+    """Hash input text. A surrogate that storage replaces must not raise."""
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class RetryLinkage(BaseModel):

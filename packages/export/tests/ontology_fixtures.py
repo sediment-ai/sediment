@@ -16,6 +16,7 @@ from sediment_core import (
     RepositoryRename,
     RetryLinkage,
     SessionCommitObservation,
+    ToolCallObservation,
     VendorRetentionObservation,
 )
 from sediment_derive import MirrorManager
@@ -145,6 +146,7 @@ def deliver(store, mirrors: MirrorManager, facts, *, allow_duplicates: bool = Fa
         RejectedEdit: store.store_rejected_edit,
         RetryLinkage: store.store_retry_linkage,
         VendorRetentionObservation: store.store_vendor_retention_observation,
+        ToolCallObservation: store.store_tool_call_observation,
         ComputeAllocation: store.store_compute_allocation,
         Push: store.store_push,
         SessionCommitObservation: store.store_session_commit_observation,

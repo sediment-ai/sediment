@@ -30,13 +30,13 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 
 | Group | Types |
 |---|---|
-| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
+| Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ToolCallObservation`](#toolcallobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
 | Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`CommitVerdictPolicy`](#commitverdictpolicy), [`CIProvenance`](#ciprovenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
-| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`DecisionVerdictKind`](#decisionverdictkind), [`EditOperation`](#editoperation), [`EditContextCoverage`](#editcontextcoverage), [`VendorRetentionMetric`](#vendorretentionmetric), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`AttestationSource`](#attestationsource), [`PushCommitCoverage`](#pushcommitcoverage), [`TransformationOperation`](#transformationoperation), [`TransformationReason`](#transformationreason), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
+| Enumerations | [`GatewayProvider`](#gatewayprovider), [`AgentHarness`](#agentharness), [`InteractionMode`](#interactionmode), [`DecisionVerdictKind`](#decisionverdictkind), [`EditOperation`](#editoperation), [`EditContextCoverage`](#editcontextcoverage), [`VendorRetentionMetric`](#vendorretentionmetric), [`ToolCallPhase`](#toolcallphase), [`CIProvider`](#ciprovider), [`CIResult`](#ciresult), [`ForgeProvider`](#forgeprovider), [`FactTable`](#facttable), [`ComputeAllocationSource`](#computeallocationsource), [`AttestationSource`](#attestationsource), [`PushCommitCoverage`](#pushcommitcoverage), [`TransformationOperation`](#transformationoperation), [`TransformationReason`](#transformationreason), [`QuarantineAction`](#quarantineaction), [`AttributionSource`](#attributionsource), [`EditFate`](#editfate) |
 
 ## Facts
 
@@ -284,6 +284,34 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/vendor-retention-
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
 | `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
 
+### ToolCallObservation
+
+One half of a tool call: its verdict or its result.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/facts/tool-call-observation/v1.json). ID: `https://sediment.so/schemas/facts/tool-call-observation/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `observation_id` | string | Stable ID for this half of the tool call. Quarantine it to exclude the half. |
+| `org_id` | string | The deployment's tenant id, normalized. Bound to the server. |
+| `session_id` | string | The coding-agent session this belongs to (ADR 0002). |
+| `user_id` | string or null | The developer identity when known. Null when capture omitted it. |
+| `agent_harness` | [`AgentHarness`](#agentharness) | Which coding agent harness produced this fact. |
+| `client_id` | string | The configured name of the credential that delivered the event. The API sets it. Halves from two credentials never match. |
+| `attestation` | [`AttestationSource`](#attestationsource) | The source that the API verified. A payload can't choose it. |
+| `phase` | [`ToolCallPhase`](#toolcallphase) | Which half this is: the verdict on the call, or its result. |
+| `tool_name` | string | The tool that the event names. |
+| `call_ref_kind` | `model_call` or `tool_call` or null | The namespace of `call_ref_id`. Null exactly when `call_ref_id` is null. |
+| `call_ref_id` | string or null | The tool call that both halves name. Null only for a verdict whose source named no call. |
+| `verdict_kind` | [`DecisionVerdictKind`](#decisionverdictkind) or null | Who or what decided, and how. Set on a decision and null on a result. |
+| `file_paths` | array of string | The files that a result's input names, in its order. Empty on a decision, and when nothing proves an edit. |
+| `tool_input` | string or null | The input as the source serialized it, after Basic redaction. Null on a decision and for a shell command that isn't a proven patch. |
+| `tool_input_sha256` | string or null | SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one. |
+| `occurred_at` | string (RFC 3339) or null | When the event happened, by the source's clock. A decision always has one. |
+| `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
+| `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |
+| `ingest_transformations` | array of [`IngestTransformation`](#ingesttransformation) | Every credential redaction and representability change that ingest made to this Fact, without original values. |
+
 ### ComputeAllocation
 
 One Session execution environment's CPU and memory limits.
@@ -456,7 +484,7 @@ Canonical schema: [JSON Schema, version 5](../../schemas/facts/session-commit-ob
 
 One append-only fact quarantine action.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/facts/quarantine-record/v9.json). ID: `https://sediment.so/schemas/facts/quarantine-record/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/facts/quarantine-record/v10.json). ID: `https://sediment.so/schemas/facts/quarantine-record/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1523,6 +1551,12 @@ Which retention score a vendor reported.
 
 Values: `four_gram_symmetric`, `no_revert`
 
+### ToolCallPhase
+
+Which half of a tool call an event reports.
+
+Values: `decision`, `result`
+
 ### CIProvider
 
 Which CI system reported an outcome.
@@ -1545,7 +1579,7 @@ Values: `github`
 
 Which fact table owns a quarantined fact.
 
-Values: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `vendor_retention_observations`, `session_commit_observations`, `repository_renames`, `compute_allocations`
+Values: `inference_calls`, `developer_decisions`, `ci_outcomes`, `pushes`, `pull_request_merges`, `pull_request_revisions`, `edit_observations`, `rejected_edits`, `retry_linkages`, `vendor_retention_observations`, `tool_call_observations`, `session_commit_observations`, `repository_renames`, `compute_allocations`
 
 ### ComputeAllocationSource
 

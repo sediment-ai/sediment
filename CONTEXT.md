@@ -1,6 +1,7 @@
 # Sediment domain vocabulary
 
 Use these terms for domain concepts. Keep literal identifiers intact.
+See the [architectural decisions](docs/adr/).
 
 ## Glossary
 
@@ -8,7 +9,7 @@ Use these terms for domain concepts. Keep literal identifiers intact.
 An immutable observation. Only Facts persist as domain state. _Avoid:_ "event" for stored rows (events arrive, and Facts are stored).
 
 ### Verified source (`AttestationSource`, `attestation`)
-The authority the API verified for a claim. Storage persists it on CI outcomes, Compute allocations and Session-to-commit observations. A scoped token supplies `client_self_asserted`, `gateway`, `ci_integration` or `platform`. A valid signature for the configured forge host supplies `forge_hmac`. A provider name or a link to a Push cannot change this source. See [ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md).
+The authority the API verified for a claim. Storage persists it on CI outcomes, Compute allocations, Session-to-commit observations and Tool-call observations. A scoped token supplies `client_self_asserted`, `gateway`, `ci_integration` or `platform`. A valid signature for the configured forge host supplies `forge_hmac`. A provider name or a link to a Push cannot change this source. See [ADR 0032](docs/adr/0032-fact-clocks-attestation-and-native-json.md).
 
 ### Receipt time (`captured_at`)
 When the server received a Fact. It alone decides what an `as_of` read can see. _Avoid:_ using it to order source events.
@@ -57,6 +58,9 @@ The edit interface, either `agent` or `inline`. _Avoid:_ `surface`, harness name
 
 ### Developer decision (`DeveloperDecision`)
 What happened to a proposed change. Its `verdict_kind` says who decided. A person gives `explicit_accept` or `explicit_reject`. The harness gives `implicit_apply` without asking. A configured rule gives `policy_deny`, and an automated classifier gives `auto_classifier_deny`. _Avoid:_ treating a denial by a rule or classifier as human judgment; treating an automatic apply as approval; "feedback", "signal" (retired "developer signal").
+
+### Tool-call observation (`ToolCallObservation`)
+One half of a tool call that Claude Code or Codex reported: the verdict (`phase="decision"`) or the outcome and its input (`phase="result"`). A Derivation matches the halves into Developer decisions. See [ADR 0033](docs/adr/0033-split-tool-call-facts.md). _Avoid:_ counting a half as a decision; "pending" for a half without its counterpart.
 
 ### Edit observation (`EditObservation`)
 One part of an applied edit and the file contents at one later moment. A later reading is another observation. The `operation` is `create`, `replace`, `delete` or `rename`. _Avoid:_ "edit outcome", "survival fact"; claiming `create` when the source doesn't say that the file was new.
@@ -243,7 +247,3 @@ The minimum `SFTPolicy.min_confidence` (default 0.6). Count exclusions as `below
 
 ### Org / tenant (`org_id`)
 The deployment's isolation boundary. `normalize_org_id` folds case to match `^[a-z0-9][a-z0-9._-]{0,63}$`.
-
-## Decisions
-
-See the [architectural decisions](docs/adr/).

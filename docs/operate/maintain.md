@@ -49,6 +49,13 @@ decisions, edits and refusals from earlier clients as `invalid_event`.
 
 Rebuild bundles after new capture. This release refuses bundles before v10.
 
+### Upgrade to migration 0023
+
+Migration 0023 adds `tool_call_observations` and keeps existing Facts. An earlier
+API holds unmatched tool decisions in memory and loses them when it stops. Let
+running Claude Code and Codex tool calls finish before you upgrade. Downgrading
+isn't supported.
+
 ## Rotate credentials
 
 Edit the private Compose `.env` or the stopped bare service's `server.env`.
@@ -125,6 +132,16 @@ Check service restarts, API errors, backup results, `sediment facts` and
 `sediment report model`. Alert before PostgreSQL, Mirror or staging storage
 fills. Facts and Mirrors never expire. The Mirror worker needs 1 GiB free
 and enforces no quota.
+
+### Plan for tool-call growth
+
+Claude Code edits and Codex edits or shell commands each add up to two rows to
+`tool_call_observations`. In a synthetic PostgreSQL 17 sample with short inputs, a
+shell command took about 2.1 KB and an edit about 2.9 KB, including indexes. Patch
+and file text adds to that. Rows never expire, so watch the table with your volume.
+
+A bounded report or bundle stops at 200,000 halves in its Sessions. If one reports
+`Tool-call observation cohort exceeds 200000`, narrow its time range.
 
 ## Quarantine captured data
 

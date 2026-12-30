@@ -16,8 +16,8 @@ Every developer Fact carries a real `session_id`. The store inserts the
 `ON CONFLICT DO NOTHING` in the transaction that inserts the Fact. These are
 the only two columns. An identity alone proves nothing about visibility.
 
-Read all Session-owned Fact tables, including Session-to-commit observations,
-in one snapshot. Use the latest Quarantine action in that snapshot and apply
+Read all Session-owned Fact tables, including Session-to-commit observations
+and [Tool-call observations](0033-split-tool-call-facts.md), in one snapshot. Use the latest Quarantine action in that snapshot and apply
 the inclusive `captured_at <= as_of` receipt cutoff before aggregation and
 limits. A Session exists in the result only when at least one Fact qualifies.
 An explicit audit read can include quarantined Facts at the same cutoff.
