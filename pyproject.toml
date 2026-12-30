@@ -57,7 +57,9 @@ include = ["*.py", "*.pyi", "*.ipynb", "**/pyproject.toml"]
 # E/F/B/PIE/RUF (including RUF100): correctness and unused-noqa enforcement.
 # SIM/C4/RET/PERF/UP: simplicity and modern Python 3.12 idioms.
 # FIX/ERA/PGH: no deferred-work tags, commented-out code, or blanket ignores.
+# PT: pytest style rules that already pass on the tree (no blanket ignores).
 # check_ai_lint.py: boundaries, cloud SDKs, derive wall-clock, TypeAdapter, Any budget.
+# check_test_quality.py: no assertion-light or storage-mocking tests.
 # Selected Bandit checks apply to the entire repository.
 select = [
     "E4",
@@ -74,6 +76,25 @@ select = [
     "RUF",
     "ERA",
     "FIX",
+    "PT002",
+    "PT003",
+    "PT008",
+    "PT009",
+    "PT010",
+    "PT013",
+    "PT015",
+    "PT016",
+    "PT019",
+    "PT020",
+    "PT021",
+    "PT023",
+    "PT024",
+    "PT025",
+    "PT026",
+    "PT027",
+    "PT028",
+    "PT030",
+    "PT031",
     "S102",
     "S110",
     "S301",
@@ -125,6 +146,8 @@ ignore = [
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "cli", "scripts", "docker/tests", "sim", "litellm"]
+# CI passes ``--dist=worksteal`` with xdist so finished workers pull remaining
+# tests instead of sitting idle behind a long case on another worker.
 markers = [
     "cluster_roles: run first, before any test provisions deployment roles",
     "serial: run without concurrent test load on the same runner",
