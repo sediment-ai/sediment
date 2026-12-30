@@ -34,14 +34,13 @@ from itertools import batched
 
 from sediment_core import (
     CommitSha,
-    FactStore,
     NonEmptyId,
     OrgId,
     Push,
     RequiredRepoSlug,
     normalize_commit_sha,
 )
-from sediment_core.store import PushSummary
+from sediment_core.store import FactReader, PushSummary, ReportInferenceCall
 
 from .diff import CODE_EXTENSIONS, SKIP_PATTERNS
 from .inference_call import (
@@ -71,7 +70,8 @@ logger = logging.getLogger("sediment.derive.attribution")
 ATTRIBUTION_IMPLEMENTATION_VERSION = "4"
 
 # (inference call, its token set) — tokenized once, scored many times.
-_Candidate = tuple[InferenceCall, set[str]]
+type _ScoringCall = InferenceCall | ReportInferenceCall
+type _Candidate = tuple[_ScoringCall, set[str]]
 
 
 class AttributionSource(StrEnum):
@@ -261,7 +261,7 @@ class _PushOwners:
 
 
 def derive_commit_attributions(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: OrgId,
     commit_sha: CommitSha,
@@ -545,7 +545,7 @@ def _attribute_owned_commit(
 
 
 def derive_attributions(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: AttributionPolicy | None = None,
@@ -599,7 +599,7 @@ def derive_attributions(
 
 
 def derive_attribution_result(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: AttributionPolicy | None = None,
@@ -636,7 +636,7 @@ def derive_attribution_result(
 
 
 def _resolve_push_scope(
-    store: FactStore,
+    store: FactReader,
     org_id: OrgId,
     pushes: list[Push] | None,
     repository_context: RepositoryContext | None,
@@ -688,7 +688,7 @@ def _resolve_push_scope(
 
 
 def _resolve_note_bindings(
-    store: FactStore,
+    store: FactReader,
     org_id: OrgId,
     repository_context: RepositoryContext,
     notes: Mapping[CommitKey, frozenset[str]] | None,
@@ -710,7 +710,7 @@ def _resolve_note_bindings(
 
 
 def _derive_attribution_result(
-    store: FactStore,
+    store: FactReader,
     mirrors: MirrorManager,
     org_id: str,
     policy: AttributionPolicy | None = None,
@@ -851,6 +851,9 @@ def _attribute_commit(
     org-wide guess — even a stronger-scoring one. Only a file left unmatched
     falls back to the token_similarity guess."""
     assert repository_resolution.key is not None
+    if repository_resolution.repo is None:
+        skipped["repository_identity_absent"] += 1
+        return []
     try:
         parsed = mirror.commit_changes(commit_sha)
     except MirrorError as exc:
@@ -923,7 +926,7 @@ def _attribute_commit(
 
 
 def _scope_candidates(
-    store: FactStore,
+    store: FactReader,
     org_id: str,
     pushes: list[Push],
     policy: AttributionPolicy,
@@ -933,8 +936,7 @@ def _scope_candidates(
     check_only: bool = False,
 ) -> list[_Candidate]:
     """The org's inference calls inside the scope's widest possible window,
-    tokenized once. Shared with ``attribution_share.py``, which needs the same
-    population to decide which commits were agent-plausible.
+    tokenized once. Reports restrict activity to qualified Sessions separately.
 
     PostgreSQL applies the absolute inclusive window in SQL and selects only
     response content plus join fields.
@@ -983,12 +985,12 @@ def _best_match(
     diff_tokens: set[str],
     floor: float,
     scorer: Scorer,
-) -> tuple[InferenceCall, float] | None:
+) -> tuple[_ScoringCall, float] | None:
     """The completion whose text best matches the file's changed lines, or None
     when nothing reaches the floor. Ties (equal score) resolve by earliest
     captured_at, then smallest inference_call_id — fact identity, never ingest or
     read order (ADR 0001)."""
-    best: InferenceCall | None = None
+    best: _ScoringCall | None = None
     best_score = 0.0
     for completion, completion_tokens in candidates:
         score = scorer.score(completion_tokens, diff_tokens)

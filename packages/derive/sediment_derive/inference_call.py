@@ -19,15 +19,17 @@ from sediment_core import (
     ToolCallPart,
 )
 
-from sediment_core.store import InferenceCallIdentity
+from sediment_core.store import InferenceCallIdentity, ReportInferenceCall
 
 
-def inference_fact_id(call: InferenceCall | InferenceCallIdentity) -> str:
+def inference_fact_id(
+    call: InferenceCall | InferenceCallIdentity | ReportInferenceCall,
+) -> str:
     """Return the immutable inference-call fact id."""
     return call.inference_call_id
 
 
-def inference_observed_at(call: InferenceCall) -> datetime:
+def inference_observed_at(call: InferenceCall | ReportInferenceCall) -> datetime:
     """Return the source observation time."""
     return call.observed_at
 
@@ -63,7 +65,7 @@ def string_leaves(value: Any) -> list[str]:
     return []
 
 
-def render_scoring_text(call: InferenceCall) -> str:
+def render_scoring_text(call: InferenceCall | ReportInferenceCall) -> str:
     """Render model-produced text for similarity scoring.
 
     Rendering includes assistant text and string leaves from tool

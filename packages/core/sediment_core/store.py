@@ -11,6 +11,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import (
     Collection,
+    Generator,
     Iterable,
     Iterator,
     Mapping,
@@ -1639,7 +1640,7 @@ class _FactReadMixin:
         *,
         captured_through: datetime,
         repository_key: RepositoryReadKey,
-    ) -> Iterator[PushSummary]:
+    ) -> Generator[PushSummary, None, None]:
         """Stream source fields only; closing the iterator releases its cursor."""
         with self._snap() as snapshot:
             org_id = _EVIDENCE_ORG.validate_python(org_id)
