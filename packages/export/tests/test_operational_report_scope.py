@@ -274,11 +274,7 @@ def test_scoped_report_dependencies(
         assert {k.identity.repository_id for k in keys} <= allowed
         return original(self, keys)
 
-    import time
-    import warnings
-
     monkeypatch.setattr(MirrorManager, "read_repository_snapshot", checked)
-    start = time.perf_counter()
     grow(
         postgres_engine,
         family,
@@ -296,13 +292,7 @@ def test_scoped_report_dependencies(
                 ).scalar_one()
                 == 50001
             )
-    times = {"setup": time.perf_counter() - start}
-    for name, report in run.items():
-        start = time.perf_counter()
-        assert report() == reference[name]
-        times[name] = time.perf_counter() - start
-    if family == "distinct_repos":
-        warnings.warn(f"report phases {times}", stacklevel=2)
+    assert {name: report() for name, report in run.items()} == reference
 
 
 @pytest.mark.parametrize("historical", [False, True])
@@ -517,3 +507,42 @@ def test_revision_heads_still_locked_without_ci_membership(
         )
     run()
     assert mirrors.peak_locks == 2
+
+
+def test_distinct_repository_growth_bounds_lookup_work(postgres_engine):
+    from sim.report_capacity import (
+        ORG,
+        START,
+        examined,
+        growth_insert,
+        intern_growth_repositories,
+    )
+
+    repositories = 50_001
+    outcomes = 200
+    with postgres_engine.begin() as conn:
+        conn.exec_driver_sql(
+            """INSERT INTO repositories (org_id, provider, host, provider_repository_id)
+            VALUES (%s, 'github', 'github.com', '520')""",
+            (ORG,),
+        )
+        conn.exec_driver_sql("ANALYZE repositories")
+        intern_growth_repositories(conn, "distinct_repos", repositories)
+        assert (
+            conn.exec_driver_sql(
+                "SELECT count(*) FROM repositories "
+                "WHERE org_id = %s AND provider_repository_id::bigint > 1000",
+                (ORG,),
+            ).scalar_one()
+            == repositories
+        )
+        plan = conn.exec_driver_sql(
+            "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "
+            + growth_insert("distinct_repos"),
+            (ORG, START - timedelta(days=60), outcomes),
+        ).scalar_one()[0]
+        assert conn.exec_driver_sql(
+            "SELECT count(*), count(DISTINCT repository_pk) FROM ci_outcomes"
+        ).one() == (outcomes, outcomes)
+        # Allow a few full scans, even if the planner chooses a set-based join.
+        assert examined(plan["Plan"]) < 3 * repositories
