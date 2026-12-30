@@ -468,11 +468,13 @@ paths:
 
 
         `{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`.
+        Send `Sediment-Events-Receipt: 2` to include the `retryable_skips` count.
         Accepts `schema_version: 1` and a bounded `events` list discriminated by `kind`
         (`developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`,
         or `session_commit_observation`). Malformed envelopes return 422; individual
         invalid or conflicting items fail soft and count under the closed `EventSkipReason`
-        vocabulary without dropping valid siblings. Tenancy binds to `SEDIMENT_ORG_ID`,
+        vocabulary without dropping valid siblings. Only `unsupported_kind` can be
+        retried, because a newer server can accept the kind. Tenancy binds to `SEDIMENT_ORG_ID`,
         never to the request.'
       operationId: ingest_events_v1_events_post
       responses:
@@ -2713,6 +2715,15 @@ components:
           title: Skipped
           description: Per-item skip counts keyed by the closed EventSkipReason vocabulary;
             empty when every event validated
+        retryable_skips:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Retryable Skips
+          description: 'Only with Sediment-Events-Receipt: 2. Skipped events that
+            the same request could store after a server upgrade. The other skips are
+            final, so don''t resend them'
       additionalProperties: false
       type: object
       required:

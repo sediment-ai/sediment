@@ -63,7 +63,8 @@ before interpreting `no attributions`.
 ## Remove capture within its installation scope
 
 - [`sediment uninstall <repo>`](../capture/local.md#uninstall-capture) removes
-  Sediment's Git blocks, including legacy `prepare-commit-msg` and `pre-push`.
+  Sediment's `post-commit` block. Blocks that versions before 1.0 left in
+  `prepare-commit-msg` or `pre-push` need manual removal.
   Confirm `removed git hooks from`. A silent exit can mean an invalid repository.
 - `--agents` also removes user hooks, pi registration, environment files,
   shell blocks and verified Codex telemetry across repositories. Report

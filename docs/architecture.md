@@ -112,7 +112,7 @@ Session together. Similar tasks in different Sessions can cross the split.
 | --- | --- |
 | Commit observation | Session, repository and commit identifiers |
 | Claude Code and Codex telemetry | Tool arguments and patch text even with transcripts off. |
-| Transcripts | Applied edits, file contents and refused proposals |
+| Transcripts | Applied and removed text, text around deletions, file contents and refused proposals |
 | Gateway | Full prompts and responses |
 
 Before storage, Claude Code and Codex Translators remove account email and
@@ -120,7 +120,8 @@ account IDs but keep explicit user IDs. Basic redaction replaces recognized
 credentials and can miss secrets.
 
 Protect Mirrors, exports and [sender buffers](capture/local.md#preserve-prepared-payloads-through-outages)
-separately. The optional SQLite buffer can hold unredacted requests.
+separately. The optional SQLite buffer holds unredacted requests unless you
+set `SEDIMENT_DELIVERY_REDACT=1`.
 
 ## Network and trust boundaries
 

@@ -9,6 +9,7 @@ import {
   buildEventsPayload,
   verdictFromToolEnd,
   filePathFromArgs,
+  markCwd,
   resolveEndpoint,
   resolveOrigin,
   resolveToken,
@@ -234,3 +235,22 @@ test("resolveOrigin accepts HTTPS and loopback HTTP origins and rejects paths or
   credentialsInUrl.password = "fixture-password";
   assert.equal(resolveOrigin(credentialsInUrl.href), null);
 });
+
+for (const [name, filePath, cwd, expected] of [
+  ["absolute", "/clone/src/a.py", "/work", "/clone/src"],
+  ["relative", "clone/src/a.py", "/work", "/work/clone/src"],
+  ["relative parent", "../clone/a.py", "/work/here", "/work/clone"],
+  ["bare name", "a.py", "/work", "/work"],
+  ["absent", "", "/work", "/work"],
+  ["drive", "C:\\repo\\src\\a.py", "C:\\work", "C:\\repo\\src"],
+  ["drive with slashes", "D:/repo/a.py", "C:\\work", "D:\\repo"],
+  ["relative to a drive", "src\\a.py", "C:\\work", "C:\\work\\src"],
+  ["UNC", "\\\\host\\share\\repo\\a.py", "C:\\work", "\\\\host\\share\\repo"],
+  ["home", "~/repo/a.py", "/work", "/work"],
+  ["at prefix", "@src/a.py", "/work", "/work"],
+  ["file URL", "file:///repo/a.py", "/work", "/work"],
+] as const) {
+  test(`markCwd resolves a path: ${name}`, () => {
+    assert.equal(markCwd(filePath, cwd), expected);
+  });
+}

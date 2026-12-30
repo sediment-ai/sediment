@@ -35,6 +35,8 @@ FORMAT_VERSION = 2
 DB_FILENAME = "delivery.sqlite3"
 MAX_ACTIVE_BYTES = 256 * 1024 * 1024
 MAX_ACTIVE_ENTRIES = 2048
+MAX_TEXT_BYTES = 256 * 1024
+MAX_CONTEXT_BYTES = 4 * 1024
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
 _ENCODED = ((MAX_ENTRY_BYTES + 2) // 3) * 4
 MAX_STDIN_BYTES = _ENCODED + 16384
@@ -235,6 +237,247 @@ def request_from_dict(value: object) -> DeliveryRequest:
     raise DeliveryError("invalid_request")
 
 
+# Basic redaction, restated from core's redaction.py because this module runs
+# without it. test_client_redaction_matches_core pins the two together.
+_MARKER = "[REDACTED_CREDENTIAL]"
+_CREDENTIAL_KEY = re.compile(
+    r"(?is)(?:proxy[-_])?authorization|(?:.*[-_])?api[-_]key|apikey"
+)
+_OPAQUE_VALUE = r"[A-Za-z0-9\-._~+/]{16,}=*"
+_HEADER = re.compile(
+    rf"(?i)(?P<prefix>\bAuthorization\s*[:=]\s*Bearer[ \t]+){_OPAQUE_VALUE}"
+)
+_QUOTED = re.compile(
+    r"(?P<prefix>(?P<label>['\"])(?P<key>[^'\"]+)(?P=label)\s*:\s*)(?P<quote>['\"])"
+    r"(?P<value>(?:\\[^\n]?|(?!(?P=quote))[^\\\n])++)(?:(?P<end>(?P=quote))|(?=\n)|\Z)"
+)
+_ASSIGNMENT = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?P<label>['\"]?)"
+    r"(?:[A-Za-z0-9_-]*[_-])?api[_ -]?key(?P=label)\s*[:=]\s*)"
+    r"(?:(?P<quote>['\"])[^'\"\s]{8,}(?:(?P<end>(?P=quote))|\Z)"
+    rf"|{_OPAQUE_VALUE})"
+)
+_BEARER = re.compile(rf"(?i)(?P<prefix>\bBearer[ \t]+)(?P<value>{_OPAQUE_VALUE})")
+_PROVIDER_KEY = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")
+_PLACEHOLDERS = frozenset(
+    [
+        "anything",
+        "no-key-required",
+        "not-needed",
+        "not-required",
+        "placeholder",
+        "sk-no-key-required",
+        "undefined",
+        "your-api-key",
+        "your_api_key",
+    ]
+)
+# Exempt identities by wire location. Tool input and results can contain
+# arbitrary properties named "id", "model" or "file_path".
+_IDENTITY_FIELDS = {
+    (): {"session_id", "user_id"},
+    ("events",): {
+        "session_id",
+        "user_id",
+        "source_event_id",
+        "call_ref_id",
+        "rejected_call_id",
+        "accepted_call_id",
+        "file_path",
+        "repo",
+    },
+    ("capture",): {"id"},
+    ("payload",): {"session_id", "user_id", "end_user", "model", "litellm_call_id"},
+    ("payload", "response"): {"id", "model"},
+}
+for _metadata in (
+    ("payload", "metadata"),
+    ("payload", "metadata", "requester_metadata"),
+):
+    _IDENTITY_FIELDS[_metadata] = {"session_id", "user_id", "end_user"}
+    _IDENTITY_FIELDS[(*_metadata, "requester_custom_headers")] = {
+        "x-codex-turn-metadata",
+        "x-sediment-session",
+        "x-sediment-agent",
+    }
+for _message in (
+    ("payload", "messages"),
+    ("payload", "response", "choices", "message"),
+    ("payload", "response", "output"),
+    ("payload", "response"),
+):
+    _IDENTITY_FIELDS[(*_message, "tool_calls")] = {"id"}
+    _IDENTITY_FIELDS[(*_message, "content", "tool_block")] = {"id", "tool_use_id"}
+    _IDENTITY_FIELDS.setdefault(_message, set()).update(
+        {"id", "tool_call_id", "call_id"}
+    )
+
+
+def _redact_text(text: str, known: set[str]) -> str:
+    def assignment(match: re.Match[str]) -> str:
+        quote, end = match["quote"] or "", match["end"] or ""
+        return f"{match['prefix']}{quote}{_MARKER}{end}"
+
+    def structured(match: re.Match[str]) -> str:
+        named = _CREDENTIAL_KEY.fullmatch(match["key"])
+        return assignment(match) if named else match[0]
+
+    text = _HEADER.sub(rf"\g<prefix>{_MARKER}", text)
+    text = _ASSIGNMENT.sub(assignment, _QUOTED.sub(structured, text))
+    text = _BEARER.sub(rf"\g<prefix>{_MARKER}", text)
+    text = _PROVIDER_KEY.sub(_MARKER, text)
+    if known:
+        text = "\n".join(_MARKER if x in known else x for x in text.split("\n"))
+    return text
+
+
+_ENCODED_CONTENT = frozenset({"arguments", "content", "output", "result"})
+
+
+def _credentials(value: object, key: str = "") -> Generator[str]:
+    """Yield each credential that also identifies a whole line elsewhere."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _credentials(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _credentials(item)
+    elif isinstance(value, str) and _CREDENTIAL_KEY.fullmatch(key):
+        bearer = _BEARER.fullmatch(value)
+        found = bearer["value"] if bearer else value
+        named = len(found) >= 8 and "\n" not in found
+        if named and found.casefold() not in _PLACEHOLDERS:
+            yield found
+    elif isinstance(value, str) and key in _ENCODED_CONTENT:
+        with suppress(ValueError, RecursionError):
+            yield from _credentials(_decode_members(value))
+
+
+def _decode_members(value: str) -> object:
+    """Decode JSON and keep every member, including repeated names."""
+    return json.loads(value, object_pairs_hook=lambda pairs: [{k: v} for k, v in pairs])
+
+
+def _redact_encoded(value: str, known: set[str]) -> str:
+    """Redact JSON inside a string. Tool output is content, so it can't fail."""
+    try:
+        members = _decode_members(value)
+        if _redact_json(members, known, ("decoded",)) == members:
+            return value
+        with suppress(DeliveryError):
+            clean = _redact_json(strict_json(value), known, ("decoded",))
+            return json.dumps(clean, ensure_ascii=value.isascii(), allow_nan=False)
+        # Repeated names and non-finite numbers can't be encoded again without
+        # changing them. Edit the text, unless an escape hides a credential.
+        text = _redact_text(value, known)
+        members = _decode_members(text)
+        hidden = _redact_json(members, known, ("decoded",)) != members
+        return _MARKER if hidden else text
+    except json.JSONDecodeError:
+        return _redact_text(value, known)
+    except (ValueError, RecursionError):
+        return _MARKER  # too deep or too large to check
+
+
+def _redact_string(value: str, known: set[str], path: tuple[str, ...]) -> str:
+    key = path[-1] if path else ""
+    if key in _IDENTITY_FIELDS.get(path[:-1], set()):
+        return value
+    if _CREDENTIAL_KEY.fullmatch(key):
+        if value in (_MARKER, f"Bearer {_MARKER}"):
+            return value
+        bearer = _BEARER.fullmatch(value)
+        return (bearer["prefix"] if bearer else "") + _MARKER
+    if key in _ENCODED_CONTENT and value.lstrip().startswith(("{", "[")):
+        # Decode escapes before matching credential names. Malformed tool
+        # arguments are ordinary text. Never rewrite clean argument bytes.
+        return _redact_encoded(value, known)
+    return _redact_text(value, known)
+
+
+def _redact_json(value: object, known: set[str], path: tuple[str, ...] = ()) -> object:
+    if isinstance(value, dict):
+        # A tool result can be any JSON object. Only typed call blocks
+        # have join keys inside message content.
+        if path[-1:] == ("content",) and value.get("type") in (
+            "tool_use",
+            "tool_call",
+            "tool_result",
+        ):
+            path = (*path, "tool_block")
+        clean = {}
+        for key, item in value.items():
+            child = (*path, key)
+            if key == "content" and value.get("role") == "tool":
+                child = ("result",)
+            clean[key] = _redact_json(item, known, child)
+        if path == ("events",) and value.get("kind") in (
+            "edit_observation",
+            "rejected_edit",
+        ):
+            _bound_redacted_edit(clean, value)
+        return clean
+    if isinstance(value, list):
+        return [_redact_json(item, known, path) for item in value]
+    return _redact_string(value, known, path) if isinstance(value, str) else value
+
+
+def _bound_redacted_edit(event: dict, original: dict) -> None:
+    """A longer marker must not cause an otherwise valid edit to be rejected.
+
+    Leave the two texts that retention compares. A marker in place of either one
+    would score as a deletion, so the API skips that event as oversized instead.
+    """
+    for name in (
+        "context_before",
+        "context_after",
+        "removed_text",
+        "proposed",
+    ):
+        value = event.get(name)
+        if not isinstance(value, str) or value == original.get(name):
+            continue
+        context = name.startswith("context_")
+        limit = MAX_CONTEXT_BYTES if context else MAX_TEXT_BYTES
+        if len(value.encode("utf-8", "replace")) <= limit:
+            continue
+        # The server audits the marker even when the original field was optional.
+        event[name] = _MARKER
+        if context:
+            event["context_coverage"] = "partial"
+
+
+def prepare_event(event: dict) -> dict:
+    """Size transcript batches using the bytes that will reach the buffer.
+
+    The standalone enqueue path still checks the whole request, including
+    requests from clients that do not use the transcript packer.
+    """
+    if os.environ.get("SEDIMENT_DELIVERY_DIR", "").strip() and _redacts(os.environ):
+        clean = _redact_json(event, set(_credentials(event)), ("events",))
+        return cast(dict, clean)
+    return event
+
+
+def _redact_body(body: bytes) -> bytes:
+    """Redact a JSON body, or keep its exact bytes when nothing matches."""
+    try:
+        data = strict_json(body)
+        clean = _redact_json(data, set(_credentials(data)))
+        if clean == data:
+            return body
+        text = json.dumps(clean, ensure_ascii=body.isascii(), allow_nan=False)
+        # json.loads accepts the same encoding of an unpaired surrogate.
+        return text.encode("utf-8", "surrogatepass")
+    except (ValueError, RecursionError):
+        # Never store what redaction couldn't read.
+        raise DeliveryError("redaction_failed") from None
+
+
+def _redacts(env: Env) -> bool:
+    return env.get("SEDIMENT_DELIVERY_REDACT", "").strip() not in ("", "0")
+
+
 def strict_json(data: bytes | str) -> object:
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result = dict(pairs)
@@ -344,6 +587,26 @@ def _connect(target: SplitResult, deadline: float) -> socket.socket:
     raise OSError
 
 
+def _events_ack(did: str, data: dict[str, object]) -> Disposition:
+    # A server that omits retryable_skips can't rule out a retry.
+    retryable = data.get("retryable_skips", 1)
+    _require(len(data) == 3 + ("retryable_skips" in data))
+    skips = data["skipped"]
+    _require("retryable_skips" not in data or isinstance(skips, dict))
+    counts = list(skips.values()) if isinstance(skips, dict) else [skips]
+    totals = [data["stored"], data["duplicates"], retryable, *counts]
+    _require(all(type(n) is int and n >= 0 for n in totals))
+    if data["stored"] or data["duplicates"] or not any(counts):
+        return Disposition(did, "acknowledged", "events_delivered")
+    if retryable:
+        return Disposition(did, "pending", "events_skipped")
+    names = sorted(
+        n for n in cast(dict[str, int], skips) if re.fullmatch("[a-z_]{1,64}", n)
+    )
+    logger.warning("delivery_rejected delivery_id=%s skipped=%s", did, ",".join(names))
+    return Disposition(did, "declined", "events_rejected")
+
+
 def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
     did, code = req.delivery_id, response.status
     if code in (408, 429) or 500 <= code < 600:
@@ -361,14 +624,9 @@ def _ack(req: DeliveryRequest, response: HTTPResponse) -> Disposition:
             raise OSError
         data = strict_json(body)
         match data:
-            case {"stored": stored, "duplicates": duplicates, "skipped": skips}:
-                _require(req.channel == "events" and len(data) == 3)
-                counts = skips.values() if isinstance(skips, dict) else [skips]
-                totals = stored, duplicates, *counts
-                _require(all(type(n) is int and n >= 0 for n in totals))
-                if not (stored or duplicates) and any(counts):
-                    return Disposition(did, "pending", "events_skipped")
-                return Disposition(did, "acknowledged", "events_delivered")
+            case {"stored": _, "duplicates": _, "skipped": _}:
+                _require(req.channel == "events")
+                return _events_ack(did, cast(dict[str, object], data))
             case {"skipped": True, "reason": "no_session"}:
                 _require(req.channel == "gateway" and len(data) == 2)
                 return Disposition(did, "skipped", "no_session")
@@ -404,6 +662,8 @@ def _send_prepared(request: DeliveryRequest, token: str) -> Disposition:
             "User-Agent": "sediment-delivery/1",
             "Authorization": f"Bearer {token}",
         }
+        if request.channel == "events":
+            headers["Sediment-Events-Receipt"] = "2"
         _require(time.monotonic() < deadline)
         conn.request("POST", p.path, request.body, headers)
         with conn.getresponse() as response:
@@ -634,7 +894,9 @@ def _insert_entry(db: DB, req: DeliveryRequest, now: float) -> Disposition:
     return Disposition(did, "queued", "buffered")
 
 
-def enqueue(request: DeliveryRequest, directory: Directory) -> Disposition:
+def enqueue(
+    request: DeliveryRequest, directory: Directory, *, env: Env | None = None
+) -> Disposition:
     def publish() -> Disposition:
         with _open_db(directory, create=True) as (db, _):
             with _tx(db):
@@ -650,6 +912,9 @@ def enqueue(request: DeliveryRequest, directory: Directory) -> Disposition:
     try:
         request = _validated(request)
         did = request.delivery_id
+        if _redacts(os.environ if env is None else env):
+            body = _redact_body(request.body)
+            request = _validated(replace(request, body=body))
         return _retry(publish).report()
     except _ERRORS as exc:
         return Disposition(did, "declined", _failure(exc)).report()
@@ -659,7 +924,7 @@ def deliver(request: DeliveryRequest, *, env: Env | None = None) -> Disposition:
     env = os.environ if env is None else env
     reason = None
     if directory := env.get("SEDIMENT_DELIVERY_DIR", "").strip():
-        result = enqueue(request, directory)
+        result = enqueue(request, directory, env=env)
         if result.reason not in (_UNSAFE, _BUSY, _UNAVAILABLE):
             return result
         reason = result.reason
@@ -722,7 +987,7 @@ def status(directory: Directory) -> _Status:
     return out
 
 
-_COUNTS = dict(attempted=0, acknowledged=0, skipped=0, pending=0, blocked=0)
+_COUNTS = dict(attempted=0, acknowledged=0, skipped=0, declined=0, pending=0, blocked=0)
 _EMPTY: _Summary = dict(_COUNTS, worker_busy=False, format_version=FORMAT_VERSION)
 
 
@@ -730,6 +995,10 @@ def _persist(db: DB, result: Disposition, start: float, attempts: int) -> bool:
     # Only the state change can be retried. A writer may have expired the row during HTTP.
     with _tx(db):
         now = time.time()
+        if result.reason == "events_rejected":
+            # Format 2 receipts can't name this reason. A new format would strand
+            # queued payloads, so the log alone tells the two causes apart.
+            result = replace(result, reason="invalid_record")
         if result.status not in ("pending", "blocked"):
             return _record_receipt(db, result, now, start)
         scale = min(MAX_BACKOFF_SECONDS, 2 ** min(attempts + 1, 6))

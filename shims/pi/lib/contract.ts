@@ -3,7 +3,7 @@
 // pure builders and env resolution. No I/O here; the wiring lives in
 // lib/register.ts.
 
-import { dirname } from "node:path";
+import { posix, win32 } from "node:path";
 
 // The contract scopes decisions to edit tools; reads stay out.
 export const EDIT_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
@@ -191,13 +191,21 @@ export function filePathFromArgs(args: unknown): string {
   return typeof path === "string" ? path : "";
 }
 
+const WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
 /**
- * The cwd `mark` should run in: the edited file's directory when the path is
- * absolute, else the session cwd. ACP agents edit clones beneath the
- * workspace root — the session cwd is not a git repo, so `mark` there heals
- * nothing. Any directory inside the repo works: git walks up to the repo
- * root.
+ * The cwd `mark` should run in: the directory of the edited file, resolved
+ * against the session cwd. ACP agents edit clones beneath the workspace root,
+ * where the session cwd isn't a git repo. Any directory inside the repo works,
+ * because git walks up to the repo root.
+ *
+ * The syntax of either path picks the rules, not the host, so a drive or UNC
+ * path resolves the same way everywhere. pi expands `~`, `@` and `file:` paths
+ * itself. This function doesn't, so those keep the session cwd.
  */
 export function markCwd(filePath: string, sessionCwd: string): string {
-  return filePath.startsWith("/") ? dirname(filePath) : sessionCwd;
+  if (!filePath || /^(?:[~@]|file:)/.test(filePath)) return sessionCwd;
+  const windows = WINDOWS_ROOT.test(filePath) || WINDOWS_ROOT.test(sessionCwd);
+  const path = windows ? win32 : posix;
+  return path.dirname(path.resolve(sessionCwd, filePath));
 }

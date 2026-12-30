@@ -24,6 +24,9 @@
   Gateway calls separate fleet agents from users and upstream responses from
   gateway IDs. Malformed arguments retain their wire values and counts.
   Rebuild bundles and update RLVR consumers for v9 (#599).
+- Stop removing Sediment blocks from `prepare-commit-msg` and `pre-push` hooks on
+  install and uninstall. If you still have one from before 1.0, delete it by hand
+  (#600).
 - Capture Copilot survival scores without generating decisions. Route split
   Claude and Codex tool exports to the same worker. Capture now recognizes
   shell-wrapped Codex patches across exports (#577, #599).
@@ -92,6 +95,35 @@
 
 ### Changed
 
+- Preserve edit part counts and file presence across retries. Decline conflicting
+  pi results and omit external counts across uncovered MultiEdit windows.
+  Redact repeated credentials from encoded tool results and audit redaction
+  even when a marker exceeds an edit field limit (#600).
+- Keep a buffered gateway payload when tool output holds JSON with repeated names
+  or non-finite numbers. Never replace applied or observed text with a bare
+  redaction marker. Verify deletion context at the start and end of a file (#600).
+- New senders request `retryable_skips` with `Sediment-Events-Receipt: 2`. Older
+  clients keep receiving the three-field receipt during upgrades (#600).
+- Drop a buffered events batch after one attempt when the server rejects every
+  event for good, instead of retrying it for 24 hours. Replay output counts it
+  under `declined` (#600).
+- Buffer Cursor decisions when `SEDIMENT_DELIVERY_DIR` is set (#600).
+- Set `SEDIMENT_DELIVERY_REDACT=1` to replace recognized credentials before a
+  payload reaches the sender buffer. The server records a sender's redaction marker
+  as changed content, so training declines it (#600).
+- Send `removed_text` for Claude Code, Codex and pi edits, and record an edit that
+  only removes text as a `delete`. Deletions carry up to 4 KiB of context on each
+  side. Claude Code verifies complete context against both file readings and
+  skips empty writes when the file is missing (#600).
+- Send one Rejected edit for each refused MultiEdit part, and one Edit observation
+  for each span of a pi `edit` call (#600).
+- Count external lines from file hashes read after each Claude Code edit, instead of
+  predicting the result. Run `sediment install --transcripts` again to add the
+  `PostToolUse` hook. Until then, observations have no external line counts (#600).
+- Run the pi extension on Node 22.20 and every later release. Attribute relative and
+  Windows edit paths to the edited repository (#600).
+- Accept any provider name in `sediment.repositoryProvider` and let the server
+  decide. `sediment doctor` reports an unsupported one (#600).
 - Enforce pytest quality gates for agent-written tests: enable a clean Ruff
   `PT` subset, add `scripts/check_test_quality.py`, run parallel CI shards with
   `--dist=worksteal`, move the multi-minute scoped-export case onto the serial

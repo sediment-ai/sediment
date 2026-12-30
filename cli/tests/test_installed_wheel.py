@@ -229,6 +229,8 @@ def test_installed_wheel_configures_transcript_hooks(
         f'"{sediment}" transcript snapshot --agent claude-code || true'
     )
 
+    assert settings["hooks"]["PostToolUse"] == [pre_tool_use]
+
     doctor = subprocess.run(
         [str(sediment), "doctor", str(repo)],
         env=installed_env,
@@ -238,6 +240,7 @@ def test_installed_wheel_configures_transcript_hooks(
     )
     assert "claude-code transcript hook: present" in doctor.stdout
     assert "claude-code snapshot hook: present" in doctor.stdout
+    assert "claude-code post-edit snapshot hook: present" in doctor.stdout
 
     target = repo / "app.py"
     target.write_text("retained = True\n", encoding="utf-8")

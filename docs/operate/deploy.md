@@ -238,8 +238,9 @@ In `.env`, set `ANTHROPIC_API_KEY` for `claude-*`. Keep
 administrative `LITELLM_MASTER_KEY` for model requests. Other keys can
 return `400 No connected db.`
 
-With consent to store unredacted data, set
-`SEDIMENT_DELIVERY_DIR=/data/delivery/pending` for automatic replay.
+With consent to store captured data, set
+`SEDIMENT_DELIVERY_DIR=/data/delivery/pending` for automatic replay. To replace
+recognized credentials first, set `SEDIMENT_DELIVERY_REDACT=1`.
 Leave it empty for direct delivery.
 
 Refresh [build labels](#start-the-api-and-database). The gateway waits for

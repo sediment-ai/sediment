@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -968,6 +969,55 @@ def test_delivery_install_preserves_literal_consent_and_explicit_disable(
     assert disabled.returncode == 0
     assert "best_effort" in disabled.stdout
     assert "SEDIMENT_DELIVERY_DIR" not in (home / ".sediment/env.sh").read_text()
+
+
+def test_client_only_credentials_enroll_every_buffered_hook(enrollment, tmp_path):
+    from sediment_cli import delivery
+
+    repo, home = enrollment
+    login(home)
+    config = home / ".sediment/config.json"
+    saved = json.loads(config.read_text())
+    [server] = saved["servers"].values()
+    del server["token"]
+    config.write_text(json.dumps(saved))
+    queue = tmp_path / "queue"
+    consent = {"SEDIMENT_DELIVERY_DIR": str(queue), "SEDIMENT_DELIVERY_REDACT": "1"}
+    run(repo, "install", "--transcripts", env=consent)
+    run(repo, "install", "--transcripts")  # keeps both choices
+    shell = (home / ".sediment/env.sh").read_text()
+    assert "operator-" not in shell
+    assert "export SEDIMENT_DELIVERY_REDACT=1" in shell
+
+    for key, value in (("Provider", "github"), ("Host", "github.com"), ("Id", "42")):
+        git(repo, "config", f"sediment.repository{key}", value)
+    git(repo, "config", "sediment.repo", "acme/project")
+    write = {
+        "conversation_id": "session",
+        "hook_event_name": "postToolUse",
+        "tool_name": "Write",
+        "tool_use_id": "call",
+        "cwd": str(repo),
+        "tool_input": {},
+    }
+    [hook] = json.loads((home / ".cursor/hooks.json").read_text())["hooks"][
+        "postToolUse"
+    ]
+    result = subprocess.run(
+        ["sh", "-c", hook["command"]],
+        check=True,
+        input=json.dumps(write),
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert "sediment-cursor-hook" not in result.stderr, result.stderr
+    git(repo, "commit", "--allow-empty", "-qm", "captured")
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        bodies = [json.loads(b) for (b,) in db.execute("SELECT body FROM deliveries")]
+    kinds = sorted(event["kind"] for body in bodies for event in body["events"])
+    assert kinds == ["developer_decision", "session_commit_observation"]
 
 
 def test_fleet_zipapp_runs_standalone_and_regenerates_cleanly(enrollment, tmp_path):
