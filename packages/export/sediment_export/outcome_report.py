@@ -69,6 +69,7 @@ from sediment_derive.inference_call import (
     inference_model,
     inference_observed_at,
 )
+from sediment_derive.mirror import indexed_range
 from sediment_derive.repository_context import validate_context_boundary
 from sediment_derive.repository_identity import (
     REPOSITORY_IDENTITY_SKIP_REASONS,
@@ -916,6 +917,8 @@ def derive_model_report_attribution_share(
         return RepositoryKey(push.org_id, repository_identity_of(push))
 
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=MIN_DRIFT_CASES)
+    if window is not None:
+        since_days = max(1, ceil((window[1] - window[0]).total_seconds() / 86_400))
     if since_days is None:
         current_pushes = pushes
         if pushes:
@@ -1296,7 +1299,12 @@ def _assemble_model_report(
                 if resolved.key is None:
                     continue
                 mirror = mirrors.open_repository(resolved.key)
-                if mirror is not None:
+                membership = (
+                    mirror.push_range(push, scoring.max_commits_per_push)
+                    if mirror is not None
+                    else indexed_range(push, scoring.max_commits_per_push)
+                )
+                if membership is not None:
                     window = (
                         push.captured_at
                         - timedelta(
@@ -1310,9 +1318,7 @@ def _assemble_model_report(
                             max(window[0], bounds[0]),
                             min(window[1], bounds[1] - timedelta(microseconds=1)),
                         )
-                    for sha in mirror.list_push_commits(
-                        push, scoring.max_commits_per_push
-                    ):
+                    for sha in membership.commits:
                         share_commits[CommitKey(resolved.key, sha)].add(window)
             if evidence.sources is not None and share_commits:
                 notes = snapshot.report_share_notes(

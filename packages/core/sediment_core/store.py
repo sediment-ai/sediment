@@ -3653,6 +3653,7 @@ class _FactSnapshot(_FactReadMixin):
         limit: int | None,
         *,
         captured_through: datetime | None,
+        check_only: bool = False,
     ) -> list[ReportInferenceCall]:
         """Apply qualified Session intervals before charging payload budgets."""
         _validate_bounded_fact_read(captured_through, limit, "Attribution candidate")
@@ -3691,6 +3692,7 @@ class _FactSnapshot(_FactReadMixin):
             ),
             limit,
             "Attribution candidate cohort",
+            check_only=check_only,
         )
 
     def report_missing_pushes(

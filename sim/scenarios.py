@@ -782,14 +782,18 @@ class SimWorld:
         repository = self._retarget_repository(payload)
         repository["html_url"] = "https://git.simcorp.example/simcorp-billing"
         repository["ssh_url"] = "git@git.simcorp.example:simcorp-billing.git"
+        # Keep the webhook's coverage consistent with the real pushed range.
+        commits = self.repo.git("rev-list", "--reverse", f"{before}..{after}").split()
+        payload["size"] = len(commits)
         payload["commits"] = [
             {
-                "id": after,
+                "id": sha,
                 "message": "sim push",
                 "added": [],
                 "removed": [],
                 "modified": [],
             }
+            for sha in commits[:2048]
         ]
         payload["head_commit"] = {"id": after, "message": "sim push"}
         push_id = self._fire_webhook(

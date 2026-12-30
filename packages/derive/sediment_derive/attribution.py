@@ -315,14 +315,6 @@ def derive_commit_attributions(
                 result.skipped["repository_identity_unresolved"] += 1
                 continue
             mirror = mirrors.open_repository(key)
-            if mirror is None:
-                result.skipped["push_membership_unknown"] += 1
-                result.skipped["mirror_absent"] += 1
-                logger.debug("mirror_absent", extra={"repo": repo})
-                continue
-            if not mirror.commit_exists(commit_sha):
-                result.skipped["push_membership_unknown"] += 1
-                continue
             with closing(
                 snapshot.iter_attribution_pushes(
                     org_id,
@@ -330,6 +322,27 @@ def derive_commit_attributions(
                     repository_key=repository_read_key(key),
                 )
             ) as pushes:
+                if mirror is None or not mirror.commit_exists(commit_sha):
+                    # Context can also contain CI-only lifetimes. Count only
+                    # visible Push evidence that actually needs a range proof.
+                    for push in pushes:
+                        if mirror is None:
+                            result.skipped["mirror_absent"] += 1
+                            logger.debug("mirror_absent", extra={"repo": repo})
+                        if indexed_range(
+                            push, policy.max_commits_per_push
+                        ) is None and commit_sha not in (
+                            push.before_sha,
+                            push.after_sha,
+                        ):
+                            result.skipped["push_membership_unknown"] += 1
+                            break
+                        if (
+                            push.after_sha == commit_sha
+                            or commit_sha in push.commit_shas
+                        ):
+                            break
+                    continue
                 owner = _find_commit_owner(
                     pushes,
                     mirror,

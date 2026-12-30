@@ -106,7 +106,6 @@ def test_report_selects_exact_window_and_repository_before_candidate_limit(
         postgres_store,
         mirrors,
         "alpha",
-        1,
         now=CUTOFF,
         window=(START + timedelta(minutes=3), CUTOFF),
     )

@@ -245,6 +245,7 @@ def _derive_attribution_share_result(
         store, org_id, repository_context, note_session_ids_by_commit, result.skipped
     )
     spans = set()
+    unavailable_spans = set()
     plans = []
     with _pin_mirrors(mirrors, by_repo, result.skipped) as pinned:
         if not pinned:
@@ -274,11 +275,15 @@ def _derive_attribution_share_result(
             if mirror is None:
                 result.skipped["mirror_absent"] += len(selected)
                 for push in selected:
-                    if (
-                        indexed_range(push, attribution_policy.max_commits_per_push)
-                        is None
-                    ):
+                    membership = indexed_range(
+                        push, attribution_policy.max_commits_per_push
+                    )
+                    if membership is None or membership.unknown:
                         result.skipped["push_membership_unknown"] += 1
+                    if membership is not None:
+                        for sha in membership.commits:
+                            for sid in notes.get(CommitKey(key, sha), ()):
+                                unavailable_spans.add((sid, start, upper))
                 continue
             tracker = _PushOwners()
             owners = []
@@ -297,6 +302,16 @@ def _derive_attribution_share_result(
             for sid in sessions:
                 spans.add((sid, start, upper))
             plans.append((key, mirror, start, end, upper, owners, sessions))
+        if unavailable_spans and candidate_limit is not None:
+            # Preserve the combined row/byte budget without hydrating calls
+            # for unavailable Mirrors. Only indexed, qualified Sessions count.
+            store.report_share_candidates(
+                org_id,
+                sorted(spans | unavailable_spans),
+                candidate_limit,
+                captured_through=as_of,
+                check_only=True,
+            )
         if not spans:
             return result
         calls = store.report_share_candidates(
