@@ -783,6 +783,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         mean_similarity=(0.6 + 0.4) / 2,
         provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
+        attributed_commits=2,
         ci_failures_by_workflow={WORKFLOW_CI: 1},
         explicit_rejects_by_agent_harness={"claude-code": 1},
         session_commit_observation_ids=tuple(
@@ -805,6 +806,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         mean_similarity=0.8,
         provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
+        attributed_commits=1,
         session_commit_observation_ids=(f"observation/{REPO}/{_sha('sha1')}",),
     )
 
@@ -855,15 +857,19 @@ def test_zero_attributions_yields_zero_rates_never_crashes() -> None:
     row = rows[0]
     assert row.completions == 1
     assert row.attributed_inference_calls == 0
+    # One call without a commit measures zero. No CI trial measures nothing.
     assert row.attribution_rate == 0.0
+    assert row.attribution_rate_ci == wilson_score_interval(0, 1)
+    assert row.attributed_commits == 0
     assert row.ci_linked == 0
     assert row.ci_passed == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
+    assert row.ci_pass_rate_ci is None
     assert row.explicit_accepts == 0
     assert row.explicit_rejects == 0
     assert row.ci_failures_by_workflow == {}
     assert row.explicit_rejects_by_agent_harness == {}
-    assert row.mean_similarity == 0.0
+    assert row.mean_similarity is None
 
 
 def test_no_completions_or_attributed_completions_yields_empty_report() -> None:
@@ -881,10 +887,6 @@ def test_wilson_score_interval_matches_hand_checked_reference_case() -> None:
     lower, upper = wilson_score_interval(8, 10)
     assert math.isclose(lower, 0.4901624715366419, rel_tol=1e-9)
     assert math.isclose(upper, 0.9433178485456246, rel_tol=1e-9)
-
-
-def test_wilson_score_interval_zero_trials_returns_documented_sentinel() -> None:
-    assert wilson_score_interval(0, 0) == (0.0, 0.0)
 
 
 def test_wilson_score_interval_one_hundred_percent_small_n_is_not_wald() -> None:
@@ -1042,7 +1044,7 @@ def test_ci_pass_rate_excludes_non_verdict_outcomes(result: CIResult) -> None:
 
     assert row.ci_linked == 0
     assert row.ci_passed == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
 
 
 def test_ambiguous_workflows_do_not_create_report_failures() -> None:
@@ -1220,7 +1222,7 @@ def test_attributed_completion_with_no_ci_outcomes_is_not_ci_linked() -> None:
     rows = build_model_report([completion], [attributed_completion], now=NOW)
     row = rows[0]
     assert row.ci_linked == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
 
 
 # ── CI grain: a multi-file commit's CI outcome must count once ─────────────
@@ -1482,7 +1484,7 @@ def test_all_public_model_outcome_builders_enforce_qualified_observation_boundar
 @pytest.mark.parametrize("observed", [False, True])
 def test_factual_intermediates_gate_before_grain_and_comparison(observed):
     from sediment_export.outcome_report import model_report_inputs
-    from sediment_export.significance import compare_models
+    from sediment_export.significance import compare_report_models
 
     calls = [_inference_call(name, name) for name in ("model-a", "model-b")]
     rows = [
@@ -1507,7 +1509,9 @@ def test_factual_intermediates_gate_before_grain_and_comparison(observed):
         ] * 2
         assert report.rows[1].ci_failures_by_workflow == ({"CI": 1} if observed else {})
         # These public comparisons receive already-qualified populations.
-        comparison = compare_models(*report.rows).ci_pass_rate
+        comparison = compare_report_models(
+            report, "model-a", "model-b", None
+        ).ci_pass_rate
         assert comparison.n_a == comparison.n_b == int(observed)
         results.append(report)
     assert results[0] == results[1]
@@ -1715,3 +1719,53 @@ def test_model_report_qualifies_inputs_once(monkeypatch, scoped):
     )
     qualify.assert_called_once()
     assert result.rows[0].attributed_inference_calls == 1
+
+
+def test_repeated_calls_on_shared_commits_cannot_inflate_a_comparison() -> None:
+    from sediment_export.significance import (
+        CommitOverlap,
+        InsufficientReason,
+        compare_report_models,
+    )
+
+    def report(calls_per_commit: int):
+        calls, rows = [], []
+        # Both models contribute to "shared". Each also has one commit alone.
+        for model, commits in (
+            ("model-a", ("shared", "a")),
+            ("model-b", ("shared", "b")),
+        ):
+            for commit in commits:
+                for index in range(calls_per_commit):
+                    call_id = f"{model}-{commit}-{index}"
+                    calls.append(_inference_call(call_id, model))
+                    rows.append(
+                        _attributed_completion(
+                            call_id,
+                            commit_sha=_sha(commit),
+                            ci_outcomes=[
+                                _ci_outcome(CIResult.PASSED, commit_sha=_sha(commit))
+                            ],
+                        )
+                    )
+        return build_model_report_result(calls, rows, now=NOW)
+
+    once, repeated = report(1), report(25)
+    single = compare_report_models(once, "model-a", "model-b", None)
+    inflated = compare_report_models(repeated, "model-a", "model-b", None)
+
+    assert [row.attributed_inference_calls for row in repeated.rows] == [50, 50]
+    assert [row.attributed_commits for row in repeated.rows] == [2, 2]
+    assert inflated.attributed_commits == inflated.ci_commits == CommitOverlap(2, 2, 1)
+    assert inflated.ci_pass_rate == single.ci_pass_rate
+    assert inflated.ci_pass_rate_paired == single.ci_pass_rate_paired
+    # One commit has one CI verdict, so a shared commit is always a tie.
+    assert inflated.ci_pass_rate_paired.matched_commits == 1
+    assert (
+        inflated.ci_pass_rate_paired.insufficient_reason
+        is InsufficientReason.NO_DISCORDANT_PAIRS
+    )
+    assert (
+        inflated.attribution_rate.insufficient_reason
+        is InsufficientReason.SHARED_COMMITS
+    )

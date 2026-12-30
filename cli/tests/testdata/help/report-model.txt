@@ -10,9 +10,9 @@ Options:
   --database-url TEXT        PostgreSQL URL.  [env var: SEDIMENT_DATABASE_URL]
   --mirror-path TEXT         Base directory for git mirrors.  [env var:
                              SEDIMENT_MIRROR_PATH; default: ./mirrors]
-  --compare MODEL_A MODEL_B  Compare CI pass and Attribution rates with a two-
-                             proportion z-test. A missing model yields
-                             insufficient data.
+  --compare MODEL_A MODEL_B  Compare CI pass and Attribution rates. Shared or
+                             repeated commits decline the independent test.
+                             Unavailable statistics are null with a reason.
   --since-days INTEGER       Limit calls by capture time. Defaults to all
                              history through report time, up to 50,000 calls
   -h, --help                 Show this message and exit.

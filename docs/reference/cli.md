@@ -1053,7 +1053,7 @@ Options:
 | `--org` | — | Organization ID. (environment: `SEDIMENT_ORG_ID`) **(required)** |
 | `--database-url` | — | PostgreSQL URL. (environment: `SEDIMENT_DATABASE_URL`) |
 | `--mirror-path` | `./mirrors` | Base directory for git mirrors. (environment: `SEDIMENT_MIRROR_PATH`) |
-| `--compare` | — | Compare CI pass and Attribution rates with a two-proportion z-test. A missing model yields insufficient data. |
+| `--compare` | — | Compare CI pass and Attribution rates. Shared or repeated commits decline the independent test. Unavailable statistics are null with a reason. |
 | `--since-days` | — | Limit calls by capture time. Defaults to all history through report time, up to 50,000 calls |
 
 Examples

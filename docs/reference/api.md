@@ -787,7 +787,7 @@ Status codes:
 
 ## GET /v1/reports/model-outcomes
 
-A version 1 envelope containing the explicit report scope and the canonical base model-outcome report. The route uses the deployment org and doesn't persist Derivation output.
+A version 2 envelope containing the explicit report scope and the canonical base model-outcome report. A rate or interval without trials is null, and a measured zero keeps its positive denominator. Pass `model_a` and `model_b` together to add `report.comparison`, which matches the `ModelComparison` schema and gives a reason for each unavailable test. The route uses the deployment org and doesn't persist Derivation output.
 
 **Auth:** Bearer token — `Authorization: Bearer $SEDIMENT_OPERATOR_TOKEN`. Missing or invalid credentials return 401; ingest or retrieval authority returns 403.
 
@@ -798,6 +798,8 @@ Parameters:
 | `cohort_start` | query | string | yes | format `date-time` |
 | `cohort_end` | query | string | yes | format `date-time` |
 | `as_of` | query | string | yes | format `date-time` |
+| `model_a` | query | string or null | no | minimum characters `1` |
+| `model_b` | query | string or null | no | minimum characters `1` |
 
 Status codes:
 
@@ -807,7 +809,7 @@ Status codes:
 | `401` | Missing or invalid credentials |
 | `403` | Operator authority required. |
 | `409` | The cohort, supporting Fact population, or serialized response exceeds its fixed cap. |
-| `422` | A bound is absent or invalid, or the half-open cohort exceeds 31 days. |
+| `422` | A bound is absent or invalid, the half-open cohort exceeds 31 days, or `model_a` and `model_b` aren't two different names. |
 | `503` | The bounded read worker is busy, exceeds its deadline or result limit, or cannot access PostgreSQL. |
 
 ## GET /v1/reports/accepted-work-lifecycle

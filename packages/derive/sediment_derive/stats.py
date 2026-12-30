@@ -12,7 +12,7 @@ _STANDARD_NORMAL = NormalDist()
 
 def wilson_score_interval(
     successes: int, trials: int, *, confidence: float = 0.95
-) -> tuple[float, float]:
+) -> tuple[float, float] | None:
     """Return a Wilson score interval for a binomial proportion.
 
     Formula (Wilson, 1927): with ``p = successes / trials`` and
@@ -20,8 +20,8 @@ def wilson_score_interval(
     ``center = (p + z^2 / (2n)) / (1 + z^2 / n)`` and
     ``half_width = z * sqrt((p(1-p) + z^2 / (4n)) / n) / (1 + z^2 / n)``.
     The interval is ``center +/- half_width``, clipped to ``[0.0, 1.0]`` for
-    floating-point guardrails. When ``trials == 0``, returns the documented
-    sentinel ``(0.0, 0.0)``.
+    floating-point guardrails. Returns ``None`` for zero trials: no data is not
+    a measured zero, which has a positive denominator and a real interval.
     """
     if trials < 0:
         raise ValueError("trials must be non-negative")
@@ -30,7 +30,7 @@ def wilson_score_interval(
     if not 0.0 < confidence < 1.0:
         raise ValueError("confidence must be between 0.0 and 1.0")
     if trials == 0:
-        return (0.0, 0.0)
+        return None
 
     proportion = successes / trials
     z = _STANDARD_NORMAL.inv_cdf(1 - (1 - confidence) / 2)

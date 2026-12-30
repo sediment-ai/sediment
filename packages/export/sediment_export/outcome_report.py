@@ -149,6 +149,9 @@ class ModelOutcomeReport:
     attributed completion. Compare it across models under the same conditions;
     do not interpret it as an absolute retention number.
     ``docs/agents/domain.md`` carries the comparison caveats.
+
+    A rate, its interval, and ``mean_similarity`` are ``None`` when their
+    denominator is zero. A measured zero keeps its positive denominator.
     """
 
     model: str
@@ -158,17 +161,20 @@ class ModelOutcomeReport:
     since_days: int | None
     completions: int
     attributed_inference_calls: int
-    attribution_rate: float
-    attribution_rate_ci: tuple[float, float]
+    attribution_rate: float | None
+    attribution_rate_ci: tuple[float, float] | None
     ci_linked: int
     ci_passed: int
-    ci_pass_rate: float
-    ci_pass_rate_ci: tuple[float, float]
+    ci_pass_rate: float | None
+    ci_pass_rate_ci: tuple[float, float] | None
     explicit_accepts: int
     explicit_rejects: int
-    mean_similarity: float
+    mean_similarity: float | None
     provenance: CIProvenance
     grain: CIGrain
+    # Distinct repository-qualified commits behind ``attributed_inference_calls``.
+    # ``ci_linked`` is already a unique commit count.
+    attributed_commits: int = 0
     ci_failures_by_workflow: dict[str, int] = field(default_factory=dict)
     explicit_rejects_by_agent_harness: dict[str, int] = field(default_factory=dict)
     fates: dict[str, int] = field(default_factory=dict)
@@ -179,8 +185,26 @@ class ModelOutcomeReport:
 
 
 @dataclass(frozen=True)
+class ModelCommitEvidence:
+    """Commits behind one model's rates, for checking comparison assumptions.
+
+    ``attributed_calls_without_commit`` counts calls whose commit has no
+    resolved repository identity, so their overlap is unknown.
+    """
+
+    attributed_calls_by_commit: Mapping[CommitKey, frozenset[str]] = field(
+        default_factory=dict
+    )
+    ci_passed_by_commit: Mapping[CommitKey, bool] = field(default_factory=dict)
+    attributed_calls_without_commit: int = 0
+
+
+@dataclass(frozen=True)
 class ModelOutcomeReportResult:
-    """Model rows, coverage diagnostics, and Attribution share for one cohort."""
+    """Model rows, coverage diagnostics, and Attribution share for one cohort.
+
+    ``commit_evidence`` is keyed by model and stays out of the serialized report.
+    """
 
     rows: list[ModelOutcomeReport]
     attribution_share: list[RepoAttributionShare] = field(default_factory=list)
@@ -190,6 +214,7 @@ class ModelOutcomeReportResult:
     fate_provenance: Provenance | None = None
     repository_skipped: dict[str, dict[str, int]] = field(default_factory=dict)
     ci_skipped: dict[str, dict[str, int]] = field(default_factory=dict)
+    commit_evidence: dict[str, ModelCommitEvidence] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -305,8 +330,8 @@ def _prepare_report_ci(
     return _ReportCIPopulation(result, resolutions)
 
 
-def _ratio(numerator: int, denominator: int) -> float:
-    return numerator / denominator if denominator else 0.0
+def _ratio(numerator: int, denominator: int) -> float | None:
+    return numerator / denominator if denominator else None
 
 
 def model_report_inputs(
@@ -576,7 +601,7 @@ def _model_rows(
     fate_result: FateResult | None,
     repository_context: RepositoryContext | None,
     ci_population: _ReportCIPopulation,
-) -> list[ModelOutcomeReport]:
+) -> tuple[list[ModelOutcomeReport], dict[str, ModelCommitEvidence]]:
     completions_by_model: dict[str, list[InferenceCall]] = defaultdict(list)
     models_by_id = {}
     for call in inputs.completions:
@@ -598,6 +623,7 @@ def _model_rows(
             fates_by_call[fate.org_id, fate.agent_harness, ref].append(fate)
 
     rows: list[ModelOutcomeReport] = []
+    evidence: dict[str, ModelCommitEvidence] = {}
     for model in sorted(completions_by_model):
         model_attributed_completions = attributed_completions_by_model.get(model, [])
         attribution_rows = [
@@ -623,6 +649,25 @@ def _model_rows(
         )
         ci_pass_rate = _ratio(ci_passed, ci_linked)
         ci_pass_rate_ci = wilson_score_interval(ci_passed, ci_linked)
+
+        calls_by_commit: dict[CommitKey, set[str]] = defaultdict(set)
+        calls_without_commit: set[str] = set()
+        for row in attribution_rows:
+            commit = _report_commit_key(row, repository_context)
+            if commit is None:
+                calls_without_commit.add(row.inference_call_id)
+            else:
+                calls_by_commit[commit].add(row.inference_call_id)
+        evidence[model] = ModelCommitEvidence(
+            attributed_calls_by_commit={
+                commit: frozenset(calls) for commit, calls in calls_by_commit.items()
+            },
+            ci_passed_by_commit={
+                commit: resolution.verdict == CIResult.PASSED
+                for commit, resolution in trials.items()
+            },
+            attributed_calls_without_commit=len(calls_without_commit),
+        )
 
         # Count only resolved failing workflow lineages. Earlier failed
         # attempts in a passing retry remain evidence, not report failures.
@@ -699,7 +744,7 @@ def _model_rows(
                     model_external_change_fates[label] += 1
 
         scores = [t.similarity_score for t in attribution_rows]
-        mean_similarity = sum(scores) / len(scores) if scores else 0.0
+        mean_similarity = sum(scores) / len(scores) if scores else None
 
         rows.append(
             ModelOutcomeReport(
@@ -734,6 +779,7 @@ def _model_rows(
                 mean_similarity=mean_similarity,
                 provenance=provenance,
                 grain=CIGrain.COMMIT,
+                attributed_commits=len(calls_by_commit),
                 ci_failures_by_workflow=dict(sorted(ci_failures_by_workflow.items())),
                 explicit_rejects_by_agent_harness=dict(
                     sorted(explicit_rejects_by_agent_harness.items())
@@ -745,7 +791,7 @@ def _model_rows(
                 ),
             )
         )
-    return rows
+    return rows, evidence
 
 
 def build_model_report_result(
@@ -820,7 +866,7 @@ def build_model_report_result(
         repository_context=repository_context,
         ci_population=ci_population,
     )
-    rows = _model_rows(
+    rows, commit_evidence = _model_rows(
         inputs,
         scope.cohort_days if scope else since_days,
         provenance,
@@ -831,6 +877,7 @@ def build_model_report_result(
     )
     return ModelOutcomeReportResult(
         rows=rows,
+        commit_evidence=commit_evidence,
         attribution_share=attribution_share or [],
         attribution_alerts=attribution_alerts or [],
         fate_skipped=(
@@ -1531,15 +1578,15 @@ def row_for_model(
         since_days=since_days,
         completions=0,
         attributed_inference_calls=0,
-        attribution_rate=0.0,
-        attribution_rate_ci=(0.0, 0.0),
+        attribution_rate=None,
+        attribution_rate_ci=None,
         ci_linked=0,
         ci_passed=0,
-        ci_pass_rate=0.0,
-        ci_pass_rate_ci=(0.0, 0.0),
+        ci_pass_rate=None,
+        ci_pass_rate_ci=None,
         explicit_accepts=0,
         explicit_rejects=0,
-        mean_similarity=0.0,
+        mean_similarity=None,
         provenance=provenance,
         grain=grain,
     )

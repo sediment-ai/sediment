@@ -4,6 +4,17 @@
 
 ### Breaking changes
 
+- Report unavailable statistics as `null` instead of zero. In
+  `sediment report model --json` and `GET /v1/reports/model-outcomes`, a rate
+  and its interval are `null` without trials, and `mean_similarity` is `null`
+  without attributed work. The HTTP envelope for model outcomes uses
+  `schema_version` 2. Accepted-work lifecycle stays at 1.
+  `wilson_score_interval` returns `None` for zero trials (#616).
+- Withhold the p-value and interval from a model comparison when the models
+  share commits, or when several attributed calls land on one commit. Sample
+  sizes and measured rates remain, and `insufficient_reason` says why. An
+  interval that would have zero width is also `null`. `compare_models` requires
+  the commit evidence of both models (#616).
 - Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.
@@ -104,6 +115,13 @@
 
 ### Changed
 
+- Add unique commit counts, commit overlap and an exact paired McNemar
+  comparison to `sediment report model --compare`. Pass `model_a` and `model_b`
+  to `GET /v1/reports/model-outcomes` for the same comparison. Publish
+  `ModelOutcomeReport` and `ModelComparison` schemas at v1. Compute comparisons
+  also carry `insufficient_reason`. See
+  [Read the comparison](docs/operate/measure-agent-work.md#read-the-comparison)
+  (#616).
 - Preserve edit part counts and file presence across retries. Decline conflicting
   pi results and omit external counts across uncovered MultiEdit windows.
   Redact repeated credentials from encoded tool results and audit redaction

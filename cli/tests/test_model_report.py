@@ -32,6 +32,7 @@ from sediment_derive import MirrorManager, Provenance
 from sediment_export import derive_model_report_attribution_share
 from sediment_export.outcome_report import (
     CIGrain,
+    ModelCommitEvidence,
     ModelOutcomeReport,
     ModelOutcomeReportResult,
 )
@@ -81,8 +82,8 @@ def test_model_report_table_prints_fate_counts_and_global_skips_once(capsys) -> 
         attribution_rate_ci=(1.0, 1.0),
         ci_linked=0,
         ci_passed=0,
-        ci_pass_rate=0.0,
-        ci_pass_rate_ci=(0.0, 0.0),
+        ci_pass_rate=None,
+        ci_pass_rate_ci=None,
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=1.0,
@@ -684,7 +685,8 @@ def test_compare_prints_raw_only_when_p_value_fails_bonferroni(
         grain=CIGrain.COMMIT,
     )
 
-    _common.render(asdict(compare_models(report_a, report_b)))
+    no_overlap = ModelCommitEvidence()
+    _common.render(asdict(compare_models(report_a, report_b, no_overlap, no_overlap)))
     out = capsys.readouterr().out
     assert "p_value: 0.037" in out
     assert "significant_at_alpha: True" in out
@@ -707,7 +709,55 @@ def test_compare_against_a_model_with_no_data_is_insufficient_not_a_crash(
 
     out = capsys.readouterr().out
     assert "model_b: no-such-model" in out
-    assert "insufficient_data: True" in out
+    comparison = out.split("comparison:")[-1]
+    assert "insufficient_data: True" in comparison
+    assert "insufficient_reason: no_trials" in comparison
+    assert "p_value: None" in comparison
+    # The present model keeps its measured rate. The absent one has none.
+    assert "proportion_a: 1.0" in comparison
+    assert "proportion_b: None" in comparison
+    assert "p_value: 0" not in comparison
+
+
+def test_compare_on_a_shared_commit_reports_overlap_and_withholds_inference(
+    tmp_path, postgres_store_factory, capsys
+) -> None:
+    work = _work_repo(tmp_path)
+    texts = (FIB, "def total(rows):\n    return sum(row.amount for row in rows)\n")
+    for index, text in enumerate(texts):
+        (work / f"module_{index}.py").write_text(text)
+    head = _commit(work, "add two modules")
+    remote = _make_remote(tmp_path, work)
+    database_url, store = postgres_store_factory()
+    mirror_path = str(tmp_path / "mirrors")
+    _store_push(store, MirrorManager(mirror_path), remote, head)
+    for model, text in zip(MODELS, texts, strict=True):
+        _store_inference_call(store, model, model, f"call-{model}", text)
+        _store_observed_edge(store, model, head)
+    _store_ci(store, head, CIResult.FAILED, "run/shared")
+
+    assert _report(database_url, mirror_path, "--json", *COMPARE) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    # A measured zero keeps its denominator and interval.
+    for row in payload["rows"]:
+        assert (row["ci_linked"], row["ci_pass_rate"]) == (1, 0.0)
+        assert row["ci_pass_rate_ci"][1] > 0.7
+        assert row["attributed_commits"] == 1
+    comparison = payload["comparison"]
+    overlap = {"commits_a": 1, "commits_b": 1, "shared_commits": 1}
+    assert comparison["attributed_commits"] == comparison["ci_commits"] == overlap
+    for metric in ("ci_pass_rate", "attribution_rate"):
+        assert comparison[metric]["insufficient_reason"] == "shared_commits"
+        assert comparison[metric]["p_value"] is None
+        assert comparison[metric]["ci_low"] is None
+        assert comparison[metric]["difference"] == 0.0
+        assert (comparison[metric]["n_a"], comparison[metric]["n_b"]) == (1, 1)
+    paired = comparison["ci_pass_rate_paired"]
+    assert (paired["grain"], paired["matched_commits"]) == ("commit", 1)
+    assert paired["successes_neither"] == 1
+    assert paired["insufficient_reason"] == "no_discordant_pairs"
+    assert paired["p_value"] is None
 
 
 def test_compare_without_the_flag_leaves_plain_output_unchanged(

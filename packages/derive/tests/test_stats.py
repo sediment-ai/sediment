@@ -13,7 +13,6 @@ from sediment_derive.stats import (
 
 
 def test_wilson_score_interval_reference_and_edges() -> None:
-    assert wilson_score_interval(0, 0) == (0.0, 0.0)
     low, high = wilson_score_interval(8, 10)
     assert low == pytest.approx(0.490162, abs=1e-5)
     assert high == pytest.approx(0.943319, abs=1e-5)
@@ -22,7 +21,34 @@ def test_wilson_score_interval_reference_and_edges() -> None:
     assert high_full == pytest.approx(1.0)
 
 
+def test_wilson_score_interval_has_no_estimate_without_trials() -> None:
+    assert wilson_score_interval(0, 0) is None
+
+
+@pytest.mark.parametrize(
+    ("successes", "trials", "low", "high"),
+    [
+        # scipy 1.18.1: binomtest(k, n).proportion_ci(method="wilson").
+        (0, 1, 0.0, 0.7934506856227626),
+        (0, 10, 0.0, 0.27753279986288926),
+        (1, 1, 0.20654931437723745, 1.0),
+        (10, 10, 0.7224672001371109, 1.0),
+        (1, 3, 0.06149194472039626, 0.7923403991979523),
+    ],
+)
+def test_wilson_score_interval_matches_scipy_at_boundaries_and_small_samples(
+    successes: int, trials: int, low: float, high: float
+) -> None:
+    assert wilson_score_interval(successes, trials) == pytest.approx(
+        (low, high), abs=1e-12
+    )
+
+
 def test_wilson_score_interval_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="successes"):
+        wilson_score_interval(1, 0)
+    with pytest.raises(ValueError, match="confidence"):
+        wilson_score_interval(0, 0, confidence=0.0)
     with pytest.raises(ValueError, match="trials"):
         wilson_score_interval(0, -1)
     with pytest.raises(ValueError, match="successes"):

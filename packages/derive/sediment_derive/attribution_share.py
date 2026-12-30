@@ -411,7 +411,8 @@ def _derive_attribution_share_result(
                 else:
                     unattributed_n += 1
 
-        if agent_plausible == 0:
+        share_ci = wilson_score_interval(notes_n, agent_plausible)
+        if share_ci is None:
             continue
 
         result.rows.append(
@@ -425,7 +426,7 @@ def _derive_attribution_share_result(
                 jaccard_attributed=jaccard_n,
                 unattributed=unattributed_n,
                 git_notes_share=notes_n / agent_plausible,
-                git_notes_share_ci=wilson_score_interval(notes_n, agent_plausible),
+                git_notes_share_ci=share_ci,
                 provenance=provenance,
                 repository_identity=key.identity,
             )

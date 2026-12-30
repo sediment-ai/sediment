@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from sediment_export.accepted_work_lifecycle import lifecycle_report_payload
 from sediment_core import FactStore, OrgId
@@ -26,6 +26,7 @@ from sediment_export.outcome_report import (
     generate_operational_model_report as _generate_operational_model_report,
 )
 from sediment_export.operational_scope import SUPPORTING_FACT_LIMIT
+from sediment_export.significance import compare_report_models
 
 _SUPPORTING_FACT_LIMIT = SUPPORTING_FACT_LIMIT
 
@@ -103,19 +104,24 @@ def model_report_payload(
     *,
     assembly_policy: AttributedCompletionPolicy | None = None,
     report_policy: OutcomeReportPolicy | None = None,
+    compare: tuple[str, str] | None = None,
 ) -> dict[str, object]:
-    """Return the canonical base JSON payload for one scoped model report."""
+    """Return the canonical JSON payload, with a comparison when requested."""
 
-    return base_model_report_payload(
-        _generate_operational_model_report(
-            store,
-            mirrors,
-            org_id,
-            scope,
-            assembly_policy=assembly_policy,
-            report_policy=report_policy,
-            supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
-            attribution_share_fn=derive_model_report_attribution_share,
-            hydrate_raw=False,
-        ).result
-    )
+    result = _generate_operational_model_report(
+        store,
+        mirrors,
+        org_id,
+        scope,
+        assembly_policy=assembly_policy,
+        report_policy=report_policy,
+        supporting_fact_limit=_SUPPORTING_FACT_LIMIT,
+        attribution_share_fn=derive_model_report_attribution_share,
+        hydrate_raw=False,
+    ).result
+    payload = base_model_report_payload(result)
+    if compare is not None:
+        payload["comparison"] = asdict(
+            compare_report_models(result, *compare, scope.cohort_days)
+        )
+    return payload

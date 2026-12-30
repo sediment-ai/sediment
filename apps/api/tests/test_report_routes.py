@@ -104,7 +104,7 @@ def test_empty_model_report_returns_versioned_scoped_envelope(
     assert first.status_code == 200
     assert second.content == first.content
     payload = first.json()
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert payload["scope"]["max_inference_calls"] == 50_000
     assert payload["report"]["rows"] == []
     assert payload["report"]["fate_provenance"] == {
@@ -112,6 +112,75 @@ def test_empty_model_report_returns_versioned_scoped_envelope(
         "quarantine_revision": 0,
         "policy_digest": None,
     }
+
+
+def test_model_report_comparison_separates_measured_zero_from_no_trials(
+    client, monkeypatch, tmp_path
+) -> None:
+    from sediment_api.config import settings
+    from sediment_export.outcome_report import ModelOutcomeReport
+    from sediment_export.significance import ModelComparison
+    from pydantic import TypeAdapter
+
+    monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "mirrors"))
+    store = client.app.state.fact_store
+    store.store_inference_call(_inference_call("a", model="model-a"))
+    store.store_inference_call(_inference_call("b", model="model-b"))
+
+    def report(**models: str) -> dict:
+        response = client.get(
+            "/v1/reports/model-outcomes",
+            params=_params() | models,
+            headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+        )
+        assert response.status_code == 200
+        return response.json()["report"]
+
+    assert "comparison" not in report()
+    payload = report(model_a="model-a", model_b="model-b")
+    for row in payload["rows"]:
+        assert row["attribution_rate"] == 0.0
+        assert row["attribution_rate_ci"][1] > 0.7
+        assert row["ci_linked"] == 0
+        assert row["ci_pass_rate"] is None
+        assert row["ci_pass_rate_ci"] is None
+        TypeAdapter(ModelOutcomeReport).validate_python(row)
+    comparison = payload["comparison"]
+    TypeAdapter(ModelComparison).validate_python(comparison)
+    empty = {"commits_a": 0, "commits_b": 0, "shared_commits": 0}
+    assert comparison["attributed_commits"] == comparison["ci_commits"] == empty
+    attribution = comparison["attribution_rate"]
+    assert (attribution["proportion_a"], attribution["p_value"]) == (0.0, 1.0)
+    assert attribution["insufficient_reason"] is None
+    ci = comparison["ci_pass_rate"]
+    assert ci["proportion_a"] is ci["p_value"] is ci["ci_low"] is None
+    assert ci["insufficient_reason"] == "no_trials"
+    assert ci["significant_at_alpha"] is False
+    paired = comparison["ci_pass_rate_paired"]
+    assert paired["insufficient_reason"] == "no_shared_commits"
+
+    absent = report(model_a="model-a", model_b="absent")["comparison"]
+    assert absent["attribution_rate"]["proportion_a"] == 0.0
+    assert absent["attribution_rate"]["proportion_b"] is None
+
+
+@pytest.mark.parametrize(
+    "models",
+    [
+        {"model_a": "model-a"},
+        {"model_b": "model-b"},
+        {"model_a": "same", "model_b": "same"},
+        {"model_a": "", "model_b": "model-b"},
+    ],
+)
+def test_model_report_comparison_requires_two_model_names(client, models) -> None:
+    response = client.get(
+        "/v1/reports/model-outcomes",
+        params=_params() | models,
+        headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_model_report_route_keeps_uncommitted_direct_accept(
@@ -413,7 +482,7 @@ def test_report_rejects_a_serialized_response_over_64_mib(client, monkeypatch) -
     _patch_report_service(
         monkeypatch,
         "model_report_payload",
-        lambda *args: {"rows": [{"model": "x" * 256}]},
+        lambda *args, **kwargs: {"rows": [{"model": "x" * 256}]},
     )
     monkeypatch.setattr(reports, "_MAX_REPORT_RESPONSE_BYTES", 128)
 
