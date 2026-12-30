@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import closing, contextmanager, ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
+from enum import StrEnum, auto
 from itertools import batched
 
 from sediment_core import (
@@ -75,8 +75,8 @@ _Candidate = tuple[InferenceCall, set[str]]
 
 
 class AttributionSource(StrEnum):
-    SESSION_COMMIT_OBSERVATION = "session_commit_observation"
-    TOKEN_SIMILARITY = "token_similarity"
+    SESSION_COMMIT_OBSERVATION = auto()
+    TOKEN_SIMILARITY = auto()
 
 
 @dataclass(frozen=True)

@@ -313,7 +313,7 @@ def parse_raw_diff(raw: str) -> DiffParseResult:
     if not raw:
         return result
     metadata, separator, body = raw.partition("\0\0")
-    patches = _patches(body)
+    patches = iter(_patches(body))
     fields = iter(metadata.split("\0"))
     records = []
     try:
@@ -323,15 +323,18 @@ def parse_raw_diff(raw: str) -> DiffParseResult:
             old_mode, new_mode, _, _, status = header.removeprefix(":").split()
             old = next(fields)
             new = next(fields) if status.startswith(("R", "C")) else old
-            records.append((old_mode, new_mode, status[0], old, new))
-        if len(records) != len(patches):
+            patch = next(patches)
+            # A type change has one raw record but Git emits a deletion
+            # and a creation. Consume both before declining the file.
+            if status == "T":
+                next(patches)
+            records.append((old_mode, new_mode, status[0], old, new, patch))
+        if next(patches, None) is not None:
             raise _InvalidSection()
     except (StopIteration, ValueError, IndexError):
         result.skipped["malformed_diff_section"] += 1
         return result
-    for (old_mode, new_mode, kind, old, new), patch in zip(
-        records, patches, strict=True
-    ):
+    for old_mode, new_mode, kind, old, new, patch in records:
         if (
             kind not in {"A", "M", "D", "R"}
             or any(

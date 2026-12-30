@@ -1170,10 +1170,13 @@ def test_raw_changes_keep_exact_paths_hunks_and_binary_boundaries(tmp_path):
     shared = "stable line\n" * 12
     (work / old).write_text(shared + "---before\n")
     (work / "lost.py").write_text("-removed\n")
+    (work / "link.py").write_text("previously regular\n")
     base = commit_all(work, "before")
     (work / old).rename(work / new)
     (work / new).write_text(shared + "+++after\n+more\n-minus\n")
     (work / "lost.py").unlink()
+    (work / "link.py").unlink()
+    (work / "link.py").symlink_to("plus.py")
     (work / "binary.py").write_bytes(b"ab\0cd")
     (work / "plus.py").write_text("++counter;\n")
     head = commit_all(work, "rename and delete")
@@ -1182,7 +1185,8 @@ def test_raw_changes_keep_exact_paths_hunks_and_binary_boundaries(tmp_path):
     )
     parsed = mirror.commit_changes(head)
     changes = {c.file_path: c for c in parsed.sections}
-    assert parsed.skipped == {"unsupported_diff_section": 1}
+    assert parsed.skipped == {"unsupported_diff_section": 2}
+    assert "link.py" not in changes
     assert (changes[new].old_path, changes[new].status) == (old, "R")
     assert changes[new].added_lines == "+++after\n+more\n-minus"
     assert changes[new].deleted_lines == "---before"
