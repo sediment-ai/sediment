@@ -238,8 +238,9 @@ export function register(pi: PiLike, deps: Deps): void {
 
   // Ship the session's edit observations. The transcript wire carries applied
   // text and observed file text. It reads each edited file at extraction time,
-  // so each extraction is one dated observation. A later one doesn't replace an
-  // earlier one, and derivations score the latest.
+  // so each extraction is one dated observation. `observed_at` is part of its
+  // identity: a settle reading never blocks the shutdown reading, and
+  // derivations score the latest.
   async function extractTranscript(ctx: any): Promise<void> {
     // Decision enrollment doesn't authorize sending applied or observed text.
     if (deps.env.SEDIMENT_PI_TRANSCRIPTS !== "1") return;
@@ -258,9 +259,8 @@ export function register(pi: PiLike, deps: Deps): void {
   // agent_settled
   // is the task-complete signal such a host does have.
   //
-  // Opt-in, because an interactive session settles once per agent run and
-  // keeps going. Each extraction sends every edit again as a new observation,
-  // so hosts that run a session per task set this.
+  // Opt-in for volume alone. An interactive session settles once per agent
+  // run, and each extraction sends every edit again as a new observation.
   if (deps.env.SEDIMENT_EXTRACT_ON_SETTLE) {
     pi.on("agent_settled", async (_event, ctx) => {
       try {

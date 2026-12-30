@@ -82,6 +82,15 @@ class EventSkipReason(StrEnum):
     SOURCE_EVENT_CONFLICT = "source_event_conflict"
     REPOSITORY_IDENTITY_CONFLICT = "repository_identity_conflict"
 
+    @property
+    def retryable(self) -> bool:
+        """Whether the same bytes could store on a later attempt.
+
+        Only a kind that a newer server adds can. Every other reason judges the
+        event itself. A storage failure is an HTTP error, never a skip.
+        """
+        return self is EventSkipReason.UNSUPPORTED_KIND
+
 
 def _bounded_text(value: str) -> str:
     if len(value.encode("utf-8", "replace")) > MAX_TEXT_BYTES:

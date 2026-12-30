@@ -204,7 +204,7 @@ test("mark cwd derives from the edited file, not the session cwd", async () => {
   assert.equal(stdin.cwd, "/home/agent/REPOS/sediment/docs");
 });
 
-test("mark cwd falls back to ctx.cwd when the edit path is relative or absent", async () => {
+test("mark cwd resolves a relative edit path against the session cwd", async () => {
   const pi = fakePi();
   const { calls, deps } = fakeDeps();
   register(pi as never, deps);
@@ -219,7 +219,7 @@ test("mark cwd falls back to ctx.cwd when the edit path is relative or absent", 
   const [firstCall] = calls;
   assert.ok(firstCall);
   const stdin = firstCall.args[2] as any;
-  assert.equal(stdin.cwd, "/home/agent");
+  assert.equal(stdin.cwd, "/home/agent/docs");
 });
 
 test("errored edit executions fire the stamper but post no decision", async () => {

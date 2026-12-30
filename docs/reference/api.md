@@ -296,7 +296,7 @@ Status codes:
 
 Ingest a strict versioned batch of first-party Sediment Fact events.
 
-`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. Accepts `schema_version: 1` and a bounded `events` list discriminated by `kind` (`developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`, or `session_commit_observation`). Malformed envelopes return 422; individual invalid or conflicting items fail soft and count under the closed `EventSkipReason` vocabulary without dropping valid siblings. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request.
+`{"stored": <int>, "duplicates": <int>, "skipped": {"<reason>": <int>}}`. Send `Sediment-Events-Receipt: 2` to include the `retryable_skips` count. Accepts `schema_version: 1` and a bounded `events` list discriminated by `kind` (`developer_decision`, `edit_observation`, `rejected_edit`, `retry_linkage`, or `session_commit_observation`). Malformed envelopes return 422; individual invalid or conflicting items fail soft and count under the closed `EventSkipReason` vocabulary without dropping valid siblings. Only `unsupported_kind` can be retried, because a newer server can accept the kind. Tenancy binds to `SEDIMENT_ORG_ID`, never to the request.
 
 **Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 

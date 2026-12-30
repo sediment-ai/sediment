@@ -5,8 +5,8 @@ Session or both. Capture and retrieval use separate credentials.
 
 ## Install
 
-Use pi 0.84.1+ and **Node 24.5–24.x or 22.20–22.x**. Other Node versions
-disable the extension. For hybrid TLS (`X25519MLKEM768`), use official
+Use pi 0.84.1+ and **Node 22.20 or later**. Earlier versions disable the
+extension. For hybrid TLS (`X25519MLKEM768`), use official
 Node builds or check that your distribution links OpenSSL 3.5+.
 
 Install pi separately and review its packages. Start it once to create
@@ -57,9 +57,10 @@ export SEDIMENT_PI_TRANSCRIPTS=1
 
 Only `1` enables extraction. Endpoint and token alone enable decisions.
 Any nonempty `SEDIMENT_EXTRACT_ON_SETTLE` also extracts on `agent_settled`
-when transcripts are enabled. Reserve this for one-Session-per-task hosts,
-because each extraction stores another dated snapshot of the Session's edits
-and Derivations score the latest one.
+when transcripts are enabled. Each extraction stores another dated snapshot
+of the Session's edits, so a snapshot at settle never replaces the one at
+shutdown. Derivations score the latest one. Reserve this setting for
+one-Session-per-task hosts to limit storage.
 
 ## Retrieve context from one previous Session
 
@@ -121,7 +122,8 @@ loopback addresses. Authenticated requests reject redirects.
 ### Recover delivery
 
 With consent, set `SEDIMENT_DELIVERY_DIR` for private storage of prepared
-decisions and opted-in transcripts. Supervise [`sediment delivery replay --watch`](../../docs/capture/local.md#preserve-prepared-payloads-through-outages).
+decisions and opted-in transcripts. `SEDIMENT_DELIVERY_REDACT=1` replaces
+recognized credentials first. Supervise [`sediment delivery replay --watch`](../../docs/capture/local.md#preserve-prepared-payloads-through-outages).
 Startup attempts a bounded replay once. Without storage, delivery is direct.
 
 If storage is busy, unsafe or unavailable, the helper tries direct decision
@@ -134,7 +136,7 @@ requires a matching acknowledgment even when the helper exits zero.
 
 ## Develop
 
-From `shims/pi` with Node 24.5+ on the 24.x line, run
+From `shims/pi` with Node 24, run
 
 ```sh
 npm ci

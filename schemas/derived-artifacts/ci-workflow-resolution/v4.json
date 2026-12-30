@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-artifacts/ci-workflow-resolution/v4.json",
+  "title": "WorkflowCIResolution",
+  "description": "One attempt-aware workflow resolution.",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "enum": [
+        "github_actions",
+        "jenkins",
+        "gitlab_ci",
+        "circleci",
+        "buildkite",
+        "other"
+      ],
+      "type": "string",
+      "description": "Which system this fact came from."
+    },
+    "ci_instance_host": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Host of the CI system, which can differ from the forge; null when the sender names none."
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The provider-issued pipeline-run identity."
+    },
+    "verdict_occurred_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Provider completion time for the selected binary attempt, when supplied."
+    },
+    "attestations": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "client_self_asserted",
+          "gateway",
+          "ci_integration",
+          "platform",
+          "forge_hmac"
+        ],
+        "type": "string"
+      },
+      "description": "Distinct verified sources reporting this run. Each attempt supplies at most one vote."
+    },
+    "workflow_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The provider-issued workflow definition identity, when supplied."
+    },
+    "workflow_name": {
+      "type": "string",
+      "description": "The CI workflow's display name."
+    },
+    "workflow_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The workflow definition's repo-relative path — the stable identity a display name does not give you. Null when unreported."
+    },
+    "branch": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The branch the run or commit belongs to."
+    },
+    "verdict": {
+      "anyOf": [
+        {
+          "enum": [
+            "passed",
+            "failed",
+            "error",
+            "timed_out",
+            "cancelled",
+            "skipped",
+            "neutral",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The resolved pass or failure; null means no directional verdict."
+    },
+    "reliability": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Trust in the resolved verdict, bounded to [0, 1]."
+    },
+    "suspected_flake": {
+      "type": "boolean",
+      "description": "Whether the lineage contains both passing and failing verdict attempts."
+    },
+    "source_outcome_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "Every CI outcome id that contributed to the resolution."
+    },
+    "verdict_outcome_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The final semantic pass or failure outcome id."
+    },
+    "non_verdict_outcome_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "The infrastructure, timeout, cancellation, skip, neutral, or unknown evidence."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "ci_instance_host",
+    "run_id",
+    "verdict_occurred_at",
+    "attestations",
+    "workflow_id",
+    "workflow_name",
+    "workflow_path",
+    "branch",
+    "verdict",
+    "reliability",
+    "suspected_flake",
+    "source_outcome_ids",
+    "verdict_outcome_id",
+    "non_verdict_outcome_ids"
+  ]
+}

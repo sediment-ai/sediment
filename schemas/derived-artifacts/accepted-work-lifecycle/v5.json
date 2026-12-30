@@ -730,11 +730,7 @@
               "type": "integer",
               "minimum": 0
             },
-            "ambiguous_snapshot": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "unknown_edit": {
+            "unsupported_operation": {
               "type": "integer",
               "minimum": 0
             }
@@ -1237,6 +1233,63 @@
         "policy_version"
       ]
     },
+    "CommitVerdictPolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "unanimous_only",
+            "any_failed_fails"
+          ],
+          "type": "string",
+          "description": "Require unanimous binary verdicts or let any independent failure fail the commit."
+        },
+        "policy_version": {
+          "type": "string",
+          "description": "Version of the policy that produced this artifact."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "policy_version"
+      ]
+    },
+    "CIProvenance": {
+      "type": "object",
+      "properties": {
+        "policy_version": {
+          "type": "string",
+          "description": "The derivation implementation policy version."
+        },
+        "quarantine_revision": {
+          "type": "integer",
+          "description": "The integer quarantine-log high-water mark used for the derivation."
+        },
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the fully resolved derivation policy when available."
+        },
+        "commit_verdict": {
+          "$ref": "#/$defs/CommitVerdictPolicy",
+          "description": "Versioned rule for combining binary workflow verdicts on a commit."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest",
+        "commit_verdict"
+      ]
+    },
     "LifecycleProvenance": {
       "type": "object",
       "properties": {
@@ -1257,7 +1310,7 @@
           "description": "The categorical final Fate assigned from the retention score."
         },
         "ci_resolution": {
-          "$ref": "#/$defs/Provenance",
+          "$ref": "#/$defs/CIProvenance",
           "description": "The selected attempt-aware CI resolution for this row."
         },
         "merge_retention": {

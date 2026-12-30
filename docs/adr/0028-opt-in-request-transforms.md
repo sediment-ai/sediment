@@ -20,6 +20,15 @@ price, which cost more than the cache reads it saved. The archived
 [gateway pruning design](https://github.com/sediment-ai/sediment/blob/6baedda720ad7ae8f328a1f26c50a5ff64b7dcde/docs/superpowers/archive/2026-09-28-gateway-context-pruning-design.md#e1-result-fails-its-gate)
 records the measurements.
 
+## What still changes captured content
+
+The withdrawal covers the request that a model receives. Capture can change its own
+copy afterward. The server redacts before storage
+([ADR 0032](0032-fact-clocks-attestation-and-native-json.md)), and a sender can
+redact before it buffers
+([ADR 0017](0017-sender-transport-replay.md#redaction-before-storage)). Neither one
+reaches the provider, and both leave a record that training reads.
+
 The accepted Decision body described removed packages (`contrib/erode`, the
 LiteLLM hook, and `SEDIMENT_CONTEXT_PRUNE`). That body is not binding doctrine.
 See git history before this stub, or the archived design linked above.

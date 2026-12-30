@@ -150,6 +150,12 @@ replacement. A changed message therefore can't supply a prompt key, a replay mat
 or a target. SFT, DPO, diff-SFT and RLVR decline it as `transformed_content`, and a
 Rollout starts a new segment. Redaction counts as a change.
 
+A sender can redact before it buffers
+([ADR 0017](0017-sender-transport-replay.md#redaction-before-storage)). The marker is
+the only trace. A marker in message or edit content that no earlier entry explains
+is recorded as `structured_credential`. Text that quotes the marker is declined too,
+because nothing tells the two apart.
+
 An Evidence recipe version could allow changed content. No shipped recipe does, so
 recipe versions are unchanged. A change in `raw` declines nothing.
 

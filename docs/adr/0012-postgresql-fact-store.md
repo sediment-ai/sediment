@@ -66,6 +66,19 @@ does not reinterpret an opaque provider payload as a query contract.
 already-validated provider and typed output tool-call identifiers into a physical
 lookup table. PostgreSQL indexes those scalar copies without parsing content.
 
+### CI diagnostics
+
+The snapshot streams visible CI attempt fields in batches of 256. Sort
+coordinates keep all receipts for one provider run together, including
+contradictory claims. The database computes no CI verdict. Derive folds
+one run and one commit at a time with the same rules as full resolution.
+Release disputes as soon as the cursor passes their commit, even when
+every run is disputed. A run spanning several commits can leave pending
+claims against later commits. Bound distinct keys in a run, a commit and
+the pending claims separately at the operational report limit (50,000).
+Exceeding a limit declines the report without publishing partial counts.
+A source-only report can count missing repository names directly.
+
 ### Migrations and startup
 
 [ADR 0027](0027-postgresql-without-superuser.md) amends this section.

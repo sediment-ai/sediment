@@ -36,7 +36,12 @@ be zero for the collision case. The regression test also
 checks the accepted call's PR membership and both attributed file candidates.
 
 Most growth cases add 50,001 rows with PostgreSQL `generate_series` and
-update planner statistics. These inserts exercise reads only. Unless
+update planner statistics. Refresh `repositories` statistics after loading
+the keys and before inserting Facts. With estimates from a one-row table,
+PostgreSQL can scan every repository in the tenant for each lookup.
+The regression test loads 50,001 distinct keys and measures rows examined
+for 200 inserts using `EXPLAIN ANALYZE`. It allows up to three passes over
+the keys regardless of runner speed. Unless
 otherwise specified, the rows precede the cohort by 60 days.
 
 - `ci`, `push`, `decisions` and `edits` vary one Fact population at a time.
@@ -84,7 +89,7 @@ otherwise specified, the rows precede the cohort by 60 days.
 | HTTP model and trailing CLI model | All visible call summaries in the cohort, including calls without attribution. CI counts each qualified commit once per model. | Selected call outputs for scoring. Selected Sessions' decisions, edits and commit observations through the cutoff. Historical call and tool alias witnesses precede attachment. The CLI trailing window includes the report instant. |
 | Model attribution share and alerts | Agent-plausible commits per repository, including unattributed commits. The current window ends at the evidence cutoff and spans the rounded-up cohort duration. The previous 28 days form the baseline. | Current Pushes, baseline Pushes for repositories with a current share row, and notes on listed commits from Sessions with visible calls inside the corresponding git-notes scoring window. Scoring needs organization call activity in Jaccard windows. Only Sessions named by eligible notes need the longer lookback. Both stop at the cutoff. |
 | HTTP lifecycle | Selected calls and explicit acceptances. Each progression stage, edit, Session, rework and merge panel keeps its own denominator. | Same Session evidence plus retry links. Pushes from cohort start minus grace until cohort end plus the longest scoring lookback, capped at the cutoff. Eligible merges in attributed repositories and revisions where CI membership leaves ancestry unresolved. Lock candidate bases for attribution. If selected merges or revisions require a fork, reacquire all locks in sorted order and repeat attribution before retention. |
-| Both scoped reports | CI verdicts depend on attributed repository commits. Model diagnostics count declined sources, conflicting runs and ambiguous commits globally. Lifecycle exposes global repository source losses only. | Select run namespaces from qualified commits and read every visible attempt through cutoff, including contradictory siblings. Exclude raw CI during resolution. Model assembly hydrates exact emitted Facts. PostgreSQL computes global counts. |
+| Both scoped reports | CI verdicts depend on attributed repository commits. Model diagnostics count declined sources, conflicting runs and ambiguous commits globally. Lifecycle exposes global repository source losses only. | Select run namespaces from qualified commits and read every visible attempt through cutoff, including contradictory siblings. Exclude raw CI during resolution. Model assembly hydrates exact emitted Facts. Derive counts run and commit skips over the ordered CI cursor. PostgreSQL counts missing slugs for lifecycle. |
 | Compute | Allocation capture in the cohort selects Sessions. Session timing requires their allocation history through cutoff and all visible call summaries. | No message bodies, Git or CI. The initial allocation cap uses the scope limit. Session summary filters batch 30,000 keys. Follow-up Session populations can still grow. |
 | Merge retention and CLI lifecycle without scope | Complete attribution and merge populations through the boundary. Merge retention has no cohort parameter. | Pull requests, revisions, CI and Git evidence. Explicit acceptance uses all identities and decisions, each capped at 50,000 in merge retention. |
 | Historical model and abandonment | All eligible calls and accepted Sessions, including decision-only Sessions in the historical audit. | Historical model streams acceptance for Sessions without visible calls. Full repository and CI populations remain subject to their limits. |

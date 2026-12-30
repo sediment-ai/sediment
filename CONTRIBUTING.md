@@ -122,9 +122,9 @@ case to the PR that implements it. Extend the listed tests as each change lands.
 | #596 | Replay receipt cutoffs, user conflicts, full Session exclusion and release in both insertion orders. | `packages/core/tests/test_store.py`, `packages/export/tests/test_ontology_contract.py` |
 | #597 | Scope model and tool references by Session and namespace. Decline two owners in one scope. Collapse concurrent retries, keep distinct keyless Facts, and report source conflicts. | `packages/core/tests/test_fact_identity_contract.py`, `packages/derive/tests/test_attachment.py`, `packages/export/tests/test_ontology_contract.py` |
 | #599 | Verify keyless events, forged provenance, split exports and Push coverage. | `packages/export/tests/test_ontology_contract.py`, `packages/capture/tests/test_otlp.py` |
-| #600 | Replay hook and pi deliveries with repeated references, retries and keyless observations. | `cli/tests/test_transcript.py`, `shims/pi/test/delivery.test.ts` |
+| #600 | Replay hook and pi deliveries with redelivery, repeated keyless gestures, two reading times, multi-file edits and missing deletion context. Enroll with client-only credentials. | `packages/export/tests/test_ontology_contract.py`, `cli/tests/test_transcript.py`, `cli/tests/test_pilot_enrollment.py`, `shims/pi/test/delivery.test.ts` |
 | #603 | Keep earlier snapshots stable after late delivery. Count declines for partial Push lists. | `packages/export/tests/test_repository_identity_assembly.py`, `packages/derive/tests/test_derive_attribution.py` |
-| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py` |
+| #601 | With lint passing, tests fail, cancel and pass. Only tests yield a Recovery pair, even with delayed receipts. | `packages/derive/tests/test_recovery.py`, `packages/export/tests/test_ontology_contract.py` |
 | #602, #604 | Retain file and commit relationships without duplicating call rows. Pair two calls for DPO and exclude policy denials from human labels. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_objective_evidence_recipes.py` |
 | #605 | Remove Mirrors and database access. Compare direct and offline SFT, DPO, diff-SFT, RLVR and Recovery bytes and decline counts. Reject rehashed contradictions. | `packages/export/tests/test_ontology_contract.py`, `packages/export/tests/test_bundle_consistency.py` |
 
@@ -141,6 +141,7 @@ uv run --locked ty check @scripts/ty-files.txt
 uv run python scripts/check_dead_symbols.py
 uv run python scripts/check_duplicate_functions.py
 uv run python scripts/check_ai_lint.py
+uv run python scripts/check_test_quality.py
 uv run python -m scripts.check_cli --base origin/main
 uv run python scripts/add_spdx.py --check
 uv run python scripts/check_docs.py --base origin/main
@@ -157,12 +158,18 @@ per line to [scripts/ty-files.txt](scripts/ty-files.txt). The `@` tells ty to
 read explicit paths, so a missing file fails preflight. Run the ty command
 above from the checkout root and fix any diagnostics before adding coverage.
 
+`check_test_quality.py` rejects assertion-light tests, tests that replace
+Sediment storage with `unittest.mock`, and tests that only assert a mock was
+called. Prefer the real PostgreSQL fixtures. Ruff also enables a pytest-style
+(`PT`) subset that already passes on the tree.
+
 Run the role tests on a fresh cluster. Let each command finish before
-starting the next so the serial tests have exclusive access.
+starting the next so the serial tests have exclusive access. Hosted CI uses
+`pytest -n 4 --dist=worksteal` on the parallel shards.
 
 ```bash
 uv run pytest -q -m cluster_roles
-uv run pytest -q -n 4 -m "not cluster_roles and not serial"
+uv run pytest -q -n 4 --dist=worksteal -m "not cluster_roles and not serial"
 uv run pytest -q -m serial
 ```
 

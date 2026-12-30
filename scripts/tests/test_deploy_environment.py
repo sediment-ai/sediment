@@ -395,6 +395,7 @@ def test_compose_service_boundaries(tmp_path):
         "SEDIMENT_GATEWAY_INGEST_TOKEN",
         "SEDIMENT_INGEST_URL",
         "SEDIMENT_DELIVERY_DIR",
+        "SEDIMENT_DELIVERY_REDACT",
     }
 
     for service in ("postgres", "migrate", "api", "operator"):

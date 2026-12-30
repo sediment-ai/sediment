@@ -36,7 +36,7 @@ publication and never attempts HTTP; callers explicitly select fallback.
 Buffering requires explicit consent through `SEDIMENT_DELIVERY_DIR`. It doesn't
 enable another capture channel. Transport credentials remain outside stored
 records, but gateway payload content may itself contain credentials and code
-before server-side Basic redaction. Private filesystem permissions and an
+unless the sender enables [redaction](#redaction-before-storage). Private filesystem permissions and an
 operator-controlled volume are required; no application encryption is claimed.
 The default ceilings are 256 MiB, 2,048 active entries, 8 MiB per entry, and a
 24-hour replay window. Maintenance removes expired content when it runs;
@@ -103,8 +103,58 @@ helper process proves that the receiver stored a Fact.
 defines consent, permissions, limits, retention, retry timing, credential changes,
 and worker enrollment. [Gateway deployment](../capture/team.md#configure-inference-call-capture)
 describes gateway integration. Upgrade the server before its capture clients;
-the gateway owns its delivery worker. Pi's Attribution channel remains independent of delivery. Transcript
+the gateway owns its delivery worker. Pi's Attribution channel remains independent of delivery. The Cursor hook buffers
+its decision like the other clients. Transcript
 replay uses the prepared observation instead of extracting it again.
+
+Senders request retry information on `POST /v1/events` with the header
+`Sediment-Events-Receipt: 2`. Without it the server returns only `stored`,
+`duplicates` and `skipped`, so earlier clients still clear commit markers
+and acknowledge successful deliveries. A server that predates the header
+ignores it. The optional `retryable_skips` field counts
+the skipped events that a later server could store, which today means only
+`unsupported_kind`. Every other skip is final. A storage failure is an HTTP error
+and never a skip. When a batch stores nothing, the sender acts on that count.
+
+| Receipt | Disposition |
+| --- | --- |
+| `retryable_skips` above zero, or absent on an earlier server | `pending`, `events_skipped`. Replay retries until the deadline. |
+| `retryable_skips` is zero | `declined`, `events_rejected`. The sender drops the body after one attempt. |
+
+A batch that stored or matched any event is acknowledged, so its other skips are
+final too. Decision: record a rejected delivery in the buffer as `invalid_record`.
+The receipt constraint of buffer version 2 has no other name for it, and a new
+version would strand queued payloads. The `delivery_rejected` log line names the
+skip reasons.
+
+### Redaction before storage
+
+`SEDIMENT_DELIVERY_REDACT` applies Basic redaction to a payload before the buffer
+stores it. It's off by default. It covers both channels, and leaves Session, user,
+call, model and path identities unchanged because a changed identity joins to
+nothing. A payload that isn't readable JSON is declined as `redaction_failed` and
+never stored. Direct delivery sends the original body, which the server redacts.
+
+Identity exemptions apply only at known wire locations. Tool arguments and
+results remain content even when a key matches an identity field. If a marker
+pushes context, removed text or a refused proposal past its limit, the sender
+keeps the marker alone. Affected context becomes partial. Applied and observed
+text never become a bare marker, because retention would score the edit as
+deleted. The transcript client counts that event under `record_too_large`, and
+the API skips one from any other sender as `oversized_text`.
+
+JSON inside tool output is content, so it never declines the payload. Output with
+repeated names or non-finite numbers is redacted as text and otherwise unchanged.
+If decoding still shows a credential, or the value is too deep or large to decode,
+the marker replaces that string. Credential discovery
+decodes JSON in arguments, content, output and results before replacing
+whole-line copies. The server audits markers in tool names too.
+
+`delivery.py` runs without the core package, so it restates the rules.
+`test_client_redaction_matches_core` compares the two. The server treats a redaction
+marker in message or edit content as a change that it must record
+([ADR 0032](0032-fact-clocks-attestation-and-native-json.md)). Training therefore
+declines the content whether the sender or the server redacted it.
 
 ### Acceptance boundaries
 
@@ -127,11 +177,10 @@ recovery evidence before release acceptance.
 
 Sender restart and bounded API outages become recoverable after durable enqueue.
 Local capture hosts acquire explicit storage and worker-enrollment requirements.
-The enrollment guide must state unredacted-content handling and stopped-worker
+The enrollment guide must state redaction, its limits and stopped-worker
 retention limits. A disk or host loss can still destroy pending payloads.
 
 Fact and training schemas don't change. The gateway HTTP envelope gains capture
 metadata; server upgrade precedes callback rollout. Existing Facts remain
 immutable, and the transport buffer cannot reconstruct evidence already lost.
-Native vendor telemetry, separate Cursor delivery, and forge webhooks need their
-own recovery evidence during deployment verification.
+Native vendor telemetry and forge webhooks need their own recovery evidence during deployment verification.

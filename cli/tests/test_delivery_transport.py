@@ -39,6 +39,8 @@ def server(replies):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.path == "/v1/events":
+                assert self.headers.get("Sediment-Events-Receipt") == "2"
             body = self.rfile.read(int(self.headers["Content-Length"]))
             received.append((self.path, body, self.headers.get("Authorization")))
             code, reply = replies[min(len(received) - 1, len(replies) - 1)]
@@ -1739,6 +1741,31 @@ def test_events_channel_normalizes_origin_and_events_path(
             "pending",
             "events_skipped",
         ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":0}',
+            "declined",
+            "events_rejected",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":1,"retryable_skips":0}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"unsupported_kind":1,"invalid_event":1},"retryable_skips":1}',
+            "pending",
+            "events_skipped",
+        ),
+        (
+            b'{"stored":1,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":0}',
+            "acknowledged",
+            "events_delivered",
+        ),
+        (
+            b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1},"retryable_skips":false}',
+            "pending",
+            "invalid_acknowledgment",
+        ),
         (b"{}", "pending", "invalid_acknowledgment"),
         (
             b'{"stored":true,"duplicates":0,"skipped":{}}',
@@ -2221,3 +2248,352 @@ def test_busy_dns_does_not_start_another_resolver(delivery, monkeypatch):
     )
     with delivery._DNS_LOCK:
         assert delivery.send_once(request, env=env).reason == "transport_failure"
+
+
+def test_rejected_batch_leaves_the_buffer_after_one_attempt(delivery, tmp_path, caplog):
+    queue = tmp_path / "queue"
+    body = (
+        b'{"stored":0,"duplicates":0,"skipped":{"invalid_event":1,"Bad key":1},'
+        b'"retryable_skips":0}'
+    )
+    with server([(200, body)]) as (url, received):
+        env = {"SEDIMENT_EVENTS_ENDPOINT": url, "SEDIMENT_INGEST_TOKEN": "token"}
+        secret = b'{"schema_version":1,"events":["rejected-content"]}'
+        request = delivery.prepare_request("events", url, secret)
+        assert delivery.enqueue(request, queue).status == "queued"
+        first = delivery.replay(queue, env=env)
+        second = delivery.replay(queue, env=env)
+    assert (first["attempted"], first["declined"], first["pending"]) == (1, 1, 0)
+    assert second["attempted"] == 0
+    assert len(received) == 1
+    status = delivery.status(queue)
+    assert (status["pending"], status["receipts"]) == (0, {"invalid_record": 1})
+    assert "skipped=invalid_event" in caplog.text
+    assert "Bad key" not in caplog.text
+    assert secret not in b"".join(p.read_bytes() for p in queue.iterdir())
+
+
+_FAKE_KEY = "sk-" + "a1b2c3d4" * 3
+_REDACTION_CASES = [
+    f"Authorization: Bearer {_FAKE_KEY}",
+    "authorization = bearer abcdefghijklmnop1234==",
+    "Bearer abcdefghijklmnop1234 tail",
+    "Bearer short",
+    f"key {_FAKE_KEY}, next",
+    f"x{_FAKE_KEY}",
+    'OPENAI_API_KEY="hunter2hunter2"',
+    "api-key: abcdefghijklmnop",
+    "my_api_key='abc",
+    "--api-key=abcdefghijklmnop1234",
+    '{"api_key": "a\\"b\\\\", "other": "kept"}',
+    '{"X-Api-Key": "unterminated',
+    "{'proxy-authorization': 'anything at all'}\nnext",
+    '{"apikey": "", "keyboard": "kept"}',
+    "[REDACTED_CREDENTIAL]",
+    "api_key='[REDACTED_CREDENTIAL]'",
+    "caf\u00e9 \u2028 plain",
+]
+
+
+def test_client_redaction_matches_core(delivery):
+    # The hook archive can't import core, so it restates these rules.
+    from collections import Counter
+
+    from sediment_core import redaction
+
+    assert delivery._MARKER == redaction.REDACTION_MARKER
+    assert delivery._PLACEHOLDERS == redaction._PLACEHOLDER_CREDENTIALS
+    names = "authorization Proxy-Authorization x_api_key api-key apikey MY_API_KEY key"
+    for name in [*names.split(), "api_key_id", "my\n_api_key", "authorization_x"]:
+        matched = bool(delivery._CREDENTIAL_KEY.fullmatch(name))
+        assert matched == redaction._credential_key(name), name
+    changed = 0
+    for text in _REDACTION_CASES:
+        clean = delivery._redact_text(text, set())
+        assert clean == redaction._redact_text(text, Counter()), text
+        assert delivery._redact_text(clean, set()) == clean
+        changed += clean != text
+    assert changed > 8
+
+
+def test_client_redaction_cleans_the_stored_body_and_keeps_identities(
+    delivery, tmp_path, monkeypatch
+):
+    secret, identity = "correct-horse-battery", f"session-{_FAKE_KEY}"
+    payload = {
+        "provider": "litellm",
+        "session_id": identity,
+        "payload": {
+            "metadata": {"user_api_key": secret, "end_user": _FAKE_KEY},
+            "messages": [
+                {"role": "user", "content": f"line\n{secret}\n\u00e9 {_FAKE_KEY}"},
+                {"arguments": json.dumps({"api_key": "tool-call-credential"})},
+                {"role": "tool", "content": "tool-call-credential"},
+            ],
+            "score": 1.5,
+        },
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    for setting, redacted in (("", False), ("0", False), ("1", True)):
+        monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", setting)
+        queue = tmp_path / f"queue-{setting}"
+        assert delivery.enqueue(request, queue).reason == "buffered"
+        assert delivery.enqueue(request, queue).reason == "already_buffered"
+        with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+            [(stored,)] = db.execute("SELECT body FROM deliveries")
+        if not redacted:
+            assert stored == body
+            continue
+        on_disk = b"".join(p.read_bytes() for p in queue.iterdir())
+        assert secret.encode() not in on_disk
+        assert b"tool-call-credential" not in on_disk
+        result = json.loads(stored)
+        assert result["session_id"] == identity
+        assert result["payload"]["metadata"]["end_user"] == _FAKE_KEY
+        marker = delivery._MARKER
+        content = result["payload"]["messages"][0]["content"]
+        assert content == f"line\n{marker}\n\u00e9 {marker}"
+        assert result["payload"]["score"] == 1.5
+
+
+def test_client_redaction_never_stores_a_body_it_cannot_read(
+    delivery, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SEDIMENT_DELIVERY_REDACT", "1")
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", b"{not json")
+    result = delivery.deliver(
+        request,
+        env={"SEDIMENT_DELIVERY_DIR": str(tmp_path / "q"), **os.environ},
+    )
+    assert (result.status, result.reason) == ("declined", "redaction_failed")
+    assert not (tmp_path / "q").exists()
+    clean = b'{"schema_version": 1,  "events": []}'
+    request = delivery.prepare_request("events", "http://127.0.0.1:9", clean)
+    assert delivery._redact_body(request.body) is request.body
+
+
+def test_buffer_redacts_nested_data_named_like_identities(delivery, tmp_path):
+    secret = "synthetic-tool-value"
+    identity = "call-" + _FAKE_KEY
+    args = dict.fromkeys(("id", "model", "session_id", "file_path"), "Bearer " + secret)
+    encoded = json.dumps({"api_key": secret}).replace("api_key", r"api\u005fkey")
+    calls = [
+        {
+            "id": identity,
+            "type": "function",
+            "function": {"name": "example", "arguments": value},
+        }
+        for value in (args, encoded)
+    ]
+    body = json.dumps(
+        {
+            "provider": "litellm",
+            "payload": {"messages": [{"role": "assistant", "tool_calls": calls}]},
+        }
+    ).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    assert (
+        delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"}).status
+        == "queued"
+    )
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+        assert secret.encode() not in b"".join(
+            path.read_bytes() for path in queue.iterdir()
+        )
+    first, second = json.loads(stored)["payload"]["messages"][0]["tool_calls"]
+    assert first["id"] == second["id"] == identity
+    assert set(first["function"]["arguments"].values()) == {
+        "Bearer " + delivery._MARKER
+    }
+    assert json.loads(second["function"]["arguments"]) == {"api_key": delivery._MARKER}
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "context_before",
+        "context_after",
+        "removed_text",
+        "proposed",
+    ],
+)
+def test_redaction_expansion_preserves_bounded_evidence(delivery, field):
+    from sediment_capture import validate_native_events
+
+    event = dict(
+        kind="edit_observation",
+        session_id="s",
+        agent_harness="claude-code",
+        file_path="file.py",
+        tool_name="Edit",
+        operation="replace",
+        call_ref_kind="tool_call",
+        call_ref_id="c",
+        occurred_at="2026-07-24T01:00:00Z",
+        context_before="a",
+        context_after="b",
+        context_coverage="complete",
+        removed_text="old",
+    )
+    if field == "proposed":
+        event["kind"] = "rejected_edit"
+    else:
+        event.update(applied_text="new", observed_file_text="new")
+    limit = 4096 if field.startswith("context") else 256 * 1024
+    suffix = "\napi_key=abcdefgh12345678"
+    event[field] = "x" * (limit - len(suffix)) + suffix
+    assert not validate_native_events([event], org_id="acme").skips
+    body = json.dumps({"schema_version": 1, "events": [event]}).encode()
+    clean = delivery._redact_body(body)
+    assert suffix.encode() not in clean
+    [bounded] = json.loads(clean)["events"]
+    assert not validate_native_events([bounded], org_id="acme").skips
+    from sediment_core import redact_fact
+
+    assert bounded[field] == delivery._MARKER
+    if field.startswith("context"):
+        assert bounded["context_coverage"] == "partial"
+    parsed = validate_native_events([bounded], org_id="acme")
+    [item] = parsed.edit_observations or parsed.rejected_edits
+    stored, _ = redact_fact(item)
+    assert [entry.location for entry in stored.ingest_transformations] == [f"/{field}"]
+
+
+def test_gateway_result_content_is_data_even_when_it_has_an_id(delivery):
+    identity = "call-" + _FAKE_KEY
+    content = {"type": "tool_call", "id": "Bearer " + "synthetic-tool-value"}
+    messages = [
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": identity, "input": content}],
+        },
+        {"role": "tool", "tool_call_id": identity, "content": content},
+        {"role": "tool", "tool_call_id": identity, "content": json.dumps(content)},
+    ]
+    body = json.dumps(
+        {"provider": "litellm", "payload": {"messages": messages}}
+    ).encode()
+    result = delivery._redact_body(body)
+    assert b"synthetic-tool-value" not in result
+    call, structured, encoded = json.loads(result)["payload"]["messages"]
+    assert (
+        call["content"][0]["id"]
+        == structured["tool_call_id"]
+        == encoded["tool_call_id"]
+        == identity
+    )
+    assert (
+        structured["content"]
+        == json.loads(encoded["content"])
+        == {"type": "tool_call", "id": "Bearer " + delivery._MARKER}
+    )
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_tool_result_credentials_propagate_before_buffering(
+    delivery, tmp_path, encoded
+):
+    from sediment_capture.gateway import LiteLLMAdapter
+    from sediment_core import redact_fact
+
+    secret = "synthetic-tool-value"
+    result = [{"api_key": secret}]
+    content = json.dumps(result) if encoded else result
+    payload = {
+        "model": "test",
+        "messages": [{"role": "tool", "tool_call_id": "t", "content": content}],
+        "response": {
+            "choices": [{"message": {"role": "assistant", "content": secret}}]
+        },
+    }
+    body = json.dumps({"provider": "litellm", "payload": payload}).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    assert (
+        delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"}).status
+        == "queued"
+    )
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+        assert all(secret.encode() not in path.read_bytes() for path in queue.iterdir())
+    for raw in (body, stored):
+        call = LiteLLMAdapter().normalize(
+            json.loads(raw)["payload"], session_id="s", user_id=None, org_id="acme"
+        )
+        fact, _ = redact_fact(call)
+        assert secret not in fact.model_dump_json()
+        assert fact.output_messages[0].parts[0].content == delivery._MARKER
+
+
+def test_buffered_tool_name_cannot_supply_a_trainer_target(delivery):
+    from sediment_capture.gateway import LiteLLMAdapter
+    from sediment_core import redact_fact
+    from sediment_export.trainer import TrainerMappingError, map_inference_call
+
+    tool = {
+        "id": "t",
+        "type": "function",
+        "function": {"name": _FAKE_KEY, "arguments": "{}"},
+    }
+    message = {"role": "assistant", "tool_calls": [tool]}
+    payload = {
+        "model": "test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "response": {"choices": [{"message": message}]},
+    }
+    body = delivery._redact_body(json.dumps({"payload": payload}).encode())
+    call = LiteLLMAdapter().normalize(
+        json.loads(body)["payload"], session_id="s", user_id=None, org_id="acme"
+    )
+    fact, _ = redact_fact(call)
+    assert fact.output_messages[0].parts[0].name == delivery._MARKER
+    assert [t.location for t in fact.ingest_transformations] == [
+        "/output_messages/0/parts/0/name"
+    ]
+    assert redact_fact(fact)[0] == fact
+    with pytest.raises(TrainerMappingError, match="transformed_content"):
+        map_inference_call(fact)
+
+
+@pytest.mark.parametrize(
+    ("template", "redacted"),
+    [
+        ('{"a": 1, "a": %s}', None),
+        ('{"loss": NaN, "a": %s}', None),
+        ("[1e999, %s]", None),
+        ('{"loss": NaN, "api_key": %s}', '{"loss": NaN, "api_key": "MARK"}'),
+        (
+            '{"api_key": %s, "api_key": "x"}',
+            '{"api_key": "MARK", "api_key": "MARK"}',
+        ),
+        # Only decoding shows this name, and the text can't be encoded again.
+        (r'{"loss": NaN, "api\u005fkey": %s}', "MARK"),
+        ("[" * 100_000 + "%s", "MARK"),
+        ('{"n": ' + "9" * 5000 + ', "a": %s}', "MARK"),
+        ('{"api_key": %s', '{"api_key": "MARK"'),
+    ],
+)
+def test_unusual_json_in_tool_output_never_costs_the_payload(
+    delivery, tmp_path, template, redacted
+):
+    secret = "synthetic-tool-value"
+    content = template % json.dumps(secret)
+    messages = [{"role": "tool", "tool_call_id": "t", "content": content}]
+    body = json.dumps(
+        {"provider": "litellm", "payload": {"messages": messages}}
+    ).encode()
+    request = delivery.prepare_request("gateway", "http://127.0.0.1:9", body)
+    queue = tmp_path / "queue"
+    result = delivery.enqueue(request, queue, env={"SEDIMENT_DELIVERY_REDACT": "1"})
+    assert (result.status, result.reason) == ("queued", "buffered")
+    with sqlite3.connect(queue / delivery.DB_FILENAME) as db:
+        [(stored,)] = db.execute("SELECT body FROM deliveries")
+    if redacted is None:
+        assert stored == body
+        return
+    assert secret.encode() not in stored
+    [message] = json.loads(stored)["payload"]["messages"]
+    assert message["content"] == redacted.replace("MARK", delivery._MARKER)

@@ -4,20 +4,38 @@
 
 ### Breaking changes
 
-- Rebuild training bundles from Facts for bundle v10. The manifest records
+- Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.
   Partial and vendor scores carry their own source label and can only lower
   label confidence. Edit retention schema v2 and Attributed completion schema
-  v9 add `partial_edit_observation` (#613).
-- Lifecycle report v5 counts conflicting snapshots and unknown edits. Fate
+  v10 add `partial_edit_observation` (#613).
+- Lifecycle report v6 counts conflicting snapshots and unknown edits. Fate
   Policy v4 requires proof of file presence for empty writes. Multipart
   scores require all parts from one visible reading (#613).
+- Re-export Recovery rows (v5), RLVR tasks (v7), RLVR rollouts (v10), and
+  derived bundles (v10). Attributed completions (schema v9) and Rollouts
+  (schema v10) retain CI disputes through replay. Both derivations use
+  Policy v7. Derived
+  artifact contracts advance to `CIResolution` v5, `WorkflowCIResolution` v4
+  (renamed from `CIWorkflowResolution`), `RecoverySample` v5 (adds `provider`,
+  `ci_instance_host`, and `workflow_id`), and `accepted-work-lifecycle` v5
+  (workflow strata use JSON arrays and exclude name-only workflows). CI
+  Provenance includes the commit verdict Policy. Recovery follows Git ancestry
+  per workflow even when sibling checks disagree, replacing `same_commit` with
+  `workflow_conflict` and `source_time_conflict`. Mixed
+  verdicts still leave the commit unresolved by default. `FactStore.report_ci_counts`
+  is removed in favor of `sediment_derive.ci_resolution.report_ci_counts`, and
+  `CIResolutionResult.skipped` is now a read-only `dict` over disjoint unit
+  counters. No migration is needed for this change (#601).
 
 - Start with a fresh PostgreSQL 17 database for `0022_capture_evidence`.
   Gateway calls separate fleet agents from users and upstream responses from
   gateway IDs. Malformed arguments retain their wire values and counts.
   Rebuild bundles and update RLVR consumers for v9 (#599).
+- Stop removing Sediment blocks from `prepare-commit-msg` and `pre-push` hooks on
+  install and uninstall. If you still have one from before 1.0, delete it by hand
+  (#600).
 - Capture Copilot survival scores without generating decisions. Route split
   Claude and Codex tool exports to the same worker. Capture now recognizes
   shell-wrapped Codex patches across exports (#577, #599).
@@ -86,6 +104,40 @@
 
 ### Changed
 
+- Preserve edit part counts and file presence across retries. Decline conflicting
+  pi results and omit external counts across uncovered MultiEdit windows.
+  Redact repeated credentials from encoded tool results and audit redaction
+  even when a marker exceeds an edit field limit (#600).
+- Keep a buffered gateway payload when tool output holds JSON with repeated names
+  or non-finite numbers. Never replace applied or observed text with a bare
+  redaction marker. Verify deletion context at the start and end of a file (#600).
+- New senders request `retryable_skips` with `Sediment-Events-Receipt: 2`. Older
+  clients keep receiving the three-field receipt during upgrades (#600).
+- Drop a buffered events batch after one attempt when the server rejects every
+  event for good, instead of retrying it for 24 hours. Replay output counts it
+  under `declined` (#600).
+- Buffer Cursor decisions when `SEDIMENT_DELIVERY_DIR` is set (#600).
+- Set `SEDIMENT_DELIVERY_REDACT=1` to replace recognized credentials before a
+  payload reaches the sender buffer. The server records a sender's redaction marker
+  as changed content, so training declines it (#600).
+- Send `removed_text` for Claude Code, Codex and pi edits, and record an edit that
+  only removes text as a `delete`. Deletions carry up to 4 KiB of context on each
+  side. Claude Code verifies complete context against both file readings and
+  skips empty writes when the file is missing (#600).
+- Send one Rejected edit for each refused MultiEdit part, and one Edit observation
+  for each span of a pi `edit` call (#600).
+- Count external lines from file hashes read after each Claude Code edit, instead of
+  predicting the result. Run `sediment install --transcripts` again to add the
+  `PostToolUse` hook. Until then, observations have no external line counts (#600).
+- Run the pi extension on Node 22.20 and every later release. Attribute relative and
+  Windows edit paths to the edited repository (#600).
+- Accept any provider name in `sediment.repositoryProvider` and let the server
+  decide. `sediment doctor` reports an unsupported one (#600).
+- Enforce pytest quality gates for agent-written tests: enable a clean Ruff
+  `PT` subset, add `scripts/check_test_quality.py`, run parallel CI shards with
+  `--dist=worksteal`, move the multi-minute scoped-export case onto the serial
+  shard, and select only changed `test_*.py` modules on narrow pull requests
+  while keeping the full matrix on main (#639).
 - Deduplicate client Facts by the producer's event ID, then by the fields that
   name one occurrence. Keep every other Fact. A reused event ID with different
   content counts as `source_event_conflict`

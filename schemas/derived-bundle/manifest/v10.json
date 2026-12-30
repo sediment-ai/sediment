@@ -302,17 +302,12 @@
           "description": "The attribution derivation implementation version."
         },
         "attributed_completion": {
-          "const": "8",
+          "const": "7",
           "type": "string",
           "description": "The attributed-completion assembly implementation version."
         },
-        "edit_retention": {
-          "const": "3",
-          "type": "string",
-          "description": "The edit retention scorer implementation version."
-        },
         "rollout": {
-          "const": "6",
+          "const": "7",
           "type": "string",
           "description": "The rollout derivation implementation version."
         },
@@ -327,7 +322,6 @@
         "abandonment",
         "attribution",
         "attributed_completion",
-        "edit_retention",
         "rollout",
         "repository_identity"
       ]

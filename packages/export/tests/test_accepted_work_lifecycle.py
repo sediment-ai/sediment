@@ -91,11 +91,17 @@ def test_call_ci_verdict_is_conservative_across_attributed_commits() -> None:
         )
         == "ambiguous"
     )
+    assert (
+        lifecycle._call_ci_status(
+            {first}, {first}, set(), {first: resolution(CIResult.FAILED, workflows)}
+        )
+        == "failed"
+    )
 
 
 def test_lifecycle_schema_excludes_captured_content() -> None:
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     serialized = json.dumps(schema, sort_keys=True)
     for forbidden in (
@@ -126,7 +132,7 @@ def test_empty_fact_snapshot_produces_a_complete_zero_report(
     assert all(component.rate is None for component in report.rework)
 
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
 
@@ -153,9 +159,9 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
             assert not commits and as_of == scope.as_of and limit == 50_000
             return []
 
-        def report_ci_counts(self, org_id, as_of, *, sources_only):
-            assert sources_only and as_of == scope.as_of
-            return {}
+        def count_unnamed_ci_outcomes(self, org_id, as_of):
+            assert as_of == scope.as_of
+            return 0
 
         def __getattr__(self, name):
             if not name.startswith("read_"):
@@ -359,7 +365,7 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         postgres_store, MirrorManager(tmp_path / "mirrors"), "acme"
     )
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     validator = Draft202012Validator(schema)
     valid = lifecycle.lifecycle_report_payload(report)
@@ -610,11 +616,17 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
     def workflow(verdict, name):
         return SimpleNamespace(
             provider=CIProvider.GITHUB_ACTIONS,
+            branch="main",
+            ci_instance_host=None,
             workflow_id=name,
             workflow_path=f".github/{name}.yml",
             workflow_name=name,
             verdict=verdict,
         )
+
+    from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
+
+    ci_provenance = CIProvenance("4", 0, commit_verdict=CommitVerdictPolicy())
 
     resolutions = [
         SimpleNamespace(
@@ -624,7 +636,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             commit_sha=commits[stage],
             verdict=verdict,
             workflow_resolutions=(workflow(verdict, name),),
-            provenance=Provenance("1", 0),
+            provenance=ci_provenance,
         )
         for stage, verdict, name in (
             ("non-verdict", None, "checks"),
@@ -640,7 +652,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             commit_sha="f" * 40,
             verdict=CIResult.PASSED,
             workflow_resolutions=(workflow(CIResult.PASSED, "lint"),),
-            provenance=Provenance("1", 0),
+            provenance=ci_provenance,
         )
     )
     ci_outcomes = [
@@ -773,7 +785,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
         "derive_ci_resolution_result",
         lambda *a, **k: SimpleNamespace(
             resolutions=list(reversed(resolutions)),
-            skipped=Counter(),
+            outcome_skips=Counter(),
             conflicting_commit_keys=frozenset(),
         ),
     )
@@ -884,7 +896,7 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
     assert generate_accepted_work_lifecycle_report(first, mirrors, "acme") == report
     assert generate_accepted_work_lifecycle_report(shuffled, mirrors, "acme") == report
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
 

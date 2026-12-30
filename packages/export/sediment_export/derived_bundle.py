@@ -114,7 +114,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 10
+_BUNDLE_SCHEMA_VERSION = 11
 _IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -302,7 +302,7 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[10]
+    bundle_schema_version: Literal[11]
     record_encoding: Literal["sediment-record-json-v1"]
     identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]
@@ -1700,7 +1700,7 @@ class _BundleConsistencyState:
     call_content_bytes: dict[str, int]
     facts: dict[tuple[type, str], bytes] = field(default_factory=dict)
     carried_outcomes: dict[str, CIOutcome] = field(default_factory=dict)
-    attempts_by_commit: dict[CommitKey, set[str]] = field(default_factory=dict)
+    attempts_by_commit: dict[CommitKey, dict[str, bool]] = field(default_factory=dict)
     artifacts: dict[tuple[object, ...], bytes] = field(default_factory=dict)
     retention_claims: dict[str, bytes | None] = field(default_factory=dict)
     all_decisions: dict[str, DeveloperDecision] = field(default_factory=dict)
@@ -1788,7 +1788,14 @@ class _BundleConsistencyState:
             self.all_decisions[decision.decision_id] = decision.model_copy(
                 update={"raw": {}}
             )
-        attempts: dict[CommitKey, set[str]] = {key: set() for key in commits}
+        disputed = set(row.disputed_ci_outcome_ids)
+        if tuple(
+            sorted(disputed)
+        ) != row.disputed_ci_outcome_ids or not disputed.issubset(
+            outcome.outcome_id for outcome in outcomes
+        ):
+            raise BundleValidationError(f"{identity}: invalid disputed CI outcome IDs")
+        attempts: dict[CommitKey, dict[str, bool]] = {key: {} for key in commits}
         for outcome in outcomes:
             repo_key = self.context.resolve_fact(outcome).key
             if (
@@ -1806,7 +1813,7 @@ class _BundleConsistencyState:
             key = CommitKey(repo_key, outcome.commit_sha)
             if outcome.outcome_id in attempts[key]:
                 raise BundleValidationError(f"{identity}: duplicate CI attempt")
-            attempts[key].add(outcome.outcome_id)
+            attempts[key][outcome.outcome_id] = outcome.outcome_id in disputed
         for key, ids in attempts.items():
             if self.attempts_by_commit.setdefault(key, ids) != ids:
                 raise BundleValidationError(

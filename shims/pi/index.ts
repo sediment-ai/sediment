@@ -71,10 +71,13 @@ async function post(
     const validSkipped = (v: unknown): boolean =>
       Boolean(v) && typeof v === "object" && !Array.isArray(v) &&
       Object.values(v as Record<string, unknown>).every(isNonNegInt);
+    // A server from before retryable_skips omits it.
+    const { retryable_skips: retryable = 0, ...counts } = acknowledgment ?? {};
     if (
       !acknowledgment || Array.isArray(acknowledgment) ||
       typeof acknowledgment !== "object" ||
-      Object.keys(acknowledgment).sort().join(",") !== "duplicates,skipped,stored" ||
+      Object.keys(counts).sort().join(",") !== "duplicates,skipped,stored" ||
+      !isNonNegInt(retryable) ||
       !isNonNegInt(acknowledgment.stored) ||
       !isNonNegInt(acknowledgment.duplicates) ||
       !validSkipped(acknowledgment.skipped)
@@ -151,15 +154,9 @@ function resolveScripts(): Deps["scripts"] {
 }
 
 export default function (pi: PiLike & Parameters<typeof registerRetrieval>[0]) {
-  const version = /^(22|24)\.(\d+)\.\d+$/.exec(process.versions.node);
-  if (
-    !version ||
-    (version[1] === "22" && Number(version[2]) < 20) ||
-    (version[1] === "24" && Number(version[2]) < 5)
-  ) {
-    console.error(
-      "sediment-pi: unsupported Node runtime; use Node 24.5+ or Node 22.20+",
-    );
+  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+  if (!(major > 22 || (major === 22 && minor >= 20))) {
+    console.error("sediment-pi: unsupported Node runtime; use Node 22.20 or later");
     return;
   }
   registerRetrieval(pi, process.env);

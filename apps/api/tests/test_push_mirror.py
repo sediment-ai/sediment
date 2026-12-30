@@ -692,7 +692,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
     assert {
         row.provenance.policy_version for row in captured.attributed_completions
     } == {"8"}
-    assert captured.rollouts[0].provenance.policy_version == "6"
+    assert captured.rollouts[0].provenance.policy_version == "7"
 
     populations = [captured]
     engine = create_engine(postgres_database_factory())
@@ -852,7 +852,7 @@ def test_captured_pipeline_conformance_preserves_sources_and_training(
             assert model.ci_linked == model.ci_passed == int(observed), case
             assert model.session_commit_unobserved == int(not observed), case
             assert model.explicit_accepts == 1
-            assert model.provenance.policy_version == "5"
+            assert model.provenance.policy_version == "6"
             # Version 1 training still accepts inferred recipe evidence. A
             # bundle built over all history legitimately includes late Facts.
             evidence = build_derived_bundle(population, mirrors, settings.org_id)

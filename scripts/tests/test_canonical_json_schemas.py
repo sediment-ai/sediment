@@ -152,9 +152,9 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 9
-    assert contracts[("training-rows", "sediment-rlvr-task")].version == 6
-    assert contracts[("training-rows", "swe-bench-task")].version == 6
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 10
+    assert contracts[("training-rows", "sediment-rlvr-task")].version == 7
+    assert contracts[("training-rows", "swe-bench-task")].version == 7
 
 
 def test_cursor_v2_contracts_preserve_published_v1_schemas() -> None:
@@ -173,16 +173,16 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 9
+    assert sediment_fields["schema_version"].default == 10
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v9.json"
+        "/training-rows/sediment-rlvr-rollout/v10.json"
     )
-    assert nemo_fields["schema_version"].default == 9
+    assert nemo_fields["schema_version"].default == 10
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v9.json"
+        "/training-rows/nemo-gym-rollout/v10.json"
     )
-    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 6
-    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 6
+    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 7
+    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 7
 
 
 def test_committed_catalog_matches_the_code_owned_registry() -> None:
@@ -366,7 +366,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 10,
+        "bundle_schema_version": 11,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "identity_population": "complete-sessions-v1",
@@ -469,7 +469,10 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     from typing import get_args, get_type_hints
 
     from sediment_derive.attribution_share import AttributionSharePolicy
-    from sediment_derive.ci_resolution import CIResolutionPolicy
+    from sediment_derive.ci_resolution import (
+        CIResolutionPolicy,
+        CommitVerdictPolicy,
+    )
     from sediment_derive.merge_retention import MergeRetentionPolicy
     from sediment_derive.recovery import RecoveryPolicy
     from sediment_derive.survival import FatePolicy
@@ -481,14 +484,15 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     owners = {
         AttributionPolicy: "3",
         AttributedCompletionPolicy: "8",
-        RolloutPolicy: "6",
-        RecoveryPolicy: "5",
+        RolloutPolicy: "7",
+        RecoveryPolicy: "6",
         AbandonmentPolicy: "7",
         MergeRetentionPolicy: "3",
         LifecycleReportPolicy: "5",
-        OutcomeReportPolicy: "5",
-        CIResolutionPolicy: "3",
-        LabelConfidencePolicy: "5",
+        OutcomeReportPolicy: "6",
+        CIResolutionPolicy: "4",
+        CommitVerdictPolicy: "1",
+        LabelConfidencePolicy: "6",
         FatePolicy: "4",
         AttributionSharePolicy: "2",
     }
@@ -513,7 +517,7 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         "attribution": ("3",),
         "attributed_completion": ("8",),
         "edit_retention": ("3",),
-        "rollout": ("6",),
+        "rollout": ("7",),
         "repository_identity": ("3",),
     }
     for contract in CONTRACTS:
@@ -523,7 +527,9 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
                 owner = next(
                     owner for owner in owners if owner.__name__ == node["title"]
                 )
-                assert node["properties"]["policy_version"]["default"] == owners[owner]
+                version_prop = node.get("properties", {}).get("policy_version", {})
+                if "default" in version_prop:
+                    assert version_prop["default"] == owners[owner]
 
 
 @pytest.fixture

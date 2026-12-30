@@ -65,7 +65,7 @@ One part of an applied edit and the file contents at one later moment. A later r
 A retention score that a vendor measured and reported, with its metric and window. _Avoid:_ reading it as a decision or as human approval.
 
 ### External line counts (`external_lines_added` / `external_lines_removed`)
-Counts of lines changed outside agent edits during an observation window. Missing coverage leaves counts absent. _Avoid:_ "human edits" and "manual corrections". Never read absent as zero.
+Counts of lines changed outside agent edits during an observation window. The window opens when a hook reads the file after an edit. Missing coverage leaves counts absent. _Avoid:_ "human edits" and "manual corrections". Never read absent as zero.
 
 ### Rejected edit (`RejectedEdit`)
 One part of the proposed text of an edit that a developer refused. _Avoid:_ "failed edit", because a tool failure is not a refusal. Do not assume it is already a DPO rejected side.
@@ -89,7 +89,7 @@ A diagnostic classification of retention as `deleted`, `partially_modified`, or 
 The terminal result of one continuous integration run attempt on a commit. _Avoid:_ "build result", "status".
 
 ### CI resolution (`CIResolution`)
-A Policy's verdict over CI outcomes grouped by provider run and ordered by attempt. _Avoid:_ "latest CI outcome"; treating fact ordering as attempt ordering; persisting a resolution.
+Per-workflow evidence ordered by provider attempt, plus an optional aggregate under `CommitVerdictPolicy`. A `WorkflowKey` scopes an ID or path to a repository lifetime, branch, provider and CI instance. _Avoid:_ "latest CI outcome"; treating fact ordering as attempt ordering; persisting a resolution.
 
 ### CI reliability
 A trust value from 0 to 1 that can discount Confidence without changing the verdict. _Avoid:_ "reward"; using reliability as a verdict.
@@ -212,7 +212,7 @@ A trainer projection under one Evidence recipe. Keep audit evidence separate. _A
 The group of identical prompts and models within which the exporter forms preference pairs.
 
 ### Recovery pair (`RecoverySample`)
-A failed run and the next passing run on a different commit within one workflow lineage. _Avoid:_ treating a same-commit rerun (flaky test) as a recovery; pairing across different workflows.
+The last clean failure and next clean pass on a strict Git descendant in one workflow lineage. _Avoid:_ treating a same-commit rerun (flaky test) as a recovery; pairing across different workflows.
 
 ### Retry/regenerate pair
 A proposed pairing of a response with its replacement within a task. Sediment doesn't export it.

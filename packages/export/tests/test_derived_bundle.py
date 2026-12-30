@@ -183,7 +183,7 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
         bundle.attributed_completions[0].provenance.policy_digest
         == bundle.policy.digest
     )
-    assert bundle.rollouts[0].provenance.policy_version == "6"
+    assert bundle.rollouts[0].provenance.policy_version == "7"
     assert bundle.rollouts[0].provenance.policy_digest == bundle.policy.digest
 
 
@@ -497,7 +497,7 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v6(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 10
+    assert manifest["bundle_schema_version"] == 11
     assert manifest["implementation_versions"]["attribution"] == "3"
     assert read_derived_bundle(destination) == bundle
 
@@ -517,7 +517,7 @@ def test_rollout_fragmentation_and_owner_version_reach_bundle(
     store, mirrors = _scenario(tmp_path, postgres_store, [first, second])
     bundle = build_derived_bundle(store, mirrors, ORG)
     assert bundle.fragmented == {"prior_output_not_replayed": 1}
-    assert bundle.rollouts[0].provenance.policy_version == "6"
+    assert bundle.rollouts[0].provenance.policy_version == "7"
     assert "prior_output_not_replayed" not in bundle.skipped
 
 
@@ -749,7 +749,7 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 10
+    assert manifest["bundle_schema_version"] == 11
     assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
     assert manifest["implementation_versions"]["repository_identity"] == "3"
     assert set(manifest["files"]) == {

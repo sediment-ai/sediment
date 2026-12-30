@@ -30,11 +30,19 @@ from sediment_core import (
     SessionCommitObservation,
     DecisionVerdictKind,
 )
+from sediment_cli import transcript
 from sediment_core.postgres_schema import push_commits, pushes
 from sediment_derive import MirrorManager
 from sediment_derive.attribution import AttributionSource
-from sediment_derive.ci_resolution import derive_ci_resolution_result
+from sediment_derive.ci_resolution import (
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
+    derive_ci_resolution_result,
+)
+from sediment_derive.recovery import RecoveryPolicy, derive_recovery_result
 from sediment_derive.repository_context import read_repository_context
+from sediment_derive.survival import derive_fate_result, latest_snapshots
+from sediment_derive.survival_scoring import four_gram_containment
 from sediment_export import build_derived_bundle
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
@@ -1185,6 +1193,73 @@ def test_split_tool_exports_match_one_delivery(
         )
 
 
+@pytest.mark.parametrize("seed", range(3))
+def test_client_extractions_replay_as_dated_evidence(postgres_store, tmp_path, seed):
+    """Two readings of a multi-file patch, a deletion and a repeated gesture."""
+    diff = "@@ -1,3 +1,2 @@\n a\n-gone\n c\n"
+    changes = {
+        "one.py": {"type": "add", "content": "alpha beta\n"},
+        "two.py": {"type": "update", "unified_diff": diff},
+        "three.py": {"type": "update", "unified_diff": "@@ -1 +0,0 @@\n-gone\n"},
+    }
+    patch = {"type": "patch_apply_end", "call_id": "call", "success": True}
+    entries = [
+        {"type": "session_meta", "payload": {"id": "s", "cwd": str(tmp_path)}},
+        {
+            "type": "event_msg",
+            "timestamp": "2026-08-28T21:35:56Z",
+            "payload": dict(patch, changes=changes),
+        },
+    ]
+    batches = []
+    for text in ("alpha beta\n", "replaced\n"):
+        for name in changes:
+            (tmp_path / name).write_text(text)
+        pairs = transcript.build_pairs(entries, "s", agent="codex")
+        batches.append(transcript.build_payload("s", pairs, agent="codex")["events"])
+    gesture = dict(
+        kind="developer_decision",
+        session_id="s",
+        agent_harness="codex",
+        verdict_kind="explicit_accept",
+    )
+    batches += [batches[0], [gesture], [gesture]]
+    Random(seed).shuffle(batches)
+
+    stored = 0
+    for events in batches:
+        result = validate_native_events(events, org_id="alpha")
+        assert not result.skips
+        receipts = postgres_store.store_session_facts(
+            [*result.decisions, *result.edit_observations],
+            source=AttestationSource.CLIENT,
+        )
+        stored += sum(receipt.stored for receipt in receipts)
+    # Redelivery adds nothing. Later readings and keyless gestures stay apart.
+    assert stored == 2 * len(changes) + 2
+    assert len(postgres_store.read_decisions("alpha")) == 2
+
+    observations = postgres_store.read_edit_observations("alpha")
+    latest = {item.file_path: item for item in latest_snapshots(observations)}
+    assert {item.observed_file_text for item in latest.values()} == {"replaced\n"}
+    located, unlocated = latest["two.py"], latest["three.py"]
+    assert (located.operation, located.removed_text) == ("delete", "gone\n")
+    assert (located.context_before, located.context_after) == ("a\n", "c")
+    assert (located.context_coverage, unlocated.context_coverage) == (
+        "partial",
+        "unknown",
+    )
+    # A deletion never scores as retained text.
+    fates = derive_fate_result(observations, four_gram_containment)
+    assert [(fate.score, fate.fate) for fate in fates.fates] == [(0.0, "deleted")]
+    reason = (
+        "unsupported_operation"
+        if fates.provenance.policy_version == "2"
+        else "unknown_edit"
+    )
+    assert fates.skipped == {reason: 2}
+
+
 @pytest.mark.parametrize(
     ("listed", "total", "coverage"),
     [
@@ -1277,3 +1352,68 @@ def test_deletion_snapshot_tie_withholds_training_until_quarantine(
             _training(released, mirrors, tmp_path / f"released-{index}")["sft"][0]
             == b""
         )
+
+
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_workflow_recovery_survives_delayed_receipts(
+    ontology_history, ontology_facts, postgres_store_factory, tmp_path, mode
+):
+    history = ontology_history
+    seed = next(
+        f
+        for f in ontology_facts
+        if isinstance(f, CIOutcome) and f.outcome_id == "green"
+    )
+    changes = (
+        (history.base, "lint", CIResult.PASSED),
+        (history.base, "tests", CIResult.FAILED),
+        (history.source, "tests", CIResult.CANCELLED),
+        (history.head, "lint", CIResult.PASSED),
+        (history.head, "tests", CIResult.PASSED),
+    )
+    policy = RecoveryPolicy(
+        ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+    )
+    expected = run_git(history.remote, "diff", "-M", history.base, history.head)
+    assert expected and expected != run_git(
+        history.remote, "diff", "-M", history.source, history.head
+    )
+    samples = []
+    for reverse in (False, True):
+        _, store = postgres_store_factory()
+        mirrors = MirrorManager(tmp_path / str(reverse))
+        deliver(
+            store, mirrors, [f for f in ontology_facts if not isinstance(f, CIOutcome)]
+        )
+        for i in reversed(range(len(changes))) if reverse else range(len(changes)):
+            sha, name, result = changes[i]
+            receipt = CUTOFF + timedelta(minutes=5 - i if reverse else i + 1)
+            outcome = seed.model_copy(
+                update={
+                    "outcome_id": f"check-{i}",
+                    "run_id": f"run-{i}",
+                    "commit_sha": sha,
+                    "workflow_id": name,
+                    "workflow_name": name,
+                    "result": result,
+                    "occurred_at": START + timedelta(minutes=i),
+                    "captured_at": receipt,
+                }
+            )
+            assert store.store_ci_outcome_receipt(
+                outcome, source=AttestationSource.FORGE
+            ).stored
+        early = derive_recovery_result(
+            store, mirrors, "alpha", policy, as_of=CUTOFF + timedelta(minutes=3)
+        )
+        assert not early.pairs
+        result = derive_recovery_result(store, mirrors, "alpha", policy)
+        [pair] = result.pairs
+        assert (pair.workflow_name, pair.failed_outcome_id, pair.fixed_outcome_id) == (
+            "tests",
+            "check-1",
+            "check-4",
+        )
+        assert pair.recovery_diff == expected
+        samples.append(pair)
+    assert samples[0] == samples[1]
