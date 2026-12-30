@@ -107,6 +107,7 @@ from sediment_derive.survival import (
     derive_edit_retention_result,
 )
 from sediment_derive.survival_scoring import four_gram_containment
+from sediment_derive.tool_decisions import read_developer_decisions
 
 logger = logging.getLogger("sediment.export.attributed_completions")
 
@@ -654,6 +655,7 @@ def _hydrate_completion_facts(
     org_id: str,
     rows: list[AttributedCompletion],
     *,
+    as_of: datetime | None,
     projected_ci: bool,
     verified_ci: dict[str, CIOutcome],
 ) -> list[AttributedCompletion]:
@@ -661,7 +663,13 @@ def _hydrate_completion_facts(
     decision_ids = {decision.decision_id for row in rows for decision in row.decisions}
     exact_decisions = {
         decision.decision_id: decision
-        for decision in store.read_decisions(org_id, decision_ids=decision_ids)
+        for decision in read_developer_decisions(
+            store,
+            org_id,
+            decision_ids=decision_ids,
+            session_ids={row.session_id for row in rows},
+            captured_through=as_of,
+        ).decisions
     }
     exact_outcomes = verified_ci.copy()
     if projected_ci:
@@ -736,8 +744,19 @@ def _assemble_attributed_completions_result(
     # decision_identities, so calls outside the cohort remain witnesses.
     if completions is None:
         completions = store.read_report_inference_calls(org_id)
+    latest_half = None
     if decisions is None:
-        decisions = store.read_decisions(org_id, include_raw=False)
+        tool_decisions = read_developer_decisions(
+            store, org_id, include_raw=False, captured_through=as_of
+        )
+        decisions = list(tool_decisions.decisions)
+        latest_half = tool_decisions.latest_observation_at
+        skipped.update(
+            {
+                f"tool_decision.{reason}": count
+                for reason, count in tool_decisions.skipped.items()
+            }
+        )
     if edit_observations is None:
         edit_observations = store.read_edit_observations(org_id, include_raw=False)
     if vendor_retention_observations is None:
@@ -751,6 +770,7 @@ def _assemble_attributed_completions_result(
         repository_context=repository_context,
         implicit_latest=lambda ctx: max(
             ctx.as_of,
+            latest_half or ctx.as_of,
             max(
                 (item.captured_at.astimezone(UTC) for item in completions),
                 default=datetime.min.replace(tzinfo=UTC),
@@ -898,6 +918,7 @@ def _assemble_attributed_completions_result(
             store,
             org_id,
             result.rows,
+            as_of=as_of,
             projected_ci=projected_ci,
             verified_ci=verified_ci,
         )

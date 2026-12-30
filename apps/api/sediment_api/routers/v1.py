@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from sediment_core import FactStore, NonEmptyId
+from sediment_derive import read_developer_decisions
 
 from .. import __version__
 from ..config import settings
@@ -174,7 +175,14 @@ def session_compatibility_evidence(
             calls = snapshot.read_compatibility_inference_evidence(
                 settings.org_id, session_id
             )
-            decisions, observations = snapshot.read_compatibility_evidence(
+            decisions = read_developer_decisions(
+                snapshot,
+                settings.org_id,
+                include_raw=False,
+                session_ids={session_id},
+                limit=1000,
+            ).decisions
+            observations = snapshot.read_compatibility_edits(
                 settings.org_id, session_id
             )
     except ValueError as error:

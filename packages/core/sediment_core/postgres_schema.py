@@ -47,6 +47,7 @@ from .models import (
     InteractionMode,
     PushCommitCoverage,
     QuarantineAction,
+    ToolCallPhase,
     VendorRetentionMetric,
 )
 
@@ -767,6 +768,105 @@ _session_time_index(
     "ix_vendor_retention_session_time",
     vendor_retention_observations,
     "retention_observation_id",
+)
+
+tool_call_observations = Table(
+    "tool_call_observations",
+    metadata,
+    Column("observation_id", Text, primary_key=True),
+    Column("org_id", Text, nullable=False),
+    Column("session_id", Text, nullable=False),
+    Column("user_id", Text),
+    Column("agent_harness", Text, nullable=False),
+    Column("client_id", Text, nullable=False),
+    _attestation(),
+    Column("phase", Text, nullable=False),
+    Column("tool_name", Text, nullable=False),
+    *_call_reference(nullable=True),
+    Column("verdict_kind", Text),
+    Column("file_paths", ARRAY(Text), nullable=False),
+    Column("tool_input", Text),
+    Column("tool_input_sha256", Text),
+    Column("submicrosecond_ns", BigInteger, nullable=False),
+    CheckConstraint(
+        "submicrosecond_ns BETWEEN 0 AND 999 AND (occurred_at IS NOT NULL OR submicrosecond_ns = 0)",
+        name="ck_tool_calls_submicrosecond",
+    ),
+    Column("occurred_at", DateTime(timezone=True)),
+    Column("captured_at", DateTime(timezone=True), nullable=False),
+    Column("raw", JSON, nullable=False),
+    _transformations(),
+    *_session_fact_checks("tool_calls", "observation_id", with_harness=True),
+    _attestation_check("tool_calls"),
+    _call_ref_kind_check("tool_calls"),
+    CheckConstraint(_non_empty_sql("client_id"), name="ck_tool_calls_client_id"),
+    CheckConstraint(
+        _nullable_non_empty_sql("call_ref_id"), name="ck_tool_calls_call_ref_id"
+    ),
+    CheckConstraint(
+        "(call_ref_kind IS NULL) = (call_ref_id IS NULL)",
+        name="ck_tool_calls_call_ref_complete",
+    ),
+    CheckConstraint("tool_name <> ''", name="ck_tool_calls_tool_name"),
+    CheckConstraint(_enum_sql("phase", ToolCallPhase), name="ck_tool_calls_phase"),
+    CheckConstraint(
+        _enum_sql("verdict_kind", DecisionVerdictKind),
+        name="ck_tool_calls_verdict_kind",
+    ),
+    CheckConstraint(
+        "CASE phase WHEN 'decision' THEN verdict_kind IS NOT NULL "
+        "AND occurred_at IS NOT NULL AND cardinality(file_paths) = 0 "
+        "AND tool_input IS NULL "
+        "ELSE verdict_kind IS NULL AND call_ref_id IS NOT NULL END",
+        name="ck_tool_calls_half",
+    ),
+    CheckConstraint(
+        "array_position(file_paths, NULL) IS NULL "
+        "AND array_position(file_paths, '') IS NULL",
+        name="ck_tool_calls_file_paths",
+    ),
+    CheckConstraint(
+        "(tool_input IS NULL) = (tool_input_sha256 IS NULL) "
+        "AND (tool_input_sha256 IS NULL OR tool_input_sha256 ~ '^[0-9a-f]{64}$')",
+        name="ck_tool_calls_tool_input_sha256",
+    ),
+)
+# Halves from two credentials stay apart, so neither can suppress the other.
+_TOOL_CALL_SCOPE = (
+    *_EVENT_SCOPE,
+    "client_id",
+    "attestation",
+    "tool_name",
+    "call_ref_kind",
+    "call_ref_id",
+    "user_id",
+    "occurred_at",
+    "submicrosecond_ns",
+)
+_session_fact_keys(
+    tool_call_observations,
+    # One instant holds one verdict of each kind on a named call.
+    SessionFactKey(
+        "uq_tool_calls_decision",
+        (*_TOOL_CALL_SCOPE, "verdict_kind"),
+        lambda c: and_(
+            c.phase == ToolCallPhase.DECISION.value, c.call_ref_id.is_not(None)
+        ),
+        optional=frozenset({"user_id"}),
+    ),
+    # The digest keeps contradictory results apart. It never merges two events
+    # that the other fields don't already identify.
+    SessionFactKey(
+        "uq_tool_calls_result",
+        (*_TOOL_CALL_SCOPE, "tool_input_sha256"),
+        lambda c: and_(
+            c.phase == ToolCallPhase.RESULT.value, c.occurred_at.is_not(None)
+        ),
+        optional=frozenset({"user_id", "tool_input_sha256"}),
+    ),
+)
+_session_time_index(
+    "ix_tool_calls_session_time", tool_call_observations, "observation_id"
 )
 
 retry_linkages = Table(

@@ -33,6 +33,10 @@ visible only while a visible Fact references it.
 The store inserts each tenant and Session ID pair once. Only visible Facts
 establish Session presence, user identity, conflicts and receipt bounds.
 
+[ADR 0033](0033-split-tool-call-facts.md) stores the verdict and the result of a
+tool call as separate Facts. The file-level decision is a Derivation. No process
+holds evidence between requests.
+
 ## Consequences
 
 - No idempotency machinery beyond `UNIQUE` indexes on fact tables; no

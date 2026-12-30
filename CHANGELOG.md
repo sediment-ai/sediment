@@ -4,6 +4,22 @@
 
 ### Breaking changes
 
+- Store each half of a Claude Code or Codex tool call as a `ToolCallObservation`
+  Fact and derive the file-level decisions. `POST /v1/logs` answers 200 only after
+  PostgreSQL commits, so a restart or another replica loses nothing. Send
+  `/v1/logs` to any worker. `sediment facts` counts these events under
+  `tool_call_observations` instead of `developer_decisions`. To exclude a derived
+  decision, quarantine the IDs in `tool_call_observation_ids` on the Session
+  timeline. `FactStore.read_decisions` returns stored decisions only. Use
+  `sediment_derive.read_developer_decisions`. `ToolExportCorrelator` and
+  `parse_otlp_decisions` are gone, and `parse_otlp_logs` needs a `client_id`.
+  Quarantine record schema v10 adds the table. Migration
+  `0023_tool_call_observations` keeps existing Facts. See
+  [Upgrade to migration 0023](docs/operate/maintain.md#upgrade-to-migration-0023)
+  (#626). Matching preserves nanosecond event order and isolates users. Reads
+  suppress duplicate legacy decisions, bound file expansion and load only
+  selected tool content. Capture excludes non-edit shell content and withholds
+  file paths containing recognized credentials.
 - Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.
@@ -36,9 +52,8 @@
 - Stop removing Sediment blocks from `prepare-commit-msg` and `pre-push` hooks on
   install and uninstall. If you still have one from before 1.0, delete it by hand
   (#600).
-- Capture Copilot survival scores without generating decisions. Route split
-  Claude and Codex tool exports to the same worker. Capture now recognizes
-  shell-wrapped Codex patches across exports (#577, #599).
+- Capture Copilot survival scores without generating decisions. Capture now
+  recognizes shell-wrapped Codex patches across exports (#577, #599).
 - Capture ordered Push commits with explicit coverage. Configure additional
   GitHub hosts with distinct signing secrets. Preserve deletion context on
   both applied and rejected edits (#599).

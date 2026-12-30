@@ -116,6 +116,7 @@ from .models import (
     RejectedEdit,
     RetryLinkage,
     SessionCommitObservation,
+    ToolCallObservation,
     ToolCallPart,
     TransformationReason,
     VendorRetentionMetric,
@@ -137,6 +138,7 @@ from .postgres_schema import (
     repositories,
     retry_linkages,
     sessions,
+    tool_call_observations,
     vendor_retention_observations,
 )
 from .redaction import redact_fact
@@ -244,6 +246,7 @@ _FACT_TABLES = {
     FactTable.REJECTED_EDITS: rejected_edits,
     FactTable.RETRY_LINKAGES: retry_linkages,
     FactTable.VENDOR_RETENTION_OBSERVATIONS: vendor_retention_observations,
+    FactTable.TOOL_CALL_OBSERVATIONS: tool_call_observations,
     FactTable.SESSION_COMMIT_OBSERVATIONS: session_commit_observations,
     FactTable.CI_OUTCOMES: ci_outcomes,
     FactTable.PUSHES: pushes,
@@ -260,6 +263,10 @@ _STORED_TABLES = {
 
 # Rows of one Fact family that a training read may load.
 TRAINING_FACT_ROW_LIMIT = 50_000
+# A tool call has two halves, and most shell commands turn out not to be edits.
+# Bounded reads omit their content.
+TOOL_CALL_OBSERVATION_ROW_LIMIT = 200_000
+TOOL_CALL_CONTENT_BYTES_LIMIT = 256 * 1024 * 1024
 
 # Encoded TEXT budgets precede transfer and canonical Python decoding. These
 # are execution capacity limits, independent of Derivation policy versions.
@@ -660,6 +667,7 @@ _SESSION_FACT_TABLE_ORDER = (
     FactTable.REJECTED_EDITS,
     FactTable.RETRY_LINKAGES,
     FactTable.VENDOR_RETENTION_OBSERVATIONS,
+    FactTable.TOOL_CALL_OBSERVATIONS,
     FactTable.COMPUTE_ALLOCATIONS,
     FactTable.SESSION_COMMIT_OBSERVATIONS,
 )
@@ -674,6 +682,7 @@ _FACT_PRIMARY_KEYS = {
     FactTable.VENDOR_RETENTION_OBSERVATIONS: (
         vendor_retention_observations.c.retention_observation_id
     ),
+    FactTable.TOOL_CALL_OBSERVATIONS: tool_call_observations.c.observation_id,
     FactTable.SESSION_COMMIT_OBSERVATIONS: session_commit_observations.c.observation_id,
     FactTable.CI_OUTCOMES: ci_outcomes.c.outcome_id,
     FactTable.PUSHES: pushes.c.push_id,
@@ -807,9 +816,21 @@ class SessionTimelineProjection:
     tool_name: str | None = None
     rejected_call_id: str | None = None
     accepted_call_id: str | None = None
+    # The Facts behind a derived decision. Its own ID can't be quarantined.
+    tool_call_observation_ids: tuple[str, ...] | None = None
     allocation_source: ComputeAllocationSource | None = None
     cpu_millicores: int | None = None
     memory_bytes: int | None = None
+
+
+def timeline_order(row: SessionTimelineProjection) -> tuple[bool, datetime, str, str]:
+    """Order by event time. Events without one sort last."""
+    return (
+        row.occurred_at is None,
+        row.occurred_at or datetime.min.replace(tzinfo=UTC),
+        row.event_type,
+        row.fact_id,
+    )
 
 
 @dataclass(frozen=True)
@@ -846,17 +867,6 @@ class CompatibilityInferenceEvidence:
     """Response tool-call join ids without captured Inference call content."""
 
     tool_call_ids: tuple[NonEmptyId, ...]
-
-
-@dataclass(frozen=True)
-class CompatibilityDecisionEvidence:
-    """Decision join fields for one disposable compatibility Session."""
-
-    agent_harness: AgentHarness
-    verdict_kind: DecisionVerdictKind
-    interaction_mode: InteractionMode
-    call_ref_kind: CallRefKind | None
-    call_ref_id: NonEmptyId | None
 
 
 @dataclass(frozen=True)
@@ -1230,7 +1240,10 @@ class _FactReadMixin:
         captured_through: datetime,
         exclude_session_ids: set[str],
     ) -> Iterator[tuple[str, bool]]:
-        """Stream one acceptance flag per remaining Session with visible decisions."""
+        """Stream one flag per remaining Session with stored decisions, by Session ID.
+
+        ``sediment_derive.tool_decisions`` adds decisions from split tool calls.
+        """
         _require_aware(captured_through, "captured_through must be timezone-aware")
         session = developer_decisions.c.session_id
         statement = (
@@ -1247,6 +1260,8 @@ class _FactReadMixin:
                 developer_decisions.c.captured_at <= captured_through,
             )
             .group_by(session)
+            # Code point order, so a caller can merge another sorted stream.
+            .order_by(session.collate("C"))
         )
         if exclude_session_ids:
             statement = statement.where(session.not_in(sorted(exclude_session_ids)))
@@ -1396,6 +1411,94 @@ class _FactReadMixin:
                 limit=limit,
                 label="Vendor retention observation",
             )
+
+    def read_tool_call_observations(
+        self,
+        org_id: str,
+        *,
+        include_raw: bool = True,
+        captured_through: datetime | None = None,
+        session_ids: set[str] | None = None,
+        limit: int | None = None,
+        include_quarantined: bool = False,
+        observation_ids: set[str] | None = None,
+    ) -> list[ToolCallObservation]:
+        """Read tool-call halves. ``include_raw=False`` also omits the tool input."""
+        c = tool_call_observations.c
+        with self._conn() as connection:
+            _validate_bounded_fact_read(
+                captured_through, limit, "Tool-call observation"
+            )
+            if session_ids is not None and not session_ids:
+                return []
+            conditions = []
+            if captured_through is not None:
+                conditions.append(c.captured_at <= captured_through)
+            if session_ids is not None:
+                conditions.append(c.session_id.in_(sorted(session_ids)))
+            if observation_ids is not None:
+                if not observation_ids:
+                    return []
+                conditions.append(
+                    c.observation_id
+                    == func.any(literal(sorted(observation_ids), type_=ARRAY(Text)))
+                )
+            statement = (
+                _tool_call_select(include_raw)
+                .where(
+                    *_fact_conditions(
+                        org_id, FactTable.TOOL_CALL_OBSERVATIONS, include_quarantined
+                    ),
+                    *conditions,
+                )
+                .order_by(c.occurred_at, c.submicrosecond_ns, c.observation_id)
+            )
+            if include_raw and observation_ids is not None:
+                size = func.octet_length(c.raw.cast(Text)) + func.coalesce(
+                    func.octet_length(c.tool_input), 0
+                )
+                total = connection.scalar(
+                    statement.order_by(None).with_only_columns(func.sum(size))
+                )
+                if total is not None and total > TOOL_CALL_CONTENT_BYTES_LIMIT:
+                    raise OperationalReportLimitExceeded(
+                        f"Tool-call content exceeds {TOOL_CALL_CONTENT_BYTES_LIMIT} bytes"
+                    )
+            return [
+                ToolCallObservation.model_validate(row)
+                for row in _bounded_fact_rows(
+                    connection, statement, limit, "Tool-call observation"
+                )
+            ]
+
+    def iter_tool_call_observations(
+        self,
+        org_id: str,
+        *,
+        captured_through: datetime,
+        exclude_session_ids: set[str],
+    ) -> Iterator[ToolCallObservation]:
+        """Stream visible halves without content, grouped by Session ID."""
+        _require_aware(captured_through, "captured_through must be timezone-aware")
+        c = tool_call_observations.c
+        statement = (
+            _tool_call_select(include_raw=False)
+            .where(
+                *_fact_conditions(org_id, FactTable.TOOL_CALL_OBSERVATIONS, False),
+                c.captured_at <= captured_through,
+            )
+            .order_by(c.session_id.collate("C"), c.observation_id)
+        )
+        if exclude_session_ids:
+            statement = statement.where(
+                c.session_id.not_in(sorted(exclude_session_ids))
+            )
+        with (
+            self._conn() as connection,
+            connection.execute(statement.execution_options(yield_per=256)) as rows,
+        ):
+            for row in rows.mappings():
+                yield ToolCallObservation.model_validate(row)
 
     def read_compute_allocations(
         self,
@@ -1759,11 +1862,16 @@ class _FactReadMixin:
             if session is None:
                 return None
             coverage = _session_dossier_coverage(connection, org_id, session_id, as_of)
-            # Commit observations stay out of the timeline and its limit.
+            # Commit observations and tool-call halves stay out of the timeline and
+            # its limit. Callers add the decisions derived from the halves.
             admitted = sum(
                 row.total if include_quarantined else row.visible
                 for kind, row in coverage.items()
-                if kind != FactTable.SESSION_COMMIT_OBSERVATIONS
+                if kind
+                not in (
+                    FactTable.SESSION_COMMIT_OBSERVATIONS,
+                    FactTable.TOOL_CALL_OBSERVATIONS,
+                )
             )
             if admitted > limit:
                 raise ValueError("Session exceeds the dossier limit")
@@ -1776,12 +1884,7 @@ class _FactReadMixin:
                 timeline=tuple(
                     sorted(
                         timeline,
-                        key=lambda row: (
-                            row.occurred_at is None,
-                            row.occurred_at or datetime.min.replace(tzinfo=UTC),
-                            row.event_type,
-                            row.fact_id,
-                        ),
+                        key=timeline_order,
                     )
                 ),
             )
@@ -1941,6 +2044,7 @@ class _FactReadMixin:
                 FactTable.DEVELOPER_DECISIONS,
                 FactTable.EDIT_OBSERVATIONS,
                 FactTable.VENDOR_RETENTION_OBSERVATIONS,
+                FactTable.TOOL_CALL_OBSERVATIONS,
                 *_REPOSITORY_FACT_TABLES,
             },
         )
@@ -2590,29 +2694,9 @@ class _FactReadMixin:
             raise ValueError("Session exceeds the compatibility limit")
         return [CompatibilityInferenceEvidence(tuple(ids or ())) for ids in rows]
 
-    def read_compatibility_evidence(
+    def read_compatibility_edits(
         self, org_id: str, session_id: str, *, limit: int = 1000
-    ) -> tuple[list[CompatibilityDecisionEvidence], list[CompatibilityEditEvidence]]:
-        decision_statement = (
-            select(
-                developer_decisions.c.agent_harness,
-                developer_decisions.c.verdict_kind,
-                developer_decisions.c.interaction_mode,
-                developer_decisions.c.call_ref_kind,
-                developer_decisions.c.call_ref_id,
-            )
-            .where(
-                *_fact_conditions(
-                    org_id, FactTable.DEVELOPER_DECISIONS, include_quarantined=False
-                ),
-                developer_decisions.c.session_id == session_id,
-            )
-            .order_by(
-                developer_decisions.c.occurred_at,
-                developer_decisions.c.decision_id,
-            )
-            .limit(limit + 1)
-        )
+    ) -> list[CompatibilityEditEvidence]:
         observation_statement = (
             select(
                 edit_observations.c.agent_harness,
@@ -2632,14 +2716,10 @@ class _FactReadMixin:
             .limit(limit + 1)
         )
         with self._conn() as connection:
-            decisions = connection.execute(decision_statement).mappings().all()
             observations = connection.execute(observation_statement).mappings().all()
-        if len(decisions) > limit or len(observations) > limit:
+        if len(observations) > limit:
             raise ValueError("Session exceeds the compatibility limit")
-        return (
-            [CompatibilityDecisionEvidence(**row) for row in decisions],
-            [CompatibilityEditEvidence(**row) for row in observations],
-        )
+        return [CompatibilityEditEvidence(**row) for row in observations]
 
 
 def _statement_deadline_exceeded() -> OperationalError:
@@ -2679,7 +2759,11 @@ def _call_aliases(call: InferenceCall) -> list[tuple[CallRefKind, str]]:
 
 
 _AttestedT = TypeVar(
-    "_AttestedT", CIOutcome, ComputeAllocation, SessionCommitObservation
+    "_AttestedT",
+    CIOutcome,
+    ComputeAllocation,
+    SessionCommitObservation,
+    ToolCallObservation,
 )
 
 
@@ -2704,6 +2788,7 @@ _CLIENT_FACT_TABLES: dict[type, FactTable] = {
     RejectedEdit: FactTable.REJECTED_EDITS,
     RetryLinkage: FactTable.RETRY_LINKAGES,
     VendorRetentionObservation: FactTable.VENDOR_RETENTION_OBSERVATIONS,
+    ToolCallObservation: FactTable.TOOL_CALL_OBSERVATIONS,
 }
 type _SessionFact = (
     DeveloperDecision
@@ -2711,6 +2796,7 @@ type _SessionFact = (
     | RejectedEdit
     | RetryLinkage
     | VendorRetentionObservation
+    | ToolCallObservation
 )
 
 
@@ -2720,7 +2806,13 @@ def _identity_columns(table: Table, primary_key: str) -> list[Column]:
         name for key in schema.SESSION_FACT_KEYS[table.name] for name in key.columns
     }
     # The predicates read these, and no index needs to hold them all.
-    names |= {"source_event_id", "occurred_at", "call_ref_kind", "verdict_kind"}
+    names |= {
+        "source_event_id",
+        "occurred_at",
+        "call_ref_kind",
+        "verdict_kind",
+        "phase",
+    }
     return [column for column in table.c if column.name in names]
 
 
@@ -3067,7 +3159,14 @@ class FactStore(_FactReadMixin):
         self._check_source(source, AttestationSource.CLIENT)
         if not facts:
             return []
-        redacted = [redact_fact(fact) for fact in facts]
+        redacted = [
+            redact_fact(
+                _attested(fact, source)
+                if isinstance(fact, ToolCallObservation)
+                else fact
+            )
+            for fact in facts
+        ]
         rows = [_stored_values(fact) for fact, _counts in redacted]
         groups: dict[FactTable, list[int]] = defaultdict(list)
         for position, fact in enumerate(facts):
@@ -3156,6 +3255,9 @@ class FactStore(_FactReadMixin):
     def store_vendor_retention_observation(
         self, observation: VendorRetentionObservation
     ) -> bool:
+        return self._store_or_raise([observation])[0]
+
+    def store_tool_call_observation(self, observation: ToolCallObservation) -> bool:
         return self._store_or_raise([observation])[0]
 
     def store_compute_allocation(self, allocation: ComputeAllocation) -> bool:
@@ -4624,6 +4726,15 @@ def _captured_between_conditions(
     if lower >= upper:
         raise ValueError("captured_between lower bound must precede upper bound")
     return [column >= lower, column < upper]
+
+
+def _tool_call_select(include_raw: bool):
+    table = tool_call_observations
+    return (
+        select(table)
+        if include_raw
+        else select(*_columns_except(table, "raw", "tool_input"))
+    )
 
 
 _FactModelT = TypeVar("_FactModelT", bound=BaseModel)

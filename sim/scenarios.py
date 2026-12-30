@@ -75,6 +75,7 @@ from sediment_derive import (
     read_repository_context,
     split_of,
 )
+from sediment_derive.tool_decisions import read_developer_decisions
 from sediment_derive.attachment import join_decisions_by_call_ref
 from sediment_derive.attribution import AttributionSource
 from sediment_derive.inference_call import (
@@ -1471,7 +1472,11 @@ def scenario_edit_observation(world: SimWorld) -> None:
         )
 
     with world.store() as store:
-        decisions = [d for d in store.read_decisions(ORG) if d.session_id == session]
+        decisions = [
+            d
+            for d in read_developer_decisions(store, ORG).decisions
+            if d.session_id == session
+        ]
         outcomes = store.read_edit_observations(ORG)
     assert len(decisions) == 2 and len(outcomes) == 2
     assert all(d.verdict_kind.applied for d in decisions)
@@ -2034,7 +2039,9 @@ def scenario_gateway_identity_pins(world: SimWorld) -> None:
     with world.store() as store:
         completions = world.inference_calls_by_id()
         pad_decisions = [
-            d for d in store.read_decisions(ORG) if d.call_ref_id == "toolu-sim-pad-61"
+            d
+            for d in read_developer_decisions(store, ORG).decisions
+            if d.call_ref_id == "toolu-sim-pad-61"
         ]
 
     # Session extracted as before, and the identity now stores as a readable
@@ -2083,7 +2090,11 @@ def scenario_codex_collapse(world: SimWorld) -> None:
     def codex_rows() -> list:
         with world.store() as store:
             return sorted(
-                (d for d in store.read_decisions(ORG) if d.session_id == conversation),
+                (
+                    d
+                    for d in read_developer_decisions(store, ORG).decisions
+                    if d.session_id == conversation
+                ),
                 key=lambda d: d.file_path or "",
             )
 
@@ -2192,7 +2203,11 @@ def scenario_copilot_survival_buckets(world: SimWorld) -> None:
             ),
             key=lambda row: row.observation_delay_ms or 0,
         )
-        decisions = [d for d in store.read_decisions(ORG) if d.session_id == session]
+        decisions = [
+            d
+            for d in read_developer_decisions(store, ORG).decisions
+            if d.session_id == session
+        ]
     assert [(row.observation_delay_ms, row.score) for row in rows] == [
         (0, 1.0),
         (5000, 0.8),
@@ -2588,7 +2603,7 @@ def run_all(workdir: Path, database_url: str | None = None) -> SimRun:
         with world.store() as store:
             observed = {
                 "inference_calls": len(store.read_inference_calls(ORG)),
-                "decisions": len(store.read_decisions(ORG)),
+                "decisions": len(read_developer_decisions(store, ORG).decisions),
                 "edit_observations": len(store.read_edit_observations(ORG)),
                 "vendor_retention_observations": len(
                     store.read_vendor_retention_observations(ORG)

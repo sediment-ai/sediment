@@ -121,6 +121,7 @@ def seed_every_fact(engine):
         ("store_rejected_edit", "_rejected_edit"),
         ("store_retry_linkage", "_retry_linkage"),
         ("store_vendor_retention_observation", "_vendor_retention"),
+        ("store_tool_call_observation", "_tool_call"),
         ("store_ci_outcome", "_ci_outcome"),
         ("store_push", "_push"),
         ("store_repository_rename", "_repository_rename"),
@@ -923,7 +924,7 @@ def test_check_on_a_behind_schema_names_only_the_revision(role_database):
     assert result.revision.value == "behind"
     assert [str(failure) for failure in result.failures] == [
         "database schema revision is behind; the supported head is "
-        "0022_capture_evidence; "
+        "0023_tool_call_observations; "
         "fix: run `sediment db upgrade` with the release that supports this schema"
     ]
 

@@ -422,11 +422,12 @@ paths:
       tags:
       - otlp
       summary: External vendor OTLP log records (Claude Code, Codex and Copilot).
-      description: 'Stores Developer decisions, and separate Copilot retention scores.
-        Split tool exports require the same worker and credential within 15 minutes.
-        Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which
-        means full success. Per-record dedup is invisible to the exporter: a redelivered
-        record is counted in the server log, never reported back.'
+      description: 'Stores Copilot decisions and retention scores, and each half of
+        a Claude Code or Codex tool call. The halves can arrive in any order, in separate
+        exports and at different API processes, with the same credential. The response
+        follows the PostgreSQL commit. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`,
+        which means full success. Per-record dedup is invisible to the exporter: a
+        redelivered record is counted in the server log, never reported back.'
       operationId: ingest_otlp_logs_v1_logs_post
       responses:
         '200':
@@ -3355,6 +3356,8 @@ components:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
         vendor_retention_observations:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
+        tool_call_observations:
+          $ref: '#/components/schemas/SessionFactCoverageResponse'
         compute_allocations:
           $ref: '#/components/schemas/SessionFactCoverageResponse'
         session_commit_observations:
@@ -3367,6 +3370,7 @@ components:
       - rejected_edits
       - retry_linkages
       - vendor_retention_observations
+      - tool_call_observations
       - compute_allocations
       - session_commit_observations
       title: SessionCoverageResponse
@@ -3447,6 +3451,19 @@ components:
             - repository_mirror_identity_unresolved
           type: object
           title: Repository Skipped
+        tool_decision_skipped:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - missing_result
+            - conflicting_results
+            - incompatible_user
+            - result_without_file
+            - not_an_edit
+            - unmatched_result
+          type: object
+          title: Tool Decision Skipped
       type: object
       required:
       - found
@@ -3629,6 +3646,13 @@ components:
           - type: string
           - type: 'null'
           title: Accepted Call Id
+        tool_call_observation_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Tool Call Observation Ids
         allocation_source:
           anyOf:
           - $ref: '#/components/schemas/ComputeAllocationSource'

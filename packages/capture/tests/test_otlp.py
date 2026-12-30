@@ -14,12 +14,9 @@ from typing import Any
 
 import pytest
 
-from sediment_capture import (
-    ToolExportCorrelator,
-    parse_otlp_decisions,
-    parse_otlp_logs,
-)
+from sediment_capture import parse_otlp_logs
 from sediment_core import AgentHarness, DecisionVerdictKind, InteractionMode
+from sediment_derive.tool_decisions import derive_tool_decisions
 
 FIXTURES = Path(__file__).parent / "fixtures" / "otlp"
 ORG = "acme-corp"
@@ -30,14 +27,14 @@ def _fixture(agent: str, name: str) -> dict[str, Any]:
 
 
 def _translate(payload: dict[str, Any]) -> list:
-    return parse_otlp_decisions(payload, org_id=ORG)
+    """One export's decisions, including those derived from its tool calls."""
+    capture = _capture(payload)
+    derived = derive_tool_decisions(capture.tool_call_observations)
+    return [*capture.decisions, *derived.decisions]
 
 
 def _capture(payload):
-    import sediment_capture
-
-    assert callable(getattr(sediment_capture, "parse_otlp_logs", None))
-    return sediment_capture.parse_otlp_logs(payload, org_id=ORG)
+    return parse_otlp_logs(payload, org_id=ORG, client_id="dev-a")
 
 
 def _fact_values(facts):
@@ -118,9 +115,9 @@ def test_capture_counts_duplicate_positions_once_and_preserves_decisions():
         result.records_untranslated,
         result.records_malformed,
     ) == (4, 2, 1, 1)
-    assert _fact_values(result.decisions) == _fact_values(
-        parse_otlp_decisions(payload, org_id=ORG)
-    )
+    # One event, delivered twice, derives one decision.
+    assert len(result.tool_call_observations) == 2
+    assert len(_translate(payload)) == 1
 
 
 @pytest.mark.parametrize("reverse_resources", [False, True])
@@ -143,21 +140,18 @@ def test_capture_preserves_all_native_sources_context_order_and_diagnostics(
     payload = {"resourceLogs": resources}
     before = deepcopy(payload)
     caplog.set_level("INFO", logger="sediment.capture.otlp")
-    legacy = _translate(payload)
-    legacy_logs = [
-        (r.message, getattr(r, "record_position", None)) for r in caplog.records
-    ]
-    caplog.clear()
     result = _capture(payload)
-    assert _fact_values(result.decisions) == _fact_values(legacy)
-    assert {fact.agent_harness for fact in result.decisions} >= {
+    assert {fact.agent_harness for fact in result.decisions} == {AgentHarness.COPILOT}
+    halves = result.tool_call_observations
+    assert {half.agent_harness for half in halves} == {
         AgentHarness.CLAUDE_CODE,
         AgentHarness.CODEX,
-        AgentHarness.COPILOT,
     }
-    assert [
-        (r.message, getattr(r, "record_position", None)) for r in caplog.records
-    ] == legacy_logs
+    derived = derive_tool_decisions(halves).decisions
+    assert derived == derive_tool_decisions(reversed(halves)).decisions
+    assert len(derived) == 7
+    positions = [getattr(r, "record_position", None) for r in caplog.records]
+    assert all(position is None or position > 0 for position in positions)
     assert result.records_translated > 0
     assert result.records_untranslated > 0
     assert result.records_malformed == 1
@@ -196,7 +190,7 @@ def test_capture_counts_one_record_once_when_two_translators_emit():
         ]
     }
     result = _capture(payload)
-    assert len(result.decisions) == 2
+    assert len(result.decisions) == len(result.tool_call_observations) == 1
     assert result.records_received == result.records_translated == 1
     assert result.records_untranslated == result.records_malformed == 0
 
@@ -220,15 +214,16 @@ def test_capture_counts_codex_partial_fanout_as_one_translated_record(caplog):
         }
     )
     capture = _capture(_cx_batch(None, {}, decision, result))
-    assert [fact.file_path for fact in capture.decisions] == ["valid.py"]
+    [verdict, half] = capture.tool_call_observations
+    assert verdict.phase == "decision"
+    assert half.file_paths == ["valid.py"]
     assert (
         capture.records_received,
         capture.records_translated,
         capture.records_untranslated,
         capture.records_malformed,
-    ) == (4, 1, 2, 1)
-    [invalid] = [r for r in caplog.records if r.message == "otlp_record_invalid"]
-    assert invalid.record_position == 1
+    ) == (4, 2, 1, 1)
+    assert any(r.message == "otlp_result_invalid_path" for r in caplog.records)
 
 
 def _otlp_attrs(mapping: dict[str, object]) -> list[dict[str, Any]]:
@@ -364,7 +359,7 @@ def test_translate_edit_survival_never_implies_acceptance() -> None:
 
 
 def _retention(payload: dict) -> dict[str, tuple[float, int | None]]:
-    capture = parse_otlp_logs(payload, org_id=ORG)
+    capture = _capture(payload)
     assert capture.decisions == []
     rows = capture.vendor_retention_observations
     assert capture.records_translated == int(bool(rows))
@@ -394,7 +389,7 @@ def test_translate_edit_survival_reports_vendor_retention() -> None:
         "four_gram_symmetric": (1.0, 0),
         "no_revert": (1.0, 0),
     }
-    [row, _] = parse_otlp_logs(payload, org_id=ORG).vendor_retention_observations
+    [row, _] = _capture(payload).vendor_retention_observations
     assert (row.call_ref_kind, row.call_ref_id) == (
         "model_call",
         "11111111-1111-1111-1111-111111111111",
@@ -412,7 +407,7 @@ def test_translate_a_full_revert_as_a_score_not_a_verdict() -> None:
 
 def test_translate_non_survival_events_report_no_retention() -> None:
     payload = _fixture("copilot", "edit_feedback_reject_agent.json")
-    capture = parse_otlp_logs(payload, org_id=ORG)
+    capture = _capture(payload)
     assert not capture.vendor_retention_observations
 
 
@@ -1439,187 +1434,6 @@ def _cx_shell_result(
     return record
 
 
-@pytest.mark.parametrize("decision_first", [True, False])
-@pytest.mark.parametrize(
-    ("verdict", "source", "expected_accepted", "expected_explicit"),
-    [
-        ("approved", "User", True, True),
-        ("approved_for_session", "Config", True, False),
-        ("denied", "User", False, True),
-        ("abort", "Config", False, False),
-    ],
-)
-def test_cx_shell_patch_correlates_across_batches_in_either_order(
-    decision_first: bool,
-    verdict: str,
-    source: str,
-    expected_accepted: bool,
-    expected_explicit: bool,
-) -> None:
-    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
-
-    decision_rec = _cx_shell_decision(
-        decision=verdict, source=source, observed_ns="1783542925478460000"
-    )
-    result_rec = _cx_shell_result(
-        _cx_shell_patch_command(), observed_ns="1783542935999000000"
-    )
-    single_batch = parse_otlp_logs(
-        _cx_batch(decision_rec, result_rec), org_id=ORG
-    ).decisions
-
-    correlator = ToolExportCorrelator()
-    first_payload = _cx_batch(decision_rec if decision_first else result_rec)
-    second_payload = _cx_batch(result_rec if decision_first else decision_rec)
-
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        first = parse_otlp_logs(first_payload, org_id=ORG, batch=batch)
-    assert first.decisions == []
-    assert (
-        first.records_received,
-        first.records_translated,
-        first.records_untranslated,
-    ) == (1, 0, 1)
-    assert len(correlator) == 1
-
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        second = parse_otlp_logs(second_payload, org_id=ORG, batch=batch)
-    assert len(correlator) == 1  # result available for another verdict
-    assert (
-        second.records_received,
-        second.records_translated,
-        second.records_untranslated,
-    ) == (1, 1, 0)
-    assert _fact_values(second.decisions) == _fact_values(single_batch)
-    assert [d.file_path for d in second.decisions] == ["calc.py", "util.py"]
-    assert all(d.verdict_kind.applied is expected_accepted for d in second.decisions)
-    assert all(d.verdict_kind.explicit is expected_explicit for d in second.decisions)
-    assert all(d.occurred_at == single_batch[0].occurred_at for d in second.decisions)
-    for d in second.decisions:
-        dumped = d.model_dump_json()
-        assert "dev@example.com" not in dumped
-        assert "acct-secret" not in dumped
-
-
-def test_complete_exports_keep_their_own_context_when_a_call_id_repeats():
-    from sediment_capture import ToolExportCorrelator
-
-    cache = ToolExportCorrelator()
-    for fixture in (
-        "tool_decision_accept_config.json",
-        "tool_decision_accept_user.json",
-    ):
-        payload = _fixture("claude_code", fixture)
-        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-            captured = parse_otlp_logs(payload, org_id=ORG, batch=batch)
-        [expected] = _translate(payload)
-        assert _fact_values(captured.decisions) == _fact_values([expected])
-
-
-@pytest.mark.parametrize("result_position", [0, 1, 2])
-def test_distinct_verdicts_share_result_until_original_expiry(result_position):
-    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
-
-    now = [0.0]
-    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
-    records = [
-        _cx_shell_decision(source="Config"),
-        _cx_shell_decision(observed_ns="1783542926478460000"),
-    ]
-    records.insert(result_position, _cx_shell_result(_cx_shell_patch_command()))
-    decisions = []
-    for index, record in enumerate(records):
-        now[0] = index * 10.0
-        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-            decisions.extend(
-                parse_otlp_logs(_cx_batch(record), org_id=ORG, batch=batch).decisions
-            )
-    assert [(d.verdict_kind.explicit, d.file_path) for d in decisions] == [
-        (False, "calc.py"),
-        (False, "util.py"),
-        (True, "calc.py"),
-        (True, "util.py"),
-    ]
-    now[0] = result_position * 10.0 + 60
-    assert len(cache) == 0
-
-
-def test_cx_shell_patch_isolates_sessions_and_credentials() -> None:
-    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
-
-    # In-batch Session isolation: different conversation.id must not pair.
-    in_batch = _translate(
-        _cx_batch(
-            _cx_shell_decision(session_id="conv-a", call_id="shared-call"),
-            _cx_shell_result(
-                _cx_shell_patch_command(), session_id="conv-b", call_id="shared-call"
-            ),
-        )
-    )
-    assert in_batch == []
-
-    # Cross-batch Session isolation.
-    correlator = ToolExportCorrelator()
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        assert (
-            parse_otlp_logs(
-                _cx_batch(
-                    _cx_shell_decision(session_id="conv-a", call_id="shared-call")
-                ),
-                org_id=ORG,
-                batch=batch,
-            ).decisions
-            == []
-        )
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        assert (
-            parse_otlp_logs(
-                _cx_batch(
-                    _cx_shell_result(
-                        _cx_shell_patch_command(),
-                        session_id="conv-b",
-                        call_id="shared-call",
-                    )
-                ),
-                org_id=ORG,
-                batch=batch,
-            ).decisions
-            == []
-        )
-
-    # Cross-batch credential isolation: different client_id or authority must not pair.
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-b")) as batch:
-        assert (
-            parse_otlp_logs(
-                _cx_batch(
-                    _cx_shell_result(
-                        _cx_shell_patch_command(),
-                        session_id="conv-a",
-                        call_id="shared-call",
-                    )
-                ),
-                org_id=ORG,
-                batch=batch,
-            ).decisions
-            == []
-        )
-    with correlator.batch(org_id=ORG, credential=("operator", "operator")) as batch:
-        assert (
-            parse_otlp_logs(
-                _cx_batch(
-                    _cx_shell_result(
-                        _cx_shell_patch_command(),
-                        session_id="conv-a",
-                        call_id="shared-call",
-                    )
-                ),
-                org_id=ORG,
-                batch=batch,
-            ).decisions
-            == []
-        )
-
-
 @pytest.mark.parametrize(
     "command",
     [
@@ -1631,95 +1445,19 @@ def test_cx_shell_patch_isolates_sessions_and_credentials() -> None:
         "apply_patch <<'EOF'\nnot a v4a patch\nEOF",
     ],
 )
-def test_cx_shell_non_edit_commands_kept_out_and_evict_pending_decision(
-    command: str,
-) -> None:
-    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
-
-    # Single-batch rejects non-edit commands.
-    assert (
-        _translate(
-            _cx_batch(
-                _cx_shell_decision(call_id="call_non_edit"),
-                _cx_shell_result(command, call_id="call_non_edit"),
-            )
-        )
-        == []
-    )
-
-    # Split decision -> non-edit result evicts the pending decision immediately.
-    correlator = ToolExportCorrelator()
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        parse_otlp_logs(
-            _cx_batch(_cx_shell_decision(call_id="call_non_edit")),
-            org_id=ORG,
-            batch=batch,
-        )
-    assert len(correlator) == 1
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        res = parse_otlp_logs(
-            _cx_batch(_cx_shell_result(command, call_id="call_non_edit")),
-            org_id=ORG,
-            batch=batch,
-        )
-    assert res.decisions == []
-    assert len(correlator) == 0
-
-
-def test_cx_shell_patch_correlator_ttl_capacity_and_rollback() -> None:
-    from sediment_capture import ToolExportCorrelator, parse_otlp_logs
-
-    now = [100.0]
-    correlator = ToolExportCorrelator(
-        ttl_seconds=60.0, max_entries=2, clock=lambda: now[0]
-    )
-
-    # TTL expiration prevents stale pairing.
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        parse_otlp_logs(
-            _cx_batch(_cx_shell_decision(call_id="expired")),
-            org_id=ORG,
-            batch=batch,
-        )
-    now[0] = 161.0
-    assert len(correlator) == 0
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        res = parse_otlp_logs(
-            _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="expired")),
-            org_id=ORG,
-            batch=batch,
-        )
-    assert res.decisions == []
-
-    # Capacity cap evicts oldest entry.
-    now[0] = 300.0
-    for cid in ("c1", "c2", "c3"):
-        with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-            parse_otlp_logs(
-                _cx_batch(_cx_shell_decision(call_id=cid)),
-                org_id=ORG,
-                batch=batch,
-            )
-    assert len(correlator) == 2
-
-    # Rollback on storage error restores consumed decision so retry succeeds.
-    with pytest.raises(RuntimeError, match="storage down"):
-        with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-            res = parse_otlp_logs(
-                _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="c3")),
-                org_id=ORG,
-                batch=batch,
-            )
-            assert len(res.decisions) == 2
-            raise RuntimeError("storage down")
-
-    with correlator.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-        retried = parse_otlp_logs(
-            _cx_batch(_cx_shell_result(_cx_shell_patch_command(), call_id="c3")),
-            org_id=ORG,
-            batch=batch,
-        )
-    assert [d.file_path for d in retried.decisions] == ["calc.py", "util.py"]
+def test_a_shell_command_without_a_patch_leaves_no_content(command: str) -> None:
+    capture = _capture(_cx_batch(_cx_shell_decision(), _cx_shell_result(command)))
+    decision, result = capture.tool_call_observations
+    assert (result.file_paths, result.tool_input) == ([], None)
+    assert set(result.raw) == {
+        "event.name",
+        "tool_name",
+        "conversation.id",
+        "call_id",
+    }
+    derived = derive_tool_decisions([decision, result])
+    assert derived.decisions == ()
+    assert derived.skipped == {"not_an_edit": 1}
 
 
 @pytest.mark.parametrize(
@@ -1766,7 +1504,10 @@ def _cx_patch_decision(call_id: str = "k", **attrs: object) -> dict[str, Any]:
 
 
 def _cx_patch_result(
-    call_id: str = "k", *, patch: str = _V4A_TWO_FILES, observed_ns: str = "2000000000"
+    call_id: str = "k",
+    *,
+    patch: str = _V4A_TWO_FILES,
+    observed_ns: str = "1783542930999000000",
 ) -> dict[str, Any]:
     record = _cx_record(
         **{
@@ -1779,13 +1520,6 @@ def _cx_patch_result(
     )
     record["observedTimeUnixNano"] = observed_ns
     return record
-
-
-def _export(cache, *records, client="dev-a") -> list[tuple[str | None, str | None]]:
-    with cache.batch(org_id=ORG, credential=("ingest", client)) as batch:
-        capture = parse_otlp_logs(_cx_batch(*records), org_id=ORG, batch=batch)
-    assert capture.records_translated <= len(records)
-    return [(d.call_ref_id, d.file_path) for d in capture.decisions]
 
 
 @pytest.mark.parametrize(
@@ -1803,143 +1537,61 @@ def test_cx_automated_reviewer_verdicts_are_captured(decision, kind) -> None:
             _cx_patch_result(),
         )
     )
-    assert [(d.verdict_kind, d.file_path) for d in facts] == [
+    assert {(d.verdict_kind, d.file_path) for d in facts} == {
         (kind, "calc.py"),
         (kind, "util.py"),
-    ]
+    }
 
 
-@pytest.mark.parametrize("decision", ["approved", "denied"])
-@pytest.mark.parametrize("order", ["together", "decision_first", "result_first"])
-def test_cx_patch_verdict_keeps_every_file(decision, order) -> None:
-    cache = ToolExportCorrelator()
-    verdict, result = _cx_patch_decision(decision=decision), _cx_patch_result()
-    if order == "together":
-        rows = _export(cache, verdict, result)
-    else:
-        first, second = (
-            (verdict, result) if order == "decision_first" else (result, verdict)
-        )
-        assert _export(cache, first) == []
-        rows = _export(cache, second)
-    assert rows == [("k", "calc.py"), ("k", "util.py")]
-
-
-def test_repeated_results_match_when_only_their_clock_differs() -> None:
-    cache = ToolExportCorrelator()
-    assert _export(cache, _cx_patch_decision()) == []
-    rows = _export(
-        cache, _cx_patch_result(), _cx_patch_result(observed_ns="3000000000")
+def test_shell_verdict_discards_command_and_output_before_matching():
+    record = _cx_shell_decision(
+        extra={
+            "arguments": json.dumps({"cmd": "pwd"}),
+            "output": "private-output",
+            "cmd": "pwd",
+        }
     )
-    assert rows == [("k", "calc.py"), ("k", "util.py")]
+    [half] = _capture(_cx_batch(record)).tool_call_observations
+    assert half.raw["decision"] == "approved"
+    assert half.raw["source"] == "User"
+    assert "pwd" not in half.model_dump_json()
+    assert "private-output" not in half.model_dump_json()
 
 
-def test_conflicting_results_keep_the_verdict_without_a_path() -> None:
-    cache = ToolExportCorrelator()
-    assert _export(cache, _cx_patch_decision()) == []
-    other = "*** Begin Patch\n*** Delete File: other.py\n*** End Patch"
-    assert _export(cache, _cx_patch_result(), _cx_patch_result(patch=other)) == [
-        ("k", None)
-    ]
+def test_tool_path_redaction_removes_credential_without_losing_safe_siblings():
+    from sediment_core.redaction import redact_fact
+
+    stored = []
+    for suffix in ("x", "y"):
+        secret = "sk-proj-" + suffix * 25
+        patch = f"*** Begin Patch\n*** Add File: {secret}.py\n+x\n*** Add File: safe.py\n+y\n*** End Patch"
+        decision, half = _capture(
+            _cx_batch(_cx_patch_decision(), _cx_patch_result(patch=patch))
+        ).tool_call_observations
+        clean, _ = redact_fact(half)
+        assert secret not in clean.model_dump_json()
+        assert clean.file_paths == ["safe.py"]
+        assert {change.location for change in clean.ingest_transformations} == {
+            "/file_paths",
+            "/tool_input",
+        }
+        [row] = derive_tool_decisions([decision, clean]).decisions
+        assert row.file_path == "safe.py"
+        assert secret not in row.model_dump_json()
+        stored.append(clean)
+    assert stored[0].tool_input_sha256 == stored[1].tool_input_sha256
 
 
-def test_redelivered_decision_does_not_outgrow_its_entry() -> None:
-    cache = ToolExportCorrelator(max_entry_bytes=3000)
-    large = _cx_patch_decision(note="x" * 2000)
-    assert _export(cache, large) == _export(cache, large) == []
-    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
-
-
-def test_oversized_decision_is_stored_at_once() -> None:
-    cache = ToolExportCorrelator(max_entry_bytes=1000)
-    assert _export(cache, _cx_patch_decision(note="x" * 2000)) == [("k", None)]
-    assert len(cache) == 0
-
-
-def test_another_clients_results_do_not_evict_a_waiting_decision() -> None:
-    cache = ToolExportCorrelator(max_entries=3)
-    assert _export(cache, _cx_patch_decision()) == []
-    for number in range(5):
-        call = f"b{number}"
-        _export(cache, _cx_patch_decision(call), _cx_patch_result(call), client="b")
-    assert len(cache) == 3
-    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
-
-
-def test_expired_decision_goes_out_with_its_own_credentials_next_export() -> None:
-    now = [0.0]
-    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
-    shell = _cx_shell_decision(call_id="unproven")
-    assert _export(cache, _cx_patch_decision(), shell) == []
-    now[0] = 61.0
-    assert _export(cache, client="b") == []
-    assert _export(cache) == [("k", None)]
-    assert _export(cache) == []
-    assert len(cache) == 0
-
-
-def test_restore_returns_decisions_that_failed_to_store() -> None:
-    now = [0.0]
-    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
-
-    def failed_export(*records):
-        with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as batch:
-            facts = parse_otlp_logs(_cx_batch(*records), org_id=ORG, batch=batch)
-        assert facts.decisions
-        return batch
-
-    _export(cache, _cx_patch_decision())
-    batch = failed_export(_cx_patch_result())
-    # Another verdict on the call can store before the failure comes back.
-    later = _cx_patch_decision(decision="denied")
-    assert len(_export(cache, later)) == 2
-    cache.restore(batch)
-    assert _export(cache, _cx_patch_result()) == [("k", "calc.py"), ("k", "util.py")]
-
-    _export(cache, _cx_patch_decision("late"))
-    now[0] = 61.0
-    cache.restore(failed_export())
-    assert _export(cache) == [("late", None)]
-
-
-@pytest.mark.parametrize("reuse", ["complete", "result_only"])
-def test_restored_decision_keeps_the_result_that_it_matched(reuse) -> None:
-    now = [0.0]
-    cache = ToolExportCorrelator(ttl_seconds=60, clock=lambda: now[0])
-    _export(cache, _cx_patch_decision())
-    with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as failed:
-        parse_otlp_logs(_cx_batch(_cx_patch_result()), org_id=ORG, batch=failed)
-
-    # Another export reuses the call ID before the failure comes back.
-    other = "*** Begin Patch\n*** Delete File: unrelated.py\n*** End Patch"
-    records = [_cx_patch_result(patch=other)]
-    if reuse == "complete":
-        records.insert(0, _cx_patch_decision(note="another call"))
-    _export(cache, *records)
-
-    cache.restore(failed)
-    assert _export(cache) == [("k", "calc.py"), ("k", "util.py")]
-    now[0] = 61.0
-    assert _export(cache) == []
-
-
-def test_restored_decisions_respect_the_entry_limit() -> None:
-    cache = ToolExportCorrelator(max_entry_bytes=3000)
-    _export(cache, _cx_patch_decision(note="x" * 2000))
-    with cache.batch(org_id=ORG, credential=("ingest", "dev-a")) as failed:
-        result = _cx_patch_result(patch=_V4A_TWO_FILES + "x" * 2000)
-        parse_otlp_logs(_cx_batch(result), org_id=ORG, batch=failed)
-    _export(cache, _cx_patch_decision(note="y" * 2000))
-    cache.restore(failed)
-    assert all(entry.size <= 3000 for entry in cache._waiting.values())
-    # The context didn't fit. The verdict did.
-    assert _export(cache) == [("k", None)]
-
-
-def test_ordinary_split_replay_adds_no_pathless_decision() -> None:
-    cache = ToolExportCorrelator()
-    verdict, result = _cx_patch_decision(), _cx_patch_result()
-    rows = []
-    for records in ([verdict], [result], [verdict], [result], [verdict, result]):
-        rows += _export(cache, *records)
-    assert set(rows) == {("k", "calc.py"), ("k", "util.py")}
+def test_reused_call_id_keeps_source_nanosecond_order():
+    records = []
+    for path in ("first.py", "second.py"):
+        records.extend(
+            [_cx_patch_decision(), _cx_patch_result(patch=f"*** Add File: {path}")]
+        )
+    for n, record in enumerate(records):
+        record["observedTimeUnixNano"] = str(1783542925000000000 + 100 * n)
+    halves = _capture(_cx_batch(*reversed(records))).tool_call_observations
+    assert [h.submicrosecond_ns for h in halves] == [300, 200, 100, 0]
+    evidence = derive_tool_decisions(halves)
+    assert {row.file_path for row in evidence.decisions} == {"first.py", "second.py"}
+    assert not evidence.skipped

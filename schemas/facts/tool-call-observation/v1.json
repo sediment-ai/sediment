@@ -1,0 +1,260 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/facts/tool-call-observation/v1.json",
+  "title": "ToolCallObservation",
+  "description": "One half of a tool call: its verdict or its result.",
+  "type": "object",
+  "properties": {
+    "observation_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Stable ID for this half of the tool call. Quarantine it to exclude the half."
+    },
+    "org_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The deployment's tenant id, normalized. Bound to the server."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The coding-agent session this belongs to (ADR 0002)."
+    },
+    "user_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The developer identity when known. Null when capture omitted it."
+    },
+    "agent_harness": {
+      "enum": [
+        "claude-code",
+        "copilot",
+        "codex",
+        "cursor",
+        "pi"
+      ],
+      "type": "string",
+      "description": "Which coding agent harness produced this fact."
+    },
+    "client_id": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The configured name of the credential that delivered the event. The API sets it. Halves from two credentials never match."
+    },
+    "attestation": {
+      "enum": [
+        "client_self_asserted",
+        "gateway",
+        "ci_integration",
+        "platform",
+        "forge_hmac"
+      ],
+      "type": "string",
+      "description": "The source that the API verified. A payload can't choose it."
+    },
+    "phase": {
+      "enum": [
+        "decision",
+        "result"
+      ],
+      "type": "string",
+      "description": "Which half this is: the verdict on the call, or its result."
+    },
+    "tool_name": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "The tool that the event names."
+    },
+    "call_ref_kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "model_call",
+            "tool_call"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The namespace of `call_ref_id`. Null exactly when `call_ref_id` is null."
+    },
+    "call_ref_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The tool call that both halves name. Null only for a verdict whose source named no call."
+    },
+    "verdict_kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "explicit_accept",
+            "explicit_reject",
+            "implicit_apply",
+            "policy_deny",
+            "auto_classifier_deny"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who or what decided, and how. Set on a decision and null on a result."
+    },
+    "file_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "The files that a result's input names, in its order. Empty on a decision, and when nothing proves an edit."
+    },
+    "tool_input": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The input as the source serialized it, after Basic redaction. Null on a decision and for a shell command that isn't a proven patch."
+    },
+    "tool_input_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one."
+    },
+    "submicrosecond_ns": {
+      "type": "integer",
+      "maximum": 999,
+      "minimum": 0,
+      "description": "Nanoseconds beyond the whole microseconds in occurred_at (0–999). Zero for an undated result."
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When the event happened, by the source's clock. A decision always has one."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When Sediment stored the fact, stamped server-side. Windows and ordering anchor on this, never on a client clock."
+    },
+    "raw": {
+      "type": "object",
+      "additionalProperties": {},
+      "description": "The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it."
+    },
+    "ingest_transformations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IngestTransformation"
+      },
+      "description": "Every credential redaction and representability change that ingest made to this Fact, without original values."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "observation_id",
+    "org_id",
+    "session_id",
+    "user_id",
+    "agent_harness",
+    "client_id",
+    "attestation",
+    "phase",
+    "tool_name",
+    "call_ref_kind",
+    "call_ref_id",
+    "verdict_kind",
+    "file_paths",
+    "tool_input",
+    "tool_input_sha256",
+    "submicrosecond_ns",
+    "occurred_at",
+    "captured_at",
+    "raw",
+    "ingest_transformations"
+  ],
+  "$defs": {
+    "IngestTransformation": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string",
+          "pattern": "^(/[a-z_]+|/[0-9]+)+$",
+          "description": "JSON-pointer-like path to the changed value. It stops at captured objects because their keys are content."
+        },
+        "operation": {
+          "enum": [
+            "redacted",
+            "replaced",
+            "nulled"
+          ],
+          "type": "string",
+          "description": "What ingest did to the value."
+        },
+        "reason": {
+          "enum": [
+            "structured_credential",
+            "authorization_header",
+            "api_key_assignment",
+            "bearer_token",
+            "provider_key",
+            "url_credentials",
+            "nul_code_point",
+            "unpaired_surrogate",
+            "non_finite_number",
+            "number_out_of_range"
+          ],
+          "type": "string",
+          "description": "Closed reason code; never the original value."
+        },
+        "count": {
+          "type": "integer",
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "description": "Number of changes with this operation and reason at this location."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "operation",
+        "reason",
+        "count"
+      ]
+    }
+  }
+}

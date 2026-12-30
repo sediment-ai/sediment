@@ -44,6 +44,7 @@ from sediment_derive.repository_identity import (
     repository_read_key,
 )
 from sediment_derive.session_commit import SessionCommitBindingResult
+from sediment_derive.tool_decisions import read_developer_decisions
 
 SUPPORTING_FACT_LIMIT = 50_000
 
@@ -207,12 +208,15 @@ def load_operational_cohort(
     call_ids = {item.inference_call_id for item in summaries}
     calls = snapshot.read_report_inference_calls(org_id, inference_call_ids=call_ids)
     session_ids = {item.session_id for item in summaries}
-    decisions = snapshot.read_decisions(
-        org_id,
-        include_raw=False,
-        captured_through=as_of,
-        session_ids=session_ids,
-        limit=supporting_fact_limit,
+    decisions = list(
+        read_developer_decisions(
+            snapshot,
+            org_id,
+            include_raw=False,
+            captured_through=as_of,
+            session_ids=session_ids,
+            limit=supporting_fact_limit,
+        ).decisions
     )
     observations = snapshot.read_edit_observations(
         org_id,

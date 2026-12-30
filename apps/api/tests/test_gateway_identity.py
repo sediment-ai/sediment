@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sediment_derive import read_developer_decisions
 from sediment_core import REDACTION_MARKER, FactStore
 
 from sediment_api.config import settings
@@ -380,7 +381,7 @@ def test_gateway_and_otlp_share_full_device_key_and_separate_agent(client):
     assert (
         calls["fleet_agent"].user_id is None and calls["fleet_agent"].agent_id == device
     )
-    [observed] = store.read_decisions(settings.org_id)
+    [observed] = read_developer_decisions(store, settings.org_id).decisions
     [metadata] = store.read_sessions(settings.org_id)
     assert metadata.user_id == human.user_id == observed.user_id == device
     assert not metadata.user_id_conflict

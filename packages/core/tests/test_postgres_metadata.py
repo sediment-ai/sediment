@@ -20,6 +20,7 @@ from sediment_core.models import (
     RejectedEdit,
     RetryLinkage,
     SessionCommitObservation,
+    ToolCallObservation,
     VendorRetentionObservation,
 )
 from sediment_core.postgres_schema import metadata
@@ -40,6 +41,7 @@ _FACT_MODELS = {
     "repository_renames": RepositoryRename,
     "compute_allocations": ComputeAllocation,
     "vendor_retention_observations": VendorRetentionObservation,
+    "tool_call_observations": ToolCallObservation,
 }
 
 
@@ -153,6 +155,8 @@ def test_postgres_metadata_preserves_natural_key_unique_indexes() -> None:
         "uq_rejected_edits_part",
         "uq_vendor_retention_source",
         "uq_vendor_retention_window",
+        "uq_tool_calls_decision",
+        "uq_tool_calls_result",
         "uq_retry_linkages_calls",
         "uq_ci_run",
         "uq_pushes_natural",

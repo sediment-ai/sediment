@@ -30,11 +30,13 @@ from .models import (
     RetryLinkage,
     ReasoningPart,
     TextPart,
+    ToolCallObservation,
     ToolCallPart,
     ToolCallResponsePart,
     TransformationOperation,
     TransformationReason,
     VendorRetentionObservation,
+    tool_input_digest,
 )
 
 REDACTION_MARKER = "[REDACTED_CREDENTIAL]"
@@ -47,6 +49,7 @@ RedactableFact = (
     | RejectedEdit
     | RetryLinkage
     | VendorRetentionObservation
+    | ToolCallObservation
     | CIOutcome
     | Push
 )
@@ -560,9 +563,21 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
             )
         elif isinstance(fact, RejectedEdit):
             fields = ("proposed", "removed_text", "context_before", "context_after")
+        elif isinstance(fact, ToolCallObservation):
+            fields = ("tool_input",)
+            safe_paths = []
+            for path in fact.file_paths:
+                audit.content("/file_paths", path)
+                cleaned = audit.text("/file_paths", path, _redact_text)
+                if cleaned == path and REDACTION_MARKER not in path:
+                    safe_paths.append(path)
+            updates["file_paths"] = safe_paths
         for name in fields:
             if (value := getattr(fact, name)) is not None:
                 audit.content(f"/{name}", value)
                 updates[name] = audit.text(f"/{name}", value, _redact_text)
+        if isinstance(stored := updates.get("tool_input"), str):
+            # Never keep a digest of the unredacted input.
+            updates["tool_input_sha256"] = tool_input_digest(stored)
     updates["ingest_transformations"] = [*fact.ingest_transformations, *audit.entries]
     return cast(FactT, fact.model_copy(update=updates)), audit.totals

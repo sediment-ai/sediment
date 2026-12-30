@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
+from sediment_derive import read_developer_decisions
 from sediment_api.config import settings
 from sediment_api.main import app
 
@@ -131,7 +132,7 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         # The same service and pool recover after the owned database is restored.
         assert app.state.fact_store is store
         assert store.read_inference_calls(settings.org_id) == []
-        assert store.read_decisions(settings.org_id) == []
+        assert not read_developer_decisions(store, settings.org_id).decisions
         assert store.read_sessions(settings.org_id) == []
         restored_gateway = client.post(
             "/ingest/gateway", headers=headers, content=gateway_bytes
@@ -152,7 +153,7 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         assert call.raw == gateway_payload["payload"]
         assert call.model == "test-model"
         assert call.output_messages[0].parts[0].content == "ok"
-        decisions = store.read_decisions(settings.org_id)
+        decisions = read_developer_decisions(store, settings.org_id).decisions
         assert {decision.call_ref_id for decision in decisions} == {
             "outage-call",
             "outage-call-2",
@@ -186,7 +187,7 @@ def test_runtime_database_outage_preserves_http_contracts_and_credentials(
         assert replay_gateway.json()["stored"] is False
         assert replay_otlp.json() == {}
         assert store.read_inference_calls(settings.org_id) == [call]
-        assert store.read_decisions(settings.org_id) == decisions
+        assert read_developer_decisions(store, settings.org_id).decisions == decisions
         assert store.read_sessions(settings.org_id) == sessions
 
     assert bad_auth.status_code == 401

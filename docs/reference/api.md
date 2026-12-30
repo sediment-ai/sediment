@@ -276,7 +276,7 @@ Status codes:
 
 ## POST /v1/logs
 
-Stores Developer decisions, and separate Copilot retention scores. Split tool exports require the same worker and credential within 15 minutes. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
+Stores Copilot decisions and retention scores, and each half of a Claude Code or Codex tool call. The halves can arrive in any order, in separate exports and at different API processes, with the same credential. The response follows the PostgreSQL commit. Returns `{}` — the empty OTLP/HTTP JSON `ExportLogsServiceResponse`, which means full success. Per-record dedup is invisible to the exporter: a redelivered record is counted in the server log, never reported back.
 
 **Auth:** Bearer token with `ingest:client` scope in `SEDIMENT_INGEST_TOKENS`. Verified source `client_self_asserted`. Also accepts the client-only `$SEDIMENT_API_BEARER_TOKEN`.
 

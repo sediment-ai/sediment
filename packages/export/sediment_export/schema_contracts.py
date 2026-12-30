@@ -26,6 +26,7 @@ from sediment_core import (
     SessionCommitObservation,
     VendorRetentionObservation,
     TextPart,
+    ToolCallObservation,
     ToolCallPart,
     ToolCallResponsePart,
 )
@@ -215,6 +216,12 @@ CONTRACT_GROUPS: tuple[
                 "One retention score that a vendor measured.",
             ),
             _contract(
+                ToolCallObservation,
+                "facts",
+                "tool-call-observation",
+                "One half of a tool call: its verdict or its result.",
+            ),
+            _contract(
                 ComputeAllocation,
                 "facts",
                 "compute-allocation",
@@ -251,7 +258,7 @@ CONTRACT_GROUPS: tuple[
                 "facts",
                 "quarantine-record",
                 "One append-only fact quarantine action.",
-                version=9,
+                version=10,
             ),
             _contract(
                 RepositoryRename,

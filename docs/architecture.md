@@ -32,6 +32,9 @@ flowchart TD
 | [Platform](capture/team.md#capture-compute-allocations) | Session CPU and memory allocations. |
 | [Forge and CI](capture/team.md#configure-push-and-ci-capture) | Pushes, pull request revisions and merges, repository renames and CI outcomes. A Push triggers a Git Mirror refresh. The Mirror supplies diffs. |
 
+Claude Code and Codex report the verdict and the result of a tool call separately.
+Sediment stores both and [matches them](adr/0033-split-tool-call-facts.md) when it reads.
+
 Compare decisions within one Agent harness. Edit retention and Fate derive
 from observed text. A formatter can change a file, and a missing observation
 window leaves external changes unknown.
@@ -111,13 +114,15 @@ Session together. Similar tasks in different Sessions can cross the split.
 | Channel | What the server can receive |
 | --- | --- |
 | Commit observation | Session, repository and commit identifiers |
-| Claude Code and Codex telemetry | Tool arguments and patch text even with transcripts off. |
+| Claude Code and Codex telemetry | Edit arguments and patch text even with transcripts off. |
 | Transcripts | Applied and removed text, text around deletions, file contents and refused proposals |
 | Gateway | Full prompts and responses |
 
 Before storage, Claude Code and Codex Translators remove account email and
 account IDs but keep explicit user IDs. Basic redaction replaces recognized
-credentials and can miss secrets.
+credentials and can miss secrets. Sediment keeps edit input and patch text even
+when a decision and its result never match. For Codex shell commands that aren't
+patches, it keeps identifiers and drops the command text and output.
 
 Protect Mirrors, exports and [sender buffers](capture/local.md#preserve-prepared-payloads-through-outages)
 separately. The optional SQLite buffer holds unredacted requests unless you

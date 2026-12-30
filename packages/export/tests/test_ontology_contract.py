@@ -7,12 +7,12 @@ from datetime import timedelta
 from random import Random
 from pathlib import Path
 from sediment_capture import (
-    ToolExportCorrelator,
     parse_otlp_logs,
     parse_push,
     validate_native_events,
 )
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from sediment_core import (
@@ -28,6 +28,8 @@ from sediment_core import (
     PushCommitCoverage,
     RejectedEdit,
     SessionCommitObservation,
+    ToolCallObservation,
+    ToolCallPart,
     DecisionVerdictKind,
 )
 from sediment_cli import transcript
@@ -41,9 +43,14 @@ from sediment_derive.ci_resolution import (
 )
 from sediment_derive.recovery import RecoveryPolicy, derive_recovery_result
 from sediment_derive.repository_context import read_repository_context
+from sediment_derive.tool_decisions import read_developer_decisions
 from sediment_derive.survival import derive_fate_result, latest_snapshots
 from sediment_derive.survival_scoring import four_gram_containment
+from sediment_derive import derive_rollout_result
 from sediment_export import build_derived_bundle
+from sediment_export.attributed_completions import (
+    assemble_attributed_completions_result,
+)
 from sediment_export.bounded_training import project_training_bundle
 from sediment_export.derived_bundle import DerivationScope
 from sediment_export.jsonl import write_jsonl
@@ -1157,7 +1164,7 @@ def test_capture_preserves_keyless_writes_and_declines_forged_provenance(
 )
 @pytest.mark.parametrize("reverse", [False, True])
 def test_split_tool_exports_match_one_delivery(
-    postgres_store, vendor, fixture, reverse
+    postgres_store_factory, vendor, fixture, reverse
 ):
     path = (
         Path(__file__).resolve().parents[2]
@@ -1166,31 +1173,223 @@ def test_split_tool_exports_match_one_delivery(
         / f"{fixture}.json"
     )
     payload = json.loads(path.read_text())
-    [expected] = parse_otlp_logs(payload, org_id="alpha").decisions
     [resource] = payload["resourceLogs"]
     [scope] = resource["scopeLogs"]
     records = scope["logRecords"]
     assert len(records) == 2
-    cache = ToolExportCorrelator()
-    for order in (records[::-1] if reverse else records, records):
-        for record in order:
+
+    def replayed(*exports):
+        _, store = postgres_store_factory()
+        for export in exports:
             split = {
                 "resourceLogs": [
-                    dict(resource, scopeLogs=[dict(scope, logRecords=[record])])
+                    dict(resource, scopeLogs=[dict(scope, logRecords=export)])
                 ]
             }
-            with cache.batch(
-                org_id="alpha", credential=("ingest:client", "alice")
-            ) as batch:
-                facts = parse_otlp_logs(split, org_id="alpha", batch=batch).decisions
-                postgres_store.store_session_facts(
-                    facts, source=AttestationSource.CLIENT
+            capture = parse_otlp_logs(split, org_id="alpha", client_id="alice")
+            store.store_session_facts(
+                capture.tool_call_observations, source=AttestationSource.CLIENT
+            )
+        assert store.read_decisions("alpha") == []
+        return [
+            _without_receipt(row)
+            for row in read_developer_decisions(store, "alpha").decisions
+        ]
+
+    order = records[::-1] if reverse else records
+    # Every replay agrees on the decision ID too, because the content names it.
+    [row] = expected = replayed(records)
+    assert row["file_path"] and row["call_ref_kind"] == "tool_call"
+    assert replayed(*([half] for half in (*order, *records))) == expected
+
+
+def _tool_call_halves(ontology_facts):
+    """Replace one stored Decision with the two events that would report it."""
+    decision = _alpha(
+        ontology_facts, DeveloperDecision, decision_id="decision-recursive"
+    )
+    call = next(
+        fact
+        for fact in ontology_facts
+        if isinstance(fact, InferenceCall) and fact.inference_call_id == "recursive"
+    )
+    message = call.output_messages[-1]
+    named = call.model_copy(
+        update={
+            "output_messages": [
+                message.model_copy(
+                    update={
+                        "parts": [
+                            *message.parts,
+                            ToolCallPart(id="split", name="apply_patch"),
+                        ]
+                    }
                 )
-        [row] = postgres_store.read_decisions("alpha")
-        assert row.file_path and row.call_ref_kind == "tool_call"
-        assert row == expected.model_copy(
-            update={"decision_id": row.decision_id, "captured_at": row.captured_at}
+            ]
+        }
+    )
+    half = dict(
+        org_id="alpha",
+        session_id=decision.session_id,
+        user_id=decision.user_id,
+        agent_harness="codex",
+        client_id="alice",
+        tool_name="apply_patch",
+        call_ref_kind="tool_call",
+        call_ref_id="split",
+    )
+    verdict = ToolCallObservation(
+        **half,
+        observation_id="verdict",
+        phase="decision",
+        verdict_kind="explicit_accept",
+        occurred_at=decision.occurred_at,
+        captured_at=START + timedelta(minutes=3),
+    )
+    result = ToolCallObservation(
+        **half,
+        observation_id="result",
+        phase="result",
+        file_paths=["fibonacci.py", "test_fibonacci.py"],
+        tool_input="patch",
+        occurred_at=decision.occurred_at + timedelta(seconds=2),
+        captured_at=START + timedelta(minutes=4),
+    )
+    others = [
+        fact
+        for fact in ontology_facts
+        if fact is not call
+        and not (
+            isinstance(fact, DeveloperDecision)
+            and fact.org_id == "alpha"
+            and fact.verdict_kind.applied
         )
+    ]
+    return [named, *others], verdict, result
+
+
+def _split_files(bundle):
+    return {
+        (decision.call_ref_id, decision.file_path)
+        for row in bundle.attributed_completions
+        for decision in row.decisions
+        if decision.agent_harness == "codex"
+    }
+
+
+def test_split_tool_calls_replay_to_the_same_training_rows(
+    ontology_facts, replay, tmp_path
+):
+    facts, verdict, result = _tool_call_halves(ontology_facts)
+    facts = [*facts, verdict, result]
+    _, mirrors, first = replay(facts)
+    expected = _training(first, mirrors, tmp_path / "first")
+    assert _split_files(first) == {
+        ("split", "fibonacci.py"),
+        ("split", "test_fibonacci.py"),
+    }
+    # The explicit verdict must reach a trainer, or equal bytes prove nothing.
+    assert expected["sft"][0]
+    for seed in range(4):
+        shuffled = [
+            fact.model_copy(
+                update={
+                    "observation_id": f"{fact.observation_id}-{seed}",
+                    "captured_at": START + timedelta(minutes=5 - seed % 2),
+                }
+            )
+            if isinstance(fact, ToolCallObservation)
+            else fact
+            for fact in facts
+        ]
+        Random(seed).shuffle(shuffled)
+        _, mirrors, bundle = replay(shuffled)
+        assert _evidence(bundle) == _evidence(first)
+        assert _training(bundle, mirrors, tmp_path / str(seed)) == expected
+
+
+@pytest.mark.parametrize("late", ["verdict", "result"])
+def test_a_half_received_after_the_cutoff_changes_no_earlier_read(
+    ontology_facts, postgres_store_factory, tmp_path, late
+):
+    facts, verdict, result = _tool_call_halves(ontology_facts)
+    halves = {"verdict": verdict, "result": result}
+    halves[late] = halves[late].model_copy(
+        update={"captured_at": CUTOFF + timedelta(microseconds=1)}
+    )
+    early = halves["result" if late == "verdict" else "verdict"]
+
+    def files(store, cutoff):
+        evidence = read_developer_decisions(store, "alpha", captured_through=cutoff)
+        return [d.file_path for d in evidence.decisions if d.call_ref_id == "split"]
+
+    seen = []
+    for delivered in ([early], [early, halves[late]], [halves[late], early]):
+        _, store = postgres_store_factory()
+        deliver(store, MirrorManager(tmp_path / f"m{len(seen)}"), [*facts, *delivered])
+        seen.append(files(store, CUTOFF))
+    # Before its result arrives the verdict stands without a file.
+    assert seen == [[None] if late == "result" else []] * 3
+    assert set(files(store, halves[late].captured_at)) == {
+        "fibonacci.py",
+        "test_fibonacci.py",
+    }
+
+
+def test_a_late_contradiction_reaches_every_standalone_reader(ontology_facts, replay):
+    """The newest half can be one that no decision cites."""
+    facts, verdict, result = _tool_call_halves(ontology_facts)
+    late = result.model_copy(
+        update={
+            "observation_id": "late",
+            "file_paths": ["other.py"],
+            "tool_input": "another patch",
+            "captured_at": CUTOFF + timedelta(minutes=5),
+        }
+    )
+    store, mirrors, _ = replay([*facts, verdict, result])
+    assert store.store_tool_call_observation(late)
+    completions = assemble_attributed_completions_result(store, mirrors, "alpha")
+    assert _split_files(SimpleNamespace(attributed_completions=completions.rows)) == {
+        ("split", None)
+    }
+    rollouts = derive_rollout_result(store, mirrors, "alpha")
+    for skipped in (completions.skipped, rollouts.skipped):
+        assert skipped["tool_decision.conflicting_results"] == 1
+    assert ("split", None) in {
+        (decision.call_ref_id, decision.file_path)
+        for rollout in rollouts.rollouts
+        for segment in rollout.segments
+        for turn in segment
+        for decision in turn.decisions
+    }
+
+
+def test_quarantine_of_either_half_withholds_its_files_until_release(
+    ontology_facts, replay, tmp_path
+):
+    facts, verdict, result = _tool_call_halves(ontology_facts)
+    store, mirrors, before = replay([*facts, verdict, result])
+    rows = _training(before, mirrors, tmp_path / "before")
+    for index, (half, hidden_files, reason) in enumerate(
+        (
+            (result, {("split", None)}, "tool_decision.missing_result"),
+            (verdict, set(), "tool_decision.unmatched_result"),
+        )
+    ):
+        key = (FactTable.TOOL_CALL_OBSERVATIONS, half.observation_id)
+        store.quarantine_fact("alpha", *key, reason="review")
+        hidden = _snapshot(store, mirrors, "alpha")
+        assert _split_files(hidden) == hidden_files
+        assert hidden.skipped[reason] == 1
+        store.release_fact("alpha", *key, reason="cleared")
+        after = _snapshot(store, mirrors, "alpha")
+        assert after.quarantine_revision == before.quarantine_revision + 2 * (index + 1)
+        assert _evidence(after) == _evidence(before)
+        assert _normalized_training(
+            _training(after, mirrors, tmp_path / f"after-{index}"),
+            after.quarantine_revision,
+        ) == _normalized_training(rows, before.quarantine_revision)
 
 
 @pytest.mark.parametrize("seed", range(3))

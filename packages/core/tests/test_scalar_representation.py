@@ -159,6 +159,30 @@ INVENTORY = {
         "Transformation audit": ["ingest_transformations"],
         "Aware timestamp": ["occurred_at?", "captured_at"],
     },
+    "tool_call_observations": {
+        "Identity": [
+            "observation_id",
+            "org_id",
+            "session_id",
+            "user_id?",
+            "client_id",
+            "tool_name",
+            "call_ref_id?",
+        ],
+        "Identity list": ["file_paths"],
+        "Closed vocabulary": [
+            "agent_harness",
+            "attestation",
+            "phase",
+            "call_ref_kind?",
+            "verdict_kind?",
+        ],
+        "Content digest": ["tool_input_sha256?"],
+        "Nanosecond remainder": ["submicrosecond_ns"],
+        "Opaque content": ["tool_input?", "raw"],
+        "Transformation audit": ["ingest_transformations"],
+        "Aware timestamp": ["occurred_at?", "captured_at"],
+    },
     "retry_linkages": {
         "Identity": [
             "retry_linkage_id",
@@ -306,6 +330,7 @@ FACT_MODELS = {
     "rejected_edits": models.RejectedEdit,
     "retry_linkages": models.RetryLinkage,
     "vendor_retention_observations": models.VendorRetentionObservation,
+    "tool_call_observations": models.ToolCallObservation,
     "compute_allocations": models.ComputeAllocation,
     "ci_outcomes": models.CIOutcome,
     "pushes": models.Push,
@@ -345,6 +370,8 @@ def fact(table, **changes):
         tool_name="Edit",
         metric_kind="four_gram_symmetric",
         score=0.5,
+        client_id="laptop",
+        phase="decision",
         rejected_call_id="rejected-1",
         accepted_call_id="accepted-1",
         provider="github_actions" if table == "ci_outcomes" else "github",
@@ -486,6 +513,22 @@ def test_native_identities_reject_unrepresentable_characters(table, field, bad):
 def test_tool_call_identity_inside_opaque_content_is_validated(part, bad):
     with pytest.raises(ValidationError):
         part(id="tool" + bad, name="Edit", result=None)
+
+
+def test_tool_clock_requires_a_bounded_remainder_and_an_event_time():
+    table = "tool_call_observations"
+    assert fact(table, submicrosecond_ns=999).submicrosecond_ns == 999
+    for value in (-1, 1000, True):
+        with pytest.raises(ValidationError):
+            fact(table, submicrosecond_ns=value)
+    with pytest.raises(ValidationError):
+        fact(
+            table,
+            phase="result",
+            verdict_kind=None,
+            occurred_at=None,
+            submicrosecond_ns=1,
+        )
 
 
 INTEGER_FIELDS = [

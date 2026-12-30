@@ -58,6 +58,7 @@ from sediment_core.store import (
     _FactSnapshot,
 )
 from sediment_derive.survival_scoring import RETENTION_SCORER_VERSION
+from sediment_derive.tool_decisions import read_developer_decisions
 from sediment_derive import (
     AbandonmentPolicy,
     AttributionPolicy,
@@ -671,9 +672,14 @@ def _build_derived_bundle(
             org_id, since=scope.since, until=scope.until, users=scope.users
         )
         sessions = {call.session_id for call in inference_calls}
-        decisions = snapshot.read_decisions(
-            org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
+        tool_decisions = read_developer_decisions(
+            snapshot,
+            org_id,
+            session_ids=sessions,
+            include_raw=False,
+            limit=_IDENTITY_LIMIT,
         )
+        decisions = list(tool_decisions.decisions)
         edit_observations = snapshot.read_edit_observations(
             org_id, session_ids=sessions, include_raw=False, limit=_IDENTITY_LIMIT
         )
@@ -790,7 +796,12 @@ def _build_derived_bundle(
             del abandonment, edit_observations, vendor_observations
             by_id = {inference_fact_id(call): call for call in inference_calls}
             excluded: Counter[str] = Counter()
-            skipped: Counter[str] = Counter()
+            skipped: Counter[str] = Counter(
+                {
+                    f"tool_decision.{key}": count
+                    for key, count in tool_decisions.skipped.items()
+                }
+            )
             selected_attributed = stage.records("attributed_completions")
             referenced_ids = _stage_attributed_completions(
                 attributed_result, by_id, scope, selected_attributed, skipped, excluded

@@ -31,6 +31,7 @@ from .mirror import MirrorManager
 from .provenance import Provenance
 from .rollout import CommitRef
 from .session_commit import SESSION_COMMIT_UNOBSERVED, bind_session_commit_keys_result
+from .tool_decisions import read_developer_decisions
 from .repository_context import (
     resolve_derivation_context,
     validate_context_boundary,
@@ -215,12 +216,17 @@ def _derive_abandonment(
     )
     result = AbandonmentResult(provenance=provenance, as_of=as_of)
 
-    decision_facts = (
-        store.read_decisions(org_id, include_raw=False)
-        if decisions is None
-        else list(decisions)
-    )
+    latest_half = None
+    if decisions is None:
+        evidence = read_developer_decisions(
+            store, org_id, include_raw=False, captured_through=as_of
+        )
+        decision_facts = list(evidence.decisions)
+        latest_half = evidence.latest_observation_at
+    else:
+        decision_facts = list(decisions)
     if not decision_facts:
+        result.as_of = as_of or latest_half
         return result
     push_facts = store.read_pushes(org_id) if pushes is None else list(pushes)
     completion_facts = (
@@ -238,8 +244,9 @@ def _derive_abandonment(
         org_id,
         as_of=as_of,
         repository_context=repository_context,
-        implicit_latest=lambda _ctx: _as_of(
-            decision_facts, push_facts, completion_facts
+        implicit_latest=lambda ctx: max(
+            latest_half or ctx.as_of,
+            _as_of(decision_facts, push_facts, completion_facts) or ctx.as_of,
         ),
     )
     effective_as_of = context.as_of

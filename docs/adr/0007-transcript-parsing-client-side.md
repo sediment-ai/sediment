@@ -105,11 +105,10 @@ no evidence that the change reached disk. Capture trims space, tab, CR and LF
 at path boundaries on native events. A local commit observation accepts
 neither a Push ID nor an attestation. The API supplies `client_self_asserted`.
 
-Claude and Codex tool exports can split one edit across requests. The
-[receiver](../capture/local.md#split-tool-exports) matches the two halves
-within one credential and Session. A shell decision needs a standalone
-apply_patch heredoc as evidence. An unfamiliar decision source supplies no
-verdict. Capture counts the record as untranslated.
+Claude and Codex tool exports can split one edit across requests. The API stores
+each half as a Fact, and [a Derivation](0033-split-tool-call-facts.md) matches them.
+A shell decision needs a standalone apply_patch heredoc as evidence. An unfamiliar
+decision source supplies no verdict. Capture counts the record as untranslated.
 
 ### Derive retention from visible snapshots
 

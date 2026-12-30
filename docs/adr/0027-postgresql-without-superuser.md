@@ -137,7 +137,8 @@ applications from creating roles.
 | Operator role | The existing policy, unchanged: `SELECT` on every table, `INSERT` on `fact_quarantine`, and `USAGE` on its identity sequence. |
 
 Migration 0020 removes the Session summary columns. Migration 0021 adds
-`vendor_retention_observations`, a Fact table with the same grants. The migrator reconciles
+`vendor_retention_observations`, a Fact table with the same grants. Migration 0023
+adds `tool_call_observations` with the same grants. The migrator reconciles
 grants and the runtime validator rejects any remaining `UPDATE` privilege,
 including a grant on one column. The effective-permission queries use `pg_roles`,
 `pg_auth_members`, `pg_has_role`, and the `has_*_privilege` functions, which

@@ -8,12 +8,14 @@ from pathlib import Path
 
 import pytest
 import sediment_core.postgres_migrations as postgres_migrations
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 
+from sediment_core import DeveloperDecision, FactStore
 from sediment_core.postgres_migrations import (
     HEAD_REVISION,
     MIGRATION_LOCK_KEY,
@@ -77,6 +79,7 @@ def test_postgres_upgrade_creates_complete_schema_and_is_idempotent(
             "repository_renames",
             "compute_allocations",
             "vendor_retention_observations",
+            "tool_call_observations",
         }
     finally:
         engine.dispose()
@@ -294,7 +297,7 @@ def test_postgres_baseline_revision_is_frozen_from_live_metadata() -> None:
 
 
 def test_cursor_agent_harness_migration_replaces_all_four_checks() -> None:
-    assert postgres_migrations.HEAD_REVISION == "0022_capture_evidence"
+    assert postgres_migrations.HEAD_REVISION == "0023_tool_call_observations"
     constraints = {
         "developer_decisions": "ck_decisions_agent_harness",
         "edit_observations": "ck_edit_observations_agent_harness",
@@ -607,5 +610,34 @@ def test_reset_revisions_refuse_populated_database_unchanged(
             assert _schema(database_url) == before
         with engine.connect() as connection:
             assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+    finally:
+        engine.dispose()
+
+
+def test_tool_call_migration_keeps_existing_facts(postgres_database_factory) -> None:
+    url = postgres_database_factory(migrated=False)
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            config = postgres_migrations._alembic_config()
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0022_capture_evidence")
+        store = FactStore(engine)
+        decision = DeveloperDecision(
+            org_id="acme",
+            session_id="s1",
+            agent_harness="cursor",
+            verdict_kind="explicit_accept",
+            interaction_mode="agent",
+        )
+        assert store.store_decision(decision)
+        store.quarantine_fact(
+            "acme", "developer_decisions", decision.decision_id, reason="review"
+        )
+        upgrade_database(url)
+        assert store.read_decisions("acme", include_quarantined=True) == [decision]
+        assert store.read_decisions("acme") == []
+        store.quarantine_fact("acme", "tool_call_observations", "half", reason="review")
+        assert store.count_quarantine_log("acme") == 2
     finally:
         engine.dispose()

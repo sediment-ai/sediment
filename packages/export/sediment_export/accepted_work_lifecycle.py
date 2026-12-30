@@ -26,6 +26,7 @@ from sediment_derive.session_commit import (
     SessionCommitBindingResult,
     bind_session_commit_keys_result,
 )
+from sediment_derive.tool_decisions import read_developer_decisions
 import json
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -466,7 +467,11 @@ def _load_lifecycle_cohort(
         calls = snapshot.read_report_inference_calls(org_id, captured_through=boundary)
         return _LifecycleCohort(
             calls=calls,
-            decisions=snapshot.read_decisions(org_id, captured_through=boundary),
+            decisions=list(
+                read_developer_decisions(
+                    snapshot, org_id, captured_through=boundary, include_raw=False
+                ).decisions
+            ),
             observations=snapshot.read_edit_observations(
                 org_id, captured_through=boundary, include_raw=False
             ),

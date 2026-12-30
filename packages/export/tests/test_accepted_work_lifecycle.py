@@ -149,6 +149,10 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
         def quarantine_revision(self, org_id):
             return 0
 
+        @contextmanager
+        def read_snapshot(self):
+            yield self
+
         def read_repository_evidence(
             self, org_id, *, captured_through, source_keys=(), **kwargs
         ):
@@ -235,6 +239,9 @@ def test_scoped_lifecycle_uses_only_bounded_authoritative_inputs(
         "limit": scope.max_inference_calls,
     }
     assert reads["read_decisions"]["captured_through"] == scope.as_of
+    halves = reads["read_tool_call_observations"]
+    assert halves["captured_through"] == scope.as_of
+    assert halves["session_ids"] == set() and halves["limit"] == 200_000
     assert reads["read_session_commit_observations"]["as_of"] == scope.as_of
     assert captured["attribution"]["pushes"] == []
     assert captured["attribution"]["note_session_ids_by_commit"] == {}
@@ -731,6 +738,9 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
 
         def read_decisions(self, org_id, **kwargs):
             return list(reversed(decisions))
+
+        def read_tool_call_observations(self, org_id, **kwargs):
+            return []
 
         def read_edit_observations(self, org_id, **kwargs):
             return []
