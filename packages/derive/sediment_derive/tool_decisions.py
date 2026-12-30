@@ -414,9 +414,7 @@ def read_developer_decisions(
     The cutoff and Quarantine select Facts before anything is matched. Pass the
     same cutoff to read a derived decision again by its ID.
     """
-    if (decision_ids is not None and not decision_ids) or (
-        session_ids is not None and not session_ids
-    ):
+    if decision_ids is not None and not decision_ids:
         return DecisionEvidence((), {}, {})
     with store.read_snapshot() as snapshot:
         stored = snapshot.read_decisions(
