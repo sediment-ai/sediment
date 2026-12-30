@@ -174,6 +174,8 @@ ROWS = """WITH h AS (SELECT i,'old-'||i k,%s::text org_id,lpad(to_hex(i),40,'0')
 
 def grow(engine, name, n):
     with engine.begin() as conn:
+        if name == "distinct_repos":
+            conn.exec_driver_sql("ANALYZE repositories")
         for repository_id in {"'123'", *re.findall(r"<(.+?)>", GROWTH.get(name, ""))}:
             conn.exec_driver_sql(
                 ROWS
@@ -202,17 +204,27 @@ VALUES ((SELECT repository_pk FROM repositories WHERE org_id=%s AND provider='gi
                 (ORG, ORG, START),
             )
         if name in GROWTH:
-            conn.exec_driver_sql(
-                ROWS
-                + re.sub(
-                    r"<(.+?)>",
-                    r"""(SELECT repository_pk FROM repositories r
+            statement = ROWS + re.sub(
+                r"<(.+?)>",
+                r"""(SELECT repository_pk FROM repositories r
  WHERE r.org_id=h.org_id AND r.provider='github' AND r.host='github.com'
  AND r.provider_repository_id=\1)""",
-                    GROWTH[name],
-                ).replace("%", "%%"),
-                (ORG, START - timedelta(days=60), n),
-            )
+                GROWTH[name],
+            ).replace("%", "%%")
+            if name == "distinct_repos":
+                import warnings
+
+                for step in ("initial", "cached", "analyzed"):
+                    if step == "analyzed":
+                        conn.exec_driver_sql("ANALYZE repositories")
+                    with conn.begin_nested() as sample:
+                        plan = conn.exec_driver_sql(
+                            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement,
+                            (ORG, START - timedelta(days=60), 200),
+                        ).scalar_one()[0]
+                        sample.rollback()
+                    warnings.warn(f"repository load {step}: {plan}", stacklevel=2)
+            conn.exec_driver_sql(statement, (ORG, START - timedelta(days=60), n))
         conn.exec_driver_sql("ANALYZE")
 
 

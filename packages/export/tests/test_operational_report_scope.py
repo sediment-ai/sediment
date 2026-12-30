@@ -274,7 +274,11 @@ def test_scoped_report_dependencies(
         assert {k.identity.repository_id for k in keys} <= allowed
         return original(self, keys)
 
+    import time
+    import warnings
+
     monkeypatch.setattr(MirrorManager, "read_repository_snapshot", checked)
+    start = time.perf_counter()
     grow(
         postgres_engine,
         family,
@@ -292,7 +296,13 @@ def test_scoped_report_dependencies(
                 ).scalar_one()
                 == 50001
             )
-    assert {name: report() for name, report in run.items()} == reference
+    times = {"setup": time.perf_counter() - start}
+    for name, report in run.items():
+        start = time.perf_counter()
+        assert report() == reference[name]
+        times[name] = time.perf_counter() - start
+    if family == "distinct_repos":
+        warnings.warn(f"report phases {times}", stacklevel=2)
 
 
 @pytest.mark.parametrize("historical", [False, True])
