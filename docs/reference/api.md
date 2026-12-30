@@ -798,8 +798,8 @@ Parameters:
 | `cohort_start` | query | string | yes | format `date-time` |
 | `cohort_end` | query | string | yes | format `date-time` |
 | `as_of` | query | string | yes | format `date-time` |
-| `model_a` | query | string or null | no | minimum characters `1` |
-| `model_b` | query | string or null | no | minimum characters `1` |
+| `model_a` | query | string or null | no | minimum characters `1`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
+| `model_b` | query | string or null | no | minimum characters `1`; pattern `^[^\u0000\uD800-\uDFFF]*$` |
 
 Status codes:
 

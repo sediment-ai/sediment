@@ -8,7 +8,8 @@ before comparing groups.
 
 ## Compare model outcomes
 
-Substitute two captured model names.
+Use two distinct captured model names. The API and CLI trim surrounding
+ASCII whitespace and reject blank or identical names.
 
 ```bash
 sediment report model --org acme --since-days 30 --compare model-a model-b
@@ -31,8 +32,14 @@ sediment report model --org acme --json | jq '.rows | length'
 | CI pass rate | Passed trials divided by resolved trials. Each attributed repository commit with a Session observation and resolved verdict counts once per model. |
 
 If a rate has no trials, the rate and its interval are `null` in JSON and
-`None` in the terminal. A measured zero reads `0.0` and keeps its interval.
+`None` in the terminal. A measured zero reads `0.0`.
 `mean_similarity` is `null` when no call reached a commit.
+
+Several calls on one commit can make a model's Attribution interval too
+narrow. The report keeps the call-level rate and withholds its Wilson
+interval when calls share a commit or a commit identity is unresolved.
+Check `attribution_rate_ci_unavailable_reason`. Multiple files attributed
+to the same call count once.
 
 Check sample sizes, explicit decisions and edit Fate. Compare within
 repositories before pooling them. An overall trend can reverse within
@@ -68,10 +75,16 @@ commits to make a test possible. Check `insufficient_reason`.
 | `commit_identity_unresolved` | An attributed call has no resolved repository, so its overlap is unknown. Applies to Attribution rate. |
 | `no_shared_commits` | The paired test has no matched commits. |
 | `no_discordant_pairs` | Every matched commit is a tie. |
+| `zero_standard_error` | Both rates are zero or both are one. The pooled z-test is undefined. |
 
-If each rate is exactly 0 or 1, the Wald interval would have zero width.
-The report withholds it with `interval_unavailable_reason` set to
-`zero_standard_error` and keeps the p-value.
+If one rate is zero and the other is one, the pooled test still has a
+p-value. The Wald interval has zero width, so the report withholds it
+and sets `interval_unavailable_reason` to `zero_standard_error`.
+
+In Python, pass the complete `ModelOutcomeReportResult` to
+`compare_report_models`. Rebuilding it from serialized rows loses commit
+evidence. The comparison raises `ValueError` for missing or inconsistent
+evidence on a populated row. An absent model still yields `no_trials`.
 
 The paired test uses one observation per commit and model, so more calls
 on a commit never add pairs. `matched_commits` is its sample size.

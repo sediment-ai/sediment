@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from jsonschema import Draft202012Validator
 from sediment_core import (
     FactTable,
     GatewayProvider,
@@ -39,6 +40,17 @@ def _params() -> dict[str, str]:
         "cohort_end": "2026-09-06T12:00:00Z",
         "as_of": "2026-09-06T12:00:00Z",
     }
+
+
+def _assert_report_validation_error(client, response):
+    assert response.status_code == 422
+    spec = client.app.openapi()
+    errors = spec["paths"]["/v1/reports/model-outcomes"]["get"]["responses"]["422"]
+    schema = errors["content"]["application/json"]["schema"]
+    Draft202012Validator({**schema, "components": spec["components"]}).validate(
+        response.json()
+    )
+    assert response.json()["detail"][0]["loc"][0] == "query"
 
 
 def _patch_report_service(monkeypatch, service_name: str, replacement) -> None:
@@ -137,7 +149,7 @@ def test_model_report_comparison_separates_measured_zero_from_no_trials(
         return response.json()["report"]
 
     assert "comparison" not in report()
-    payload = report(model_a="model-a", model_b="model-b")
+    payload = report(model_a=" model-a ", model_b="model-b")
     for row in payload["rows"]:
         assert row["attribution_rate"] == 0.0
         assert row["attribution_rate_ci"][1] > 0.7
@@ -147,11 +159,12 @@ def test_model_report_comparison_separates_measured_zero_from_no_trials(
         TypeAdapter(ModelOutcomeReport).validate_python(row)
     comparison = payload["comparison"]
     TypeAdapter(ModelComparison).validate_python(comparison)
+    assert comparison["model_a"] == "model-a"
     empty = {"commits_a": 0, "commits_b": 0, "shared_commits": 0}
     assert comparison["attributed_commits"] == comparison["ci_commits"] == empty
     attribution = comparison["attribution_rate"]
-    assert (attribution["proportion_a"], attribution["p_value"]) == (0.0, 1.0)
-    assert attribution["insufficient_reason"] is None
+    assert (attribution["proportion_a"], attribution["p_value"]) == (0.0, None)
+    assert attribution["insufficient_reason"] == "zero_standard_error"
     ci = comparison["ci_pass_rate"]
     assert ci["proportion_a"] is ci["p_value"] is ci["ci_low"] is None
     assert ci["insufficient_reason"] == "no_trials"
@@ -171,6 +184,9 @@ def test_model_report_comparison_separates_measured_zero_from_no_trials(
         {"model_b": "model-b"},
         {"model_a": "same", "model_b": "same"},
         {"model_a": "", "model_b": "model-b"},
+        {"model_a": " ", "model_b": "model-b"},
+        {"model_a": "same", "model_b": " same "},
+        {"model_a": "model-a", "model_b": "invalid\x00"},
     ],
 )
 def test_model_report_comparison_requires_two_model_names(client, models) -> None:
@@ -180,7 +196,7 @@ def test_model_report_comparison_requires_two_model_names(client, models) -> Non
         headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
 
-    assert response.status_code == 422
+    _assert_report_validation_error(client, response)
 
 
 def test_model_report_route_keeps_uncommitted_direct_accept(
@@ -269,7 +285,7 @@ def test_report_scope_rejects_absent_naive_or_invalid_bounds(client, params) -> 
         headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
 
-    assert response.status_code == 422
+    _assert_report_validation_error(client, response)
 
 
 def test_report_scope_accepts_exactly_31_days(client, monkeypatch, tmp_path) -> None:

@@ -29,6 +29,13 @@ from sediment_core import (
     ToolCallPart,
 )
 from sediment_derive import MirrorManager, Provenance
+from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
+from sediment_derive.repository_identity import (
+    CommitKey,
+    RepositoryIdentity,
+    RepositoryKey,
+)
+from sediment_derive.stats import wilson_score_interval
 from sediment_export import derive_model_report_attribution_share
 from sediment_export.outcome_report import (
     CIGrain,
@@ -616,7 +623,17 @@ def test_compare_with_json_includes_comparison_object_without_breaking_rows(
 ) -> None:
     database_url, mirror_path = _seed_two_models(postgres_store_factory, tmp_path)
 
-    assert _report(database_url, mirror_path, "--json", *COMPARE) == 0
+    assert (
+        _report(
+            database_url,
+            mirror_path,
+            "--json",
+            "--compare",
+            f" {MODELS[0]} ",
+            MODELS[1],
+        )
+        == 0
+    )
 
     payload = json.loads(capsys.readouterr().out)
     assert set(payload) == {
@@ -650,43 +667,37 @@ def test_compare_with_json_includes_comparison_object_without_breaking_rows(
 def test_compare_prints_raw_only_when_p_value_fails_bonferroni(
     capsys,
 ) -> None:
-    report_a = ModelOutcomeReport(
-        model="model-a",
-        since_days=None,
-        completions=100,
-        attributed_inference_calls=33,
-        attribution_rate=0.33,
-        attribution_rate_ci=(0.0, 0.0),
-        ci_linked=100,
-        ci_passed=33,
-        ci_pass_rate=0.33,
-        ci_pass_rate_ci=(0.0, 0.0),
-        explicit_accepts=0,
-        explicit_rejects=0,
-        mean_similarity=0.0,
-        provenance=Provenance(policy_version="1", quarantine_revision=0),
-        grain=CIGrain.COMMIT,
-    )
-    report_b = ModelOutcomeReport(
-        model="model-b",
-        since_days=None,
-        completions=100,
-        attributed_inference_calls=20,
-        attribution_rate=0.20,
-        attribution_rate_ci=(0.0, 0.0),
-        ci_linked=100,
-        ci_passed=20,
-        ci_pass_rate=0.20,
-        ci_pass_rate_ci=(0.0, 0.0),
-        explicit_accepts=0,
-        explicit_rejects=0,
-        mean_similarity=0.0,
-        provenance=Provenance(policy_version="1", quarantine_revision=0),
-        grain=CIGrain.COMMIT,
-    )
+    repo = RepositoryKey(ORG, RepositoryIdentity("github", "github.com", "101"))
 
-    no_overlap = ModelCommitEvidence()
-    _common.render(asdict(compare_models(report_a, report_b, no_overlap, no_overlap)))
+    def arm(model, offset, passed):
+        commits = [CommitKey(repo, f"{i + offset:040x}") for i in range(100)]
+        row = ModelOutcomeReport(
+            model=model,
+            since_days=None,
+            completions=100,
+            attributed_inference_calls=100,
+            attributed_commits=100,
+            attribution_rate=1.0,
+            attribution_rate_ci=wilson_score_interval(100, 100),
+            ci_linked=100,
+            ci_passed=passed,
+            ci_pass_rate=passed / 100,
+            ci_pass_rate_ci=wilson_score_interval(passed, 100),
+            explicit_accepts=0,
+            explicit_rejects=0,
+            mean_similarity=1.0,
+            provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+            grain=CIGrain.COMMIT,
+        )
+        evidence = ModelCommitEvidence(
+            {key: frozenset({f"{model}-{i}"}) for i, key in enumerate(commits)},
+            {key: i < passed for i, key in enumerate(commits)},
+        )
+        return row, evidence
+
+    a, evidence_a = arm("model-a", 0, 33)
+    b, evidence_b = arm("model-b", 100, 20)
+    _common.render(asdict(compare_models(a, b, evidence_a, evidence_b)))
     out = capsys.readouterr().out
     assert "p_value: 0.037" in out
     assert "significant_at_alpha: True" in out
@@ -791,3 +802,11 @@ def test_rejected_flag_combinations_exit_two(
 
     assert _report(database_url, str(tmp_path / "mirrors"), *flags) == 2
     assert expected_error in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", [" ", " a ", "a\x00"])
+def test_invalid_compare_names_decline_before_reading_storage(capsys, name):
+    assert main(["--org", ORG, "--json", "--compare", "a", name]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "--compare requires two different model names" in output.err

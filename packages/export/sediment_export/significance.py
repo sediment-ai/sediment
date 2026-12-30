@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Stdlib-only two-arm comparisons for operational model and compute reports.
+"""Two-arm comparisons for operational model and compute reports.
 
 Independent model comparisons run a two-proportion z-test over CI pass rate and
 Attribution rate, using pooled SE for the z-statistic/p-value and unpooled SE
@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from statistics import NormalDist
 
+from pydantic import TypeAdapter, ValidationError
+from sediment_core import ModelName
 from sediment_derive.repository_identity import CommitKey
 
 from .outcome_report import (
@@ -32,6 +34,7 @@ from .outcome_report import (
     row_for_model,
 )
 
+_MODEL_NAME = TypeAdapter(ModelName)
 _STANDARD_NORMAL = NormalDist()
 DEFAULT_ALPHA = 0.05
 COMPARE_TEST_FAMILY_SIZE = 2
@@ -58,8 +61,8 @@ class ProportionComparison:
     """One metric's two-proportion z-test between model A and model B.
 
     ``insufficient_reason`` is set exactly when ``insufficient_data`` is true.
-    Measured proportions survive a declined test. When each arm sits at 0 or 1,
-    the unpooled standard error is zero and only the interval is unavailable.
+    Measured proportions survive a declined test. Opposite boundaries
+    have a pooled test but no Wald interval. Equal boundaries have neither.
     ``interval_unavailable_reason`` covers both cases.
     """
 
@@ -212,7 +215,7 @@ def two_proportion_z_test(
             n_a=n_a,
             n_b=n_b,
             insufficient_data=True,
-            small_n=False,
+            small_n=n_a < small_n_threshold or n_b < small_n_threshold,
             insufficient_reason=InsufficientReason.NO_TRIALS,
             interval_unavailable_reason=InsufficientReason.NO_TRIALS,
         )
@@ -222,12 +225,8 @@ def two_proportion_z_test(
     difference = p_a - p_b
     pooled_p = (successes_a + successes_b) / (n_a + n_b)
     se_pooled = math.sqrt(pooled_p * (1 - pooled_p) * (1 / n_a + 1 / n_b))
-    if se_pooled == 0:
-        z_stat = 0.0
-        p_value = 1.0
-    else:
-        z_stat = difference / se_pooled
-        p_value = 2 * (1 - _STANDARD_NORMAL.cdf(abs(z_stat)))
+    z_stat = difference / se_pooled if se_pooled else None
+    p_value = math.erfc(abs(z_stat) / math.sqrt(2)) if z_stat is not None else None
 
     se_unpooled = math.sqrt(p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b)
     z_crit = _STANDARD_NORMAL.inv_cdf(1 - (1 - confidence) / 2)
@@ -242,11 +241,14 @@ def two_proportion_z_test(
         p_value=p_value,
         alpha=alpha,
         bonferroni_alpha=bonferroni_alpha,
-        significant_at_alpha=p_value < alpha,
-        significant_after_bonferroni=p_value < bonferroni_alpha,
+        significant_at_alpha=p_value is not None and p_value < alpha,
+        significant_after_bonferroni=p_value is not None and p_value < bonferroni_alpha,
         n_a=n_a,
         n_b=n_b,
-        insufficient_data=False,
+        insufficient_data=not se_pooled,
+        insufficient_reason=None
+        if se_pooled
+        else InsufficientReason.ZERO_STANDARD_ERROR,
         small_n=(n_a < small_n_threshold or n_b < small_n_threshold),
         interval_unavailable_reason=(
             None if se_unpooled else InsufficientReason.ZERO_STANDARD_ERROR
@@ -335,7 +337,7 @@ def _decline(
     comparison: ProportionComparison, reason: InsufficientReason | None
 ) -> ProportionComparison:
     """Withhold inference and keep the measured population."""
-    if reason is None or comparison.insufficient_data:
+    if reason is None or comparison.insufficient_reason is InsufficientReason.NO_TRIALS:
         return comparison
     return replace(
         comparison,
@@ -357,20 +359,25 @@ def _attribution_dependence(
     overlap: CommitOverlap,
 ) -> InsufficientReason | None:
     """Name the first commit relationship that makes calls dependent."""
-    if (
-        evidence_a.attributed_calls_without_commit
-        or evidence_b.attributed_calls_without_commit
-    ):
+    if evidence_a.unresolved_call_ids or evidence_b.unresolved_call_ids:
         return InsufficientReason.COMMIT_IDENTITY_UNRESOLVED
     if overlap.shared_commits:
         return InsufficientReason.SHARED_COMMITS
-    if any(
-        len(calls) > 1
-        for evidence in (evidence_a, evidence_b)
-        for calls in evidence.attributed_calls_by_commit.values()
-    ):
+    if evidence_a.repeated_commit_calls or evidence_b.repeated_commit_calls:
         return InsufficientReason.REPEATED_COMMIT_CALLS
     return None
+
+
+def comparison_model_names(model_a: str, model_b: str) -> tuple[str, str]:
+    """Use the same grouping keys as captured Inference calls."""
+    try:
+        a = _MODEL_NAME.validate_python(model_a)
+        b = _MODEL_NAME.validate_python(model_b)
+    except ValidationError:
+        raise ValueError("comparison requires valid model names") from None
+    if a == b:
+        raise ValueError("comparison requires two different model names")
+    return a, b
 
 
 def compare_report_models(
@@ -379,16 +386,25 @@ def compare_report_models(
     model_b: str,
     since_days: int | None,
 ) -> ModelComparison:
-    """Compare two models from one report. An absent model has no trials."""
-    if model_a == model_b:
-        raise ValueError("comparison requires two different model names")
-    absent = ModelCommitEvidence()
-    return compare_models(
-        row_for_model(result.rows, model_a, since_days),
-        row_for_model(result.rows, model_b, since_days),
-        result.commit_evidence.get(model_a, absent),
-        result.commit_evidence.get(model_b, absent),
-    )
+    """Compare two models from a complete report.
+
+    An absent model has no trials. A populated row without its commit
+    evidence cannot establish independence and raises ValueError.
+    """
+    model_a, model_b = comparison_model_names(model_a, model_b)
+
+    def arm(name: str) -> tuple[ModelOutcomeReport, ModelCommitEvidence]:
+        row = row_for_model(result.rows, name, since_days)
+        evidence = result.commit_evidence.get(name)
+        if evidence is None:
+            if row.completions:
+                raise ValueError("model report is missing commit evidence")
+            evidence = ModelCommitEvidence()
+        return row, evidence
+
+    row_a, evidence_a = arm(model_a)
+    row_b, evidence_b = arm(model_b)
+    return compare_models(row_a, row_b, evidence_a, evidence_b)
 
 
 def compare_models(
@@ -402,6 +418,9 @@ def compare_models(
     comparison_family_size: int = COMPARE_TEST_FAMILY_SIZE,
 ) -> ModelComparison:
     """Compare two model report rows on CI pass rate and Attribution rate."""
+    model_a, model_b = comparison_model_names(report_a.model, report_b.model)
+    evidence_a.validate_for(report_a)
+    evidence_b.validate_for(report_b)
     attributed_commits = _commit_overlap(
         evidence_a.attributed_calls_by_commit, evidence_b.attributed_calls_by_commit
     )
@@ -409,8 +428,8 @@ def compare_models(
         evidence_a.ci_passed_by_commit, evidence_b.ci_passed_by_commit
     )
     return ModelComparison(
-        model_a=report_a.model,
-        model_b=report_b.model,
+        model_a=model_a,
+        model_b=model_b,
         alpha=alpha,
         bonferroni_alpha=alpha / comparison_family_size,
         comparison_family_size=comparison_family_size,

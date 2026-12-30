@@ -10,7 +10,7 @@ from sediment_export.outcome_report import (
     base_model_report_payload,
     generate_model_report_result,
 )
-from sediment_export.significance import compare_report_models
+from sediment_export.significance import compare_report_models, comparison_model_names
 
 from .._commands import entrypoint
 from ._common import Payload, Source, report, since_days
@@ -33,8 +33,11 @@ def command(
     compare: tuple[str, str] | None,
 ) -> Payload:
     """Compare Attribution, CI and acceptance by model. Empty rows mean no models qualified for this scope."""
-    if compare and compare[0] == compare[1]:
-        raise ValueError("--compare requires two different model names")
+    if compare:
+        try:
+            compare = comparison_model_names(*compare)
+        except ValueError:
+            raise ValueError("--compare requires two different model names") from None
 
     with source as (store, org):
         result = generate_model_report_result(

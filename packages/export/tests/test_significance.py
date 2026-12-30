@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from itertools import product
 
 import pytest
@@ -38,6 +38,7 @@ def _report(
     *,
     completions: int,
     attributed: int,
+    attributed_commits: int,
     ci_linked: int,
     ci_passed: int,
 ) -> ModelOutcomeReport:
@@ -48,6 +49,7 @@ def _report(
         attributed_inference_calls=attributed,
         attribution_rate=attributed / completions if completions else None,
         attribution_rate_ci=None,
+        attributed_commits=attributed_commits,
         ci_linked=ci_linked,
         ci_passed=ci_passed,
         ci_pass_rate=ci_passed / ci_linked if ci_linked else None,
@@ -94,10 +96,13 @@ def _compare(
                     model,
                     completions=completions,
                     attributed=sum(attributed.values()) + unresolved,
+                    attributed_commits=len(calls),
                     ci_linked=len(ci),
                     ci_passed=sum(ci.values()),
                 ),
-                ModelCommitEvidence(calls, ci, unresolved),
+                ModelCommitEvidence(
+                    calls, ci, frozenset(f"unknown-{i}" for i in range(unresolved))
+                ),
             )
         )
     (report_a, evidence_a), (report_b, evidence_b) = pairs
@@ -198,16 +203,30 @@ def test_no_trials_keeps_the_measured_arm_and_no_inference(args, proportions) ->
 
 
 @pytest.mark.parametrize("args", [(50, 50, 40, 40), (0, 50, 0, 40)])
-def test_equal_boundary_rates_keep_unit_p_without_a_zero_width_interval(args) -> None:
+def test_equal_boundary_rates_decline_undefined_pooled_test(args) -> None:
     result = two_proportion_z_test(*args)
-
-    assert result.insufficient_data is False
-    assert result.insufficient_reason is None
+    _assert_declined(result, InsufficientReason.ZERO_STANDARD_ERROR)
     assert result.proportion_a == result.proportion_b == args[0] / args[1]
-    assert result.difference == result.z_stat == 0.0
-    assert result.p_value == 1.0
-    assert result.ci_low is result.ci_high is None
-    assert result.interval_unavailable_reason is InsufficientReason.ZERO_STANDARD_ERROR
+    assert result.difference == result.cohens_h == 0.0
+    assert (result.n_a, result.n_b) == (50, 40)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [(90, 10, 1.1224297172982926e-29), (100, 0, 2.0884875837625446e-45)],
+)
+def test_two_sided_normal_tail_preserves_small_probabilities(a, b, expected):
+    for left, right in ((a, b), (b, a)):
+        result = two_proportion_z_test(left, 100, right, 100)
+        assert result.p_value == pytest.approx(expected, rel=1e-12, abs=0)
+        assert result.significant_after_bonferroni
+        assert not result.insufficient_data
+        if left in (0, 100):
+            assert result.ci_low is result.ci_high is None
+            assert (
+                result.interval_unavailable_reason
+                is InsufficientReason.ZERO_STANDARD_ERROR
+            )
 
 
 @pytest.mark.parametrize("args", [(2, 1, 1, 2), (1, 2, -1, 2), (0, -1, 1, 2)])
@@ -245,8 +264,8 @@ def test_disjoint_populations_match_statsmodels(args, z_stat, p_value, interval)
     successes_a, n_a, successes_b, n_b = args
     offset = 1000
     comparison = _compare(
-        {},
-        {},
+        {_commit(i): 1 for i in range(n_a)},
+        {_commit(offset + i): 1 for i in range(n_b)},
         {_commit(i): i < successes_a for i in range(n_a)},
         {_commit(offset + i): i < successes_b for i in range(n_b)},
     )
@@ -478,3 +497,53 @@ def test_bootstrap_median_difference_handles_insufficient_and_invalid_inputs() -
 
     with pytest.raises(ValueError, match="finite"):
         bootstrap_median_difference([float("nan"), 1.0], [2.0, 3.0])
+
+
+def test_comparison_rejects_missing_or_inconsistent_evidence():
+    row = _report(
+        "a",
+        completions=40,
+        attributed=40,
+        attributed_commits=40,
+        ci_linked=40,
+        ci_passed=40,
+    )
+    other = replace(row, model="b", ci_passed=10, ci_pass_rate=0.25)
+    commits = [_commit(i) for i in range(40)]
+    calls = {key: frozenset({f"a-{i}"}) for i, key in enumerate(commits)}
+    verdicts = dict.fromkeys(commits, True)
+    evidence = ModelCommitEvidence(calls, verdicts)
+    other_commits = [_commit(i) for i in range(30, 70)]
+    other_evidence = ModelCommitEvidence(
+        {key: frozenset({f"b-{i}"}) for i, key in enumerate(other_commits)},
+        {key: i < 10 for i, key in enumerate(other_commits)},
+    )
+    result = ModelOutcomeReportResult(
+        rows=[row, other], commit_evidence={"a": evidence, "b": other_evidence}
+    )
+    comparison = compare_report_models(result, " a ", "b", None)
+    assert comparison.model_a == "a"
+    assert comparison.ci_commits == CommitOverlap(40, 40, 10)
+    _assert_declined(comparison.ci_pass_rate, InsufficientReason.SHARED_COMMITS)
+    for partial in ({}, {"a": evidence}):
+        with pytest.raises(ValueError, match="commit evidence"):
+            compare_report_models(
+                replace(result, commit_evidence=partial), "a", "b", None
+            )
+    for invalid in (
+        ModelCommitEvidence(),
+        replace(evidence, ci_passed_by_commit={}),
+        replace(evidence, ci_passed_by_commit=verdicts | {commits[0]: False}),
+        replace(
+            evidence, attributed_calls_by_commit=calls | {commits[0]: calls[commits[1]]}
+        ),
+        replace(evidence, ci_passed_by_commit=dict.fromkeys(other_commits, True)),
+    ):
+        with pytest.raises(ValueError, match="commit evidence"):
+            compare_models(row, other, invalid, other_evidence)
+
+
+@pytest.mark.parametrize("name", [" ", " a ", "a", "a\x00"])
+def test_invalid_or_equivalent_model_selectors_are_rejected(name):
+    with pytest.raises(ValueError, match="model"):
+        compare_report_models(ModelOutcomeReportResult(rows=[]), "a", name, None)

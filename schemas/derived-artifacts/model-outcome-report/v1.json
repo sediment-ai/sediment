@@ -58,7 +58,7 @@
           "type": "null"
         }
       ],
-      "description": "Wilson 95% interval for the Attribution rate. Null when there are no calls."
+      "description": "Wilson 95% interval for the Attribution rate. Null without calls, with repeated calls on a commit or with unresolved commit identity."
     },
     "ci_linked": {
       "type": "integer",
@@ -132,6 +132,22 @@
       "type": "integer",
       "description": "Unique repository-qualified commits behind the attributed calls."
     },
+    "attribution_rate_ci_unavailable_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_trials",
+            "commit_identity_unresolved",
+            "repeated_commit_calls"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Why the Attribution interval is unavailable. Null when the interval is present."
+    },
     "ci_failures_by_workflow": {
       "type": "object",
       "additionalProperties": {
@@ -198,6 +214,7 @@
     "provenance",
     "grain",
     "attributed_commits",
+    "attribution_rate_ci_unavailable_reason",
     "ci_failures_by_workflow",
     "explicit_rejects_by_agent_harness",
     "fates",

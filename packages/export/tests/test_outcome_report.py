@@ -897,7 +897,7 @@ def test_wilson_score_interval_one_hundred_percent_small_n_is_not_wald() -> None
     assert (lower, upper) != (1.0, 1.0)
 
 
-def test_report_rate_intervals_use_the_same_counts_as_point_estimates() -> None:
+def test_repeated_calls_keep_attribution_rate_but_withhold_its_interval() -> None:
     completions = [_inference_call(f"c{i}", "gpt-4o") for i in range(10)]
     attributed_completions = [
         _attributed_completion(f"c{i}", ci_outcomes=[_ci_outcome(CIResult.PASSED)])
@@ -907,7 +907,9 @@ def test_report_rate_intervals_use_the_same_counts_as_point_estimates() -> None:
     [row] = build_model_report(completions, attributed_completions, now=NOW)
 
     assert row.attribution_rate == 0.8
-    assert row.attribution_rate_ci == wilson_score_interval(8, 10)
+    assert row.attributed_commits == 1
+    assert row.attribution_rate_ci is None
+    assert row.attribution_rate_ci_unavailable_reason == "repeated_commit_calls"
     assert row.ci_pass_rate == 1.0
     assert row.ci_pass_rate_ci == wilson_score_interval(1, 1)
 
@@ -1769,3 +1771,78 @@ def test_repeated_calls_on_shared_commits_cannot_inflate_a_comparison() -> None:
         inflated.attribution_rate.insufficient_reason
         is InsufficientReason.SHARED_COMMITS
     )
+
+
+@pytest.mark.parametrize("explicit_context", [True, False])
+def test_rejected_repository_edges_cannot_reenter_comparison(explicit_context):
+    from sediment_derive.repository_identity import repository_identity_evidence_of
+    from sediment_export.significance import compare_report_models
+
+    calls = [_inference_call(str(i), "a" if i < 4 else "b") for i in range(8)]
+    rows = [
+        replace(
+            _attributed_completion(str(i), commit_sha=_sha(str(i)), observed=False),
+            attribution_source=AttributionSource.JACCARD,
+            source_push_id="missing",
+        )
+        for i in range(5)
+    ]
+    context = None
+    reason = "repository_identity_unresolved"
+    if explicit_context:
+        fact = _attributed_completion("0").session_commit_observations[0]
+        context = build_repository_context(
+            [repository_identity_evidence_of(fact)], [], ORG, as_of=NOW
+        )
+        reason = "repository_source_absent"
+    result = build_model_report_result(calls, rows, now=NOW, repository_context=context)
+    assert result.repository_skipped["attribution_edges"] == {reason: 5}
+    assert [row.attributed_commits for row in result.rows] == [0, 0]
+    assert [row.attribution_rate for row in result.rows] == [1, 0.25]
+    for row in result.rows:
+        assert row.attribution_rate_ci is None
+        assert (
+            row.attribution_rate_ci_unavailable_reason == "commit_identity_unresolved"
+        )
+    comparison = compare_report_models(result, "a", "b", None)
+    assert (
+        comparison.attribution_rate.insufficient_reason == "commit_identity_unresolved"
+    )
+    assert comparison.attribution_rate.p_value is None
+    assert not comparison.attribution_rate.significant_at_alpha
+
+
+def test_one_call_across_multiple_files_and_commits_is_one_independent_trial():
+    calls = [_inference_call("a", "a"), _inference_call("b", "b")]
+    row = _attributed_completion("a")
+    result = build_model_report_result(
+        calls,
+        [
+            row,
+            replace(row, file_path="b.py"),
+            _attributed_completion("a", commit_sha=_sha("other")),
+        ],
+        now=NOW,
+    )
+    first = result.rows[0]
+    assert first.attributed_commits == 2
+    assert first.attributed_inference_calls == 1
+    assert first.attribution_rate_ci == wilson_score_interval(1, 1)
+    assert first.attribution_rate_ci_unavailable_reason is None
+
+
+def test_call_with_qualified_and_unresolved_edges_keeps_known_commit_only():
+    from sediment_export.significance import compare_report_models
+
+    calls = [_inference_call("a", "a"), _inference_call("b", "b")]
+    valid = _attributed_completion("a")
+    unresolved = _attributed_completion("a", repo="unknown/repo", observed=False)
+    result = build_model_report_result(calls, [valid, unresolved], now=NOW)
+    first = result.rows[0]
+    assert first.attributed_commits == first.attributed_inference_calls == 1
+    assert first.attribution_rate_ci is None
+    comparison = compare_report_models(result, "a", "b", None)
+    assert (
+        comparison.attribution_rate.insufficient_reason == "commit_identity_unresolved"
+    )
+    assert comparison.attribution_rate.p_value is None

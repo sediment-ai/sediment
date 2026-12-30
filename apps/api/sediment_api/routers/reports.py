@@ -9,8 +9,9 @@ from datetime import timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel
-from sediment_core import FactStore, OperationalReportLimitExceeded
+from sediment_core import FactStore, ModelName, OperationalReportLimitExceeded
 from sediment_derive import MirrorManager
 from sediment_export.operational_scope import OperationalReportScope
 
@@ -128,20 +129,22 @@ async def model_outcomes_report(
     cohort_end: AwareDatetime,
     as_of: AwareDatetime,
     request: Request,
-    model_a: Annotated[str | None, Query(min_length=1)] = None,
-    model_b: Annotated[str | None, Query(min_length=1)] = None,
+    model_a: Annotated[ModelName | None, Query(min_length=1)] = None,
+    model_b: Annotated[ModelName | None, Query(min_length=1)] = None,
     _: None = Depends(verify_operator_token),
 ) -> Response:
 
     scope = _build_scope(cohort_start, cohort_end, as_of)
     compare = None
-    if model_a is not None and model_b is not None and model_a != model_b:
+    if model_a is not None or model_b is not None:
+        if model_a is None or model_b is None:
+            missing = "model_a" if model_a is None else "model_b"
+            raise _invalid_query(missing, "Both model names are required")
+        if model_a == model_b:
+            raise _invalid_query(
+                "model_b", "Comparison requires two different model names"
+            )
         compare = (model_a, model_b)
-    elif model_a is not None or model_b is not None:
-        raise HTTPException(
-            status_code=422,
-            detail="model_a and model_b must be two different model names",
-        )
     return await _run_report(
         request,
         "model-report",
@@ -153,15 +156,20 @@ async def model_outcomes_report(
     )
 
 
+def _invalid_query(field: str, message: str) -> RequestValidationError:
+    return RequestValidationError(
+        [{"type": "value_error", "loc": ("query", field), "msg": message}]
+    )
+
+
 def _build_scope(
     cohort_start: AwareDatetime,
     cohort_end: AwareDatetime,
     as_of: AwareDatetime,
 ) -> OperationalReportScope:
     if cohort_end - cohort_start > timedelta(days=_MAX_COHORT_DAYS):
-        raise HTTPException(
-            status_code=422,
-            detail=f"report cohort must not exceed {_MAX_COHORT_DAYS} days",
+        raise _invalid_query(
+            "cohort_end", f"report cohort must not exceed {_MAX_COHORT_DAYS} days"
         )
     try:
         return OperationalReportScope(
@@ -171,7 +179,7 @@ def _build_scope(
             max_inference_calls=_MAX_INFERENCE_CALLS,
         )
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise _invalid_query("cohort_end", str(error)) from error
 
 
 @router.get(

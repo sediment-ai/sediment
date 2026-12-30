@@ -1843,6 +1843,7 @@ paths:
         schema:
           anyOf:
           - type: string
+            pattern: ^[^\u0000\uD800-\uDFFF]*$
             minLength: 1
           - type: 'null'
           title: Model A
@@ -1852,6 +1853,7 @@ paths:
         schema:
           anyOf:
           - type: string
+            pattern: ^[^\u0000\uD800-\uDFFF]*$
             minLength: 1
           - type: 'null'
           title: Model B

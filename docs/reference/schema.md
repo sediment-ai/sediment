@@ -553,7 +553,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model
 | `completions` | integer | Inference calls in the window. This is the Attribution rate denominator. |
 | `attributed_inference_calls` | integer | Distinct calls attributed to at least one commit. |
 | `attribution_rate` | number or null | Attributed calls divided by calls, a lower bound. Null when there are no calls. |
-| `attribution_rate_ci` | array of number or null | Wilson 95% interval for the Attribution rate. Null when there are no calls. |
+| `attribution_rate_ci` | array of number or null | Wilson 95% interval for the Attribution rate. Null without calls, with repeated calls on a commit or with unresolved commit identity. |
 | `ci_linked` | integer | Unique repository-qualified commits with a Session observation and a resolved CI verdict. This is the CI pass rate denominator. |
 | `ci_passed` | integer | Commits in `ci_linked` whose resolved verdict passed. |
 | `ci_pass_rate` | number or null | Passed commits divided by `ci_linked`. Null when `ci_linked` is zero. A measured zero has a positive `ci_linked`. |
@@ -564,6 +564,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model
 | `provenance` | [`CIProvenance`](#ciprovenance) | CI Policy versions and Quarantine revision behind the row. |
 | `grain` | `commit` | Unit of one CI trial. Always `commit`. |
 | `attributed_commits` | integer | Unique repository-qualified commits behind the attributed calls. |
+| `attribution_rate_ci_unavailable_reason` | `no_trials` or `commit_identity_unresolved` or `repeated_commit_calls` or null | Why the Attribution interval is unavailable. Null when the interval is present. |
 | `ci_failures_by_workflow` | object | Failed workflow lineages by workflow name. |
 | `explicit_rejects_by_agent_harness` | object | Explicit rejects by agent harness. |
 | `fates` | object | Edit observations by Fate. |
