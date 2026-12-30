@@ -8,7 +8,8 @@ before comparing groups.
 
 ## Compare model outcomes
 
-Substitute two captured model names.
+Use two distinct captured model names. The API and CLI trim surrounding
+ASCII whitespace and reject blank or identical names.
 
 ```bash
 sediment report model --org acme --since-days 30 --compare model-a model-b
@@ -30,10 +31,83 @@ sediment report model --org acme --json | jq '.rows | length'
 | Attribution rate | Attributed calls divided by captured calls. Missing evidence makes this a lower bound. |
 | CI pass rate | Passed trials divided by resolved trials. Each attributed repository commit with a Session observation and resolved verdict counts once per model. |
 
+If a rate has no trials, the rate and its interval are `null` in JSON and
+`None` in the terminal. A measured zero reads `0.0`.
+`mean_similarity` is `null` when no call reached a commit.
+
+Several calls on one commit can make a model's Attribution interval too
+narrow. The report keeps the call-level rate and withholds its Wilson
+interval when calls share a commit or a commit identity is unresolved.
+Check `attribution_rate_ci_unavailable_reason`. Multiple files attributed
+to the same call count once.
+
 Check sample sizes, explicit decisions and edit Fate. Compare within
 repositories before pooling them. An overall trend can reverse within
 groups. Use adjusted significance for the two metrics. Testing many
 windows still risks false positives.
+
+### Read the comparison
+
+`--compare` adds a `comparison` object. Each test estimates the first
+model's rate minus the second's.
+
+| Field | Population | Test |
+| --- | --- | --- |
+| `ci_pass_rate` | Every CI trial of each model. The unit is a commit. | Independent two-proportion z-test with a 95% Wald interval |
+| `attribution_rate` | Every call of each model. The unit is an Inference call. | Independent two-proportion z-test with a 95% Wald interval |
+| `ci_pass_rate_paired` | Only CI trial commits that both models share. | Exact two-sided McNemar test, without an interval |
+
+Two commits match when their organization, repository identity (provider,
+host and repository ID) and SHA are equal. A renamed repository still
+matches. `attributed_commits` and `ci_commits` count the unique commits of
+each model and the `shared_commits`.
+
+The independent tests assume that no observation depends on another. When
+commits show otherwise, the report keeps the sample sizes and measured
+rates and withholds the p-value and interval. It never drops the shared
+commits to make a test possible. Check `insufficient_reason`.
+
+| Reason | Meaning |
+| --- | --- |
+| `no_trials` | At least one model has an empty denominator. |
+| `shared_commits` | Both models contributed to at least one commit in the population. |
+| `repeated_commit_calls` | One model has several attributed calls on one commit. Applies to Attribution rate. |
+| `commit_identity_unresolved` | An attributed call has no resolved repository, so its overlap is unknown. Applies to Attribution rate. |
+| `no_shared_commits` | The paired test has no matched commits. |
+| `no_discordant_pairs` | Every matched commit is a tie. |
+| `zero_standard_error` | Both rates are zero or both are one. The pooled z-test is undefined. |
+
+If one rate is zero and the other is one, the pooled test still has a
+p-value. The Wald interval has zero width, so the report withholds it
+and sets `interval_unavailable_reason` to `zero_standard_error`.
+Reported Wald bounds clip to `[-1, 1]`.
+
+In Python, pass the complete `ModelOutcomeReportResult` to
+`compare_report_models`. Rebuilding it from serialized rows loses commit
+evidence. The comparison raises `ValueError` for missing or inconsistent
+evidence on a populated row. An absent model still yields `no_trials`.
+
+The paired test uses one observation per commit and model, so more calls
+on a commit never add pairs. `matched_commits` is its sample size.
+`excluded_a_only` and `excluded_b_only` count the trials left out. Ties
+(commits where both observations agree) count toward the paired rates and
+leave the p-value unchanged. Fewer than six discordant commits can't reach
+0.05, and fewer than seven can't reach the adjusted threshold.
+
+Sediment resolves one CI verdict per commit. Both models therefore have
+the same verdict on a shared commit, and `ci_pass_rate_paired` reports
+`no_discordant_pairs`. Shared commits can't tell you which model passes CI
+more often. Compare work where each model has its own commits.
+
+`alpha` is 0.05. `bonferroni_alpha` is 0.025 for two metrics. CI pass rate
+supports either the independent or the paired test, so the family stays at
+two. `small_n` marks fewer than 30 observations in either sample, or fewer
+than 30 matched commits. For paired tests, ties count toward `matched_commits`,
+while test power depends only on discordant commits (`successes_a_only` plus
+`successes_b_only`). Treat small or low-discordance results as exploratory.
+
+These checks only see dependence through commits. Calls in one Session or
+from one developer can still be related.
 
 ## Find where accepted work stops
 
@@ -125,6 +199,12 @@ before drawing conclusions. Attribution alone can't establish causation.
 
 Request [model outcomes](../reference/api.md#get-v1reportsmodel-outcomes)
 or [accepted work](../reference/api.md#get-v1reportsaccepted-work-lifecycle).
+To add the same `comparison` object to model outcomes, pass both `model_a`
+and `model_b`. Model-outcome responses use `schema_version` 2; `report.rows`
+entries follow [ModelOutcomeReport](../reference/schema.md#modeloutcomereport)
+and `report.comparison` follows [ModelComparison](../reference/schema.md#modelcomparison).
+Accepted-work lifecycle responses stay at `schema_version` 1.
+
 The cohort includes the start and excludes the end. Evidence through the
 cutoff can still resolve earlier outcomes.
 

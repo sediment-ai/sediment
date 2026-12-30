@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-artifacts/model-outcome-report/v1.json",
+  "title": "ModelOutcomeReport",
+  "description": "One model's outcome row. A null rate has no trials.",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Captured model name."
+    },
+    "since_days": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Reporting window in days. Null means all history."
+    },
+    "completions": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Inference calls in the window. This is the Attribution rate denominator."
+    },
+    "attributed_inference_calls": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Distinct calls attributed to at least one commit."
+    },
+    "attribution_rate": {
+      "anyOf": [
+        {
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Attributed calls divided by calls, a lower bound. Null when there are no calls."
+    },
+    "attribution_rate_ci": {
+      "anyOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Wilson 95% interval for the Attribution rate. Null without calls, with repeated calls on a commit or with unresolved commit identity."
+    },
+    "ci_linked": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unique repository-qualified commits with a Session observation and a resolved CI verdict. This is the CI pass rate denominator."
+    },
+    "ci_passed": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Commits in `ci_linked` whose resolved verdict passed."
+    },
+    "ci_pass_rate": {
+      "anyOf": [
+        {
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Passed commits divided by `ci_linked`. Null when `ci_linked` is zero. A measured zero has a positive `ci_linked`."
+    },
+    "ci_pass_rate_ci": {
+      "anyOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Wilson 95% interval for the CI pass rate. Null when `ci_linked` is zero."
+    },
+    "explicit_accepts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Distinct human-explicit applied decisions."
+    },
+    "explicit_rejects": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Distinct explicit decisions that were not applied."
+    },
+    "mean_similarity": {
+      "anyOf": [
+        {
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Mean similarity over the attributed completions. Null when there are none."
+    },
+    "provenance": {
+      "$ref": "#/$defs/CIProvenance",
+      "description": "Report and CI Policy versions and Quarantine revision behind the row."
+    },
+    "grain": {
+      "const": "commit",
+      "type": "string",
+      "description": "Unit of one CI trial. Always `commit`."
+    },
+    "attributed_commits": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unique repository-qualified commits behind the attributed calls."
+    },
+    "attribution_rate_ci_unavailable_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_trials",
+            "commit_identity_unresolved",
+            "repeated_commit_calls"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Why the Attribution interval is unavailable. Null when the interval is present."
+    },
+    "ci_failures_by_workflow": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Failed workflow lineages by workflow name."
+    },
+    "explicit_rejects_by_agent_harness": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Explicit rejects by agent harness."
+    },
+    "fates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Edit observations by Fate."
+    },
+    "explicit_accept_fates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Edit observations by Fate, for explicitly accepted calls."
+    },
+    "fates_with_external_changes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Edit observations by Fate, where lines changed outside the captured edits."
+    },
+    "session_commit_unobserved": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Attributed Session-to-commit edges without a Session observation."
+    },
+    "session_commit_observation_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+      },
+      "description": "Session-to-commit observation Facts behind the row."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "since_days",
+    "completions",
+    "attributed_inference_calls",
+    "attribution_rate",
+    "attribution_rate_ci",
+    "ci_linked",
+    "ci_passed",
+    "ci_pass_rate",
+    "ci_pass_rate_ci",
+    "explicit_accepts",
+    "explicit_rejects",
+    "mean_similarity",
+    "provenance",
+    "grain",
+    "attributed_commits",
+    "attribution_rate_ci_unavailable_reason",
+    "ci_failures_by_workflow",
+    "explicit_rejects_by_agent_harness",
+    "fates",
+    "explicit_accept_fates",
+    "fates_with_external_changes",
+    "session_commit_unobserved",
+    "session_commit_observation_ids"
+  ],
+  "$defs": {
+    "CommitVerdictPolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "unanimous_only",
+            "any_failed_fails"
+          ],
+          "type": "string",
+          "description": "Require unanimous binary verdicts or let any independent failure fail the commit."
+        },
+        "policy_version": {
+          "type": "string",
+          "description": "Version of the policy that produced this artifact."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "policy_version"
+      ]
+    },
+    "CIProvenance": {
+      "type": "object",
+      "properties": {
+        "policy_version": {
+          "type": "string",
+          "description": "The derivation implementation policy version."
+        },
+        "quarantine_revision": {
+          "type": "integer",
+          "description": "The integer quarantine-log high-water mark used for the derivation."
+        },
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the fully resolved derivation policy when available."
+        },
+        "commit_verdict": {
+          "$ref": "#/$defs/CommitVerdictPolicy",
+          "description": "Versioned rule for combining binary workflow verdicts on a commit."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_version",
+        "quarantine_revision",
+        "policy_digest",
+        "commit_verdict"
+      ]
+    }
+  }
+}

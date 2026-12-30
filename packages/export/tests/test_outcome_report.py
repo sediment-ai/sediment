@@ -458,7 +458,7 @@ def test_direct_model_decisions_and_fates_need_no_attribution(builder, explicit)
         assert row.explicit_accept_fates == ({"unmodified": 1} if explicit else {})
         assert row.fates_with_external_changes == {"unmodified": 1}
         assert row.attributed_inference_calls == row.ci_linked == row.ci_passed == 0
-        assert row.provenance.policy_version == "6"
+        assert row.provenance.policy_version == "7"
         if expected is not None:
             assert report == expected
         expected = report
@@ -781,8 +781,9 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=0,
         explicit_rejects=1,
         mean_similarity=(0.6 + 0.4) / 2,
-        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+        provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
+        attributed_commits=2,
         ci_failures_by_workflow={WORKFLOW_CI: 1},
         explicit_rejects_by_agent_harness={"claude-code": 1},
         session_commit_observation_ids=tuple(
@@ -803,8 +804,9 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=0.8,
-        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+        provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
+        attributed_commits=1,
         session_commit_observation_ids=(f"observation/{REPO}/{_sha('sha1')}",),
     )
 
@@ -855,15 +857,19 @@ def test_zero_attributions_yields_zero_rates_never_crashes() -> None:
     row = rows[0]
     assert row.completions == 1
     assert row.attributed_inference_calls == 0
+    # One call without a commit measures zero. No CI trial measures nothing.
     assert row.attribution_rate == 0.0
+    assert row.attribution_rate_ci == wilson_score_interval(0, 1)
+    assert row.attributed_commits == 0
     assert row.ci_linked == 0
     assert row.ci_passed == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
+    assert row.ci_pass_rate_ci is None
     assert row.explicit_accepts == 0
     assert row.explicit_rejects == 0
     assert row.ci_failures_by_workflow == {}
     assert row.explicit_rejects_by_agent_harness == {}
-    assert row.mean_similarity == 0.0
+    assert row.mean_similarity is None
 
 
 def test_no_completions_or_attributed_completions_yields_empty_report() -> None:
@@ -883,10 +889,6 @@ def test_wilson_score_interval_matches_hand_checked_reference_case() -> None:
     assert math.isclose(upper, 0.9433178485456246, rel_tol=1e-9)
 
 
-def test_wilson_score_interval_zero_trials_returns_documented_sentinel() -> None:
-    assert wilson_score_interval(0, 0) == (0.0, 0.0)
-
-
 def test_wilson_score_interval_one_hundred_percent_small_n_is_not_wald() -> None:
     lower, upper = wilson_score_interval(3, 3)
 
@@ -895,7 +897,7 @@ def test_wilson_score_interval_one_hundred_percent_small_n_is_not_wald() -> None
     assert (lower, upper) != (1.0, 1.0)
 
 
-def test_report_rate_intervals_use_the_same_counts_as_point_estimates() -> None:
+def test_repeated_calls_keep_attribution_rate_but_withhold_its_interval() -> None:
     completions = [_inference_call(f"c{i}", "gpt-4o") for i in range(10)]
     attributed_completions = [
         _attributed_completion(f"c{i}", ci_outcomes=[_ci_outcome(CIResult.PASSED)])
@@ -905,7 +907,9 @@ def test_report_rate_intervals_use_the_same_counts_as_point_estimates() -> None:
     [row] = build_model_report(completions, attributed_completions, now=NOW)
 
     assert row.attribution_rate == 0.8
-    assert row.attribution_rate_ci == wilson_score_interval(8, 10)
+    assert row.attributed_commits == 1
+    assert row.attribution_rate_ci is None
+    assert row.attribution_rate_ci_unavailable_reason == "repeated_commit_calls"
     assert row.ci_pass_rate == 1.0
     assert row.ci_pass_rate_ci == wilson_score_interval(1, 1)
 
@@ -1042,7 +1046,7 @@ def test_ci_pass_rate_excludes_non_verdict_outcomes(result: CIResult) -> None:
 
     assert row.ci_linked == 0
     assert row.ci_passed == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
 
 
 def test_ambiguous_workflows_do_not_create_report_failures() -> None:
@@ -1098,8 +1102,15 @@ def test_row_for_model_empty_fallback_uses_ci_provenance() -> None:
     fallback = row_for_model([], "missing-model", None)
     assert isinstance(fallback.provenance, CIProvenance)
     assert fallback.provenance == CIProvenance(
-        "6", 0, commit_verdict=CommitVerdictPolicy()
+        "7", 0, commit_verdict=CommitVerdictPolicy()
     )
+    assert fallback.completions == 0
+    assert fallback.attribution_rate is None
+    assert fallback.attribution_rate_ci is None
+    assert fallback.attribution_rate_ci_unavailable_reason == "no_trials"
+    assert fallback.ci_pass_rate is None
+    assert fallback.ci_pass_rate_ci is None
+    assert fallback.mean_similarity is None
 
 
 def test_one_failed_ci_run_on_a_multi_file_commit_counts_once() -> None:
@@ -1220,7 +1231,7 @@ def test_attributed_completion_with_no_ci_outcomes_is_not_ci_linked() -> None:
     rows = build_model_report([completion], [attributed_completion], now=NOW)
     row = rows[0]
     assert row.ci_linked == 0
-    assert row.ci_pass_rate == 0.0
+    assert row.ci_pass_rate is None
 
 
 # ── CI grain: a multi-file commit's CI outcome must count once ─────────────
@@ -1482,7 +1493,7 @@ def test_all_public_model_outcome_builders_enforce_qualified_observation_boundar
 @pytest.mark.parametrize("observed", [False, True])
 def test_factual_intermediates_gate_before_grain_and_comparison(observed):
     from sediment_export.outcome_report import model_report_inputs
-    from sediment_export.significance import compare_models
+    from sediment_export.significance import compare_report_models
 
     calls = [_inference_call(name, name) for name in ("model-a", "model-b")]
     rows = [
@@ -1507,7 +1518,9 @@ def test_factual_intermediates_gate_before_grain_and_comparison(observed):
         ] * 2
         assert report.rows[1].ci_failures_by_workflow == ({"CI": 1} if observed else {})
         # These public comparisons receive already-qualified populations.
-        comparison = compare_models(*report.rows).ci_pass_rate
+        comparison = compare_report_models(
+            report, "model-a", "model-b", None
+        ).ci_pass_rate
         assert comparison.n_a == comparison.n_b == int(observed)
         results.append(report)
     assert results[0] == results[1]
@@ -1715,3 +1728,209 @@ def test_model_report_qualifies_inputs_once(monkeypatch, scoped):
     )
     qualify.assert_called_once()
     assert result.rows[0].attributed_inference_calls == 1
+
+
+def test_repeated_calls_on_shared_commits_cannot_inflate_a_comparison() -> None:
+    from sediment_export.significance import (
+        CommitOverlap,
+        InsufficientReason,
+        compare_report_models,
+    )
+
+    def report(calls_per_commit: int):
+        calls, rows = [], []
+        # Both models contribute to "shared". Each also has one commit alone.
+        for model, commits in (
+            ("model-a", ("shared", "a")),
+            ("model-b", ("shared", "b")),
+        ):
+            for commit in commits:
+                for index in range(calls_per_commit):
+                    call_id = f"{model}-{commit}-{index}"
+                    calls.append(_inference_call(call_id, model))
+                    rows.append(
+                        _attributed_completion(
+                            call_id,
+                            commit_sha=_sha(commit),
+                            ci_outcomes=[
+                                _ci_outcome(CIResult.PASSED, commit_sha=_sha(commit))
+                            ],
+                        )
+                    )
+        return build_model_report_result(calls, rows, now=NOW)
+
+    once, repeated = report(1), report(25)
+    single = compare_report_models(once, "model-a", "model-b", None)
+    inflated = compare_report_models(repeated, "model-a", "model-b", None)
+
+    assert [row.attributed_inference_calls for row in repeated.rows] == [50, 50]
+    assert [row.attributed_commits for row in repeated.rows] == [2, 2]
+    assert inflated.attributed_commits == inflated.ci_commits == CommitOverlap(2, 2, 1)
+    assert inflated.ci_pass_rate == single.ci_pass_rate
+    assert inflated.ci_pass_rate_paired == single.ci_pass_rate_paired
+    # One commit has one CI verdict, so a shared commit is always a tie.
+    assert inflated.ci_pass_rate_paired.matched_commits == 1
+    assert (
+        inflated.ci_pass_rate_paired.insufficient_reason
+        is InsufficientReason.NO_DISCORDANT_PAIRS
+    )
+    assert (
+        inflated.attribution_rate.insufficient_reason
+        is InsufficientReason.SHARED_COMMITS
+    )
+
+
+@pytest.mark.parametrize("explicit_context", [True, False])
+def test_rejected_repository_edges_cannot_reenter_comparison(explicit_context):
+    from sediment_derive.repository_identity import repository_identity_evidence_of
+    from sediment_export.significance import compare_report_models
+
+    calls = [_inference_call(str(i), "a" if i < 4 else "b") for i in range(8)]
+    rows = [
+        replace(
+            _attributed_completion(str(i), commit_sha=_sha(str(i)), observed=False),
+            attribution_source=AttributionSource.JACCARD,
+            source_push_id="missing",
+        )
+        for i in range(5)
+    ]
+    context = None
+    reason = "repository_identity_unresolved"
+    if explicit_context:
+        fact = _attributed_completion("0").session_commit_observations[0]
+        context = build_repository_context(
+            [repository_identity_evidence_of(fact)], [], ORG, as_of=NOW
+        )
+        reason = "repository_source_absent"
+    result = build_model_report_result(calls, rows, now=NOW, repository_context=context)
+    assert result.repository_skipped["attribution_edges"] == {reason: 5}
+    assert [row.attributed_commits for row in result.rows] == [0, 0]
+    assert [row.attribution_rate for row in result.rows] == [1, 0.25]
+    for row in result.rows:
+        assert row.attribution_rate_ci is None
+        assert (
+            row.attribution_rate_ci_unavailable_reason == "commit_identity_unresolved"
+        )
+    comparison = compare_report_models(result, "a", "b", None)
+    assert (
+        comparison.attribution_rate.insufficient_reason == "commit_identity_unresolved"
+    )
+    assert comparison.attribution_rate.p_value is None
+    assert not comparison.attribution_rate.significant_at_alpha
+
+
+def test_one_call_across_multiple_files_and_commits_is_one_independent_trial():
+    calls = [_inference_call("a", "a"), _inference_call("b", "b")]
+    row = _attributed_completion("a")
+    result = build_model_report_result(
+        calls,
+        [
+            row,
+            replace(row, file_path="b.py"),
+            _attributed_completion("a", commit_sha=_sha("other")),
+        ],
+        now=NOW,
+    )
+    first = result.rows[0]
+    assert first.attributed_commits == 2
+    assert first.attributed_inference_calls == 1
+    assert first.attribution_rate_ci == wilson_score_interval(1, 1)
+    assert first.attribution_rate_ci_unavailable_reason is None
+
+
+def test_call_with_qualified_and_unresolved_edges_keeps_known_commit_only():
+    from sediment_export.significance import compare_report_models
+
+    calls = [_inference_call("a", "a"), _inference_call("b", "b")]
+    valid = _attributed_completion("a")
+    unresolved = _attributed_completion("a", repo="unknown/repo", observed=False)
+    result = build_model_report_result(calls, [valid, unresolved], now=NOW)
+    first = result.rows[0]
+    assert first.attributed_commits == first.attributed_inference_calls == 1
+    assert first.attribution_rate_ci is None
+    comparison = compare_report_models(result, "a", "b", None)
+    assert (
+        comparison.attribution_rate.insufficient_reason == "commit_identity_unresolved"
+    )
+    assert comparison.attribution_rate.p_value is None
+
+
+def test_abandoned_rows_do_not_trigger_unresolved_commit_identity() -> None:
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+    from sediment_derive.abandonment import SessionAbandonment
+    from sediment_export.significance import compare_report_models
+
+    calls = [
+        _inference_call("a-committed", "model-a"),
+        _inference_call("a-abandoned", "model-a"),
+        _inference_call("b-abandoned", "model-b"),
+    ]
+    abandonment = SessionAbandonment(
+        org_id=ORG,
+        session_id="sess-1",
+        accepted_decisions=1,
+        last_decision_at=NOW - timedelta(hours=2),
+        as_of=NOW,
+        explicit_accepted_decisions=1,
+        provenance=Provenance(policy_version="1", quarantine_revision=0),
+    )
+    rows = [
+        _attributed_completion("a-committed", commit_sha=_sha("committed")),
+        replace(
+            _attributed_completion(
+                "a-abandoned",
+                observed=False,
+                decisions=[_decision(accepted=True, explicit=True)],
+            ),
+            abandonment=abandonment,
+            repo=None,
+            commit_sha=None,
+            file_path=None,
+            similarity_score=None,
+            attribution_source=None,
+            repository_identity=None,
+            source_push_id=None,
+        ),
+        replace(
+            _attributed_completion(
+                "b-abandoned",
+                observed=False,
+                decisions=[_decision(accepted=True, explicit=True)],
+            ),
+            abandonment=abandonment,
+            repo=None,
+            commit_sha=None,
+            file_path=None,
+            similarity_score=None,
+            attribution_source=None,
+            repository_identity=None,
+            source_push_id=None,
+        ),
+    ]
+    result = build_model_report_result(calls, rows, now=NOW)
+    row_a, row_b = result.rows
+    assert row_a.attributed_commits == 1
+    assert row_a.attributed_inference_calls == 1
+    assert row_a.attribution_rate_ci == wilson_score_interval(1, 2)
+    assert row_a.attribution_rate_ci_unavailable_reason is None
+    assert result.commit_evidence["model-a"].unresolved_call_ids == frozenset()
+    assert row_b.attributed_commits == 0
+    assert row_b.attributed_inference_calls == 0
+    assert row_b.attribution_rate == 0.0
+    assert row_b.mean_similarity is None
+    assert result.commit_evidence["model-b"].unresolved_call_ids == frozenset()
+
+    comparison = compare_report_models(result, "model-a", "model-b", None)
+    assert comparison.attribution_rate.insufficient_reason is None
+    assert comparison.attribution_rate.p_value is not None
+
+    root = Path(__file__).resolve().parents[3]
+    schema = json.loads(
+        (root / "schemas/derived-artifacts/model-outcome-report/v1.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    for row in result.rows:
+        validator.validate(json.loads(json.dumps(asdict(row))))

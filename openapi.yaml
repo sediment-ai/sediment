@@ -1808,9 +1808,12 @@ paths:
       tags:
       - reports
       summary: Bounded model-outcome evidence for operational decisions.
-      description: A version 1 envelope containing the explicit report scope and the
-        canonical base model-outcome report. The route uses the deployment org and
-        doesn't persist Derivation output.
+      description: A version 2 envelope containing the explicit report scope and the
+        canonical base model-outcome report. A rate or interval without trials is
+        null, and a measured zero keeps its positive denominator. Pass `model_a` and
+        `model_b` together to add `report.comparison`, which matches the `ModelComparison`
+        schema and gives a reason for each unavailable test. The route uses the deployment
+        org and doesn't persist Derivation output.
       operationId: model_outcomes_report_v1_reports_model_outcomes_get
       parameters:
       - name: cohort_start
@@ -1834,13 +1837,33 @@ paths:
           type: string
           format: date-time
           title: As Of
+      - name: model_a
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[^\u0000\uD800-\uDFFF]*$
+            minLength: 1
+          - type: 'null'
+          title: Model A
+      - name: model_b
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[^\u0000\uD800-\uDFFF]*$
+            minLength: 1
+          - type: 'null'
+          title: Model B
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ReportEnvelope'
+                $ref: '#/components/schemas/ModelReportEnvelope'
         '409':
           description: The cohort, supporting Fact population, or serialized response
             exceeds its fixed cap.
@@ -1848,8 +1871,8 @@ paths:
           description: The bounded read worker is busy, exceeds its deadline or result
             limit, or cannot access PostgreSQL.
         '422':
-          description: A bound is absent or invalid, or the half-open cohort exceeds
-            31 days.
+          description: A bound is absent or invalid, the half-open cohort exceeds
+            31 days, or `model_a` and `model_b` aren't two different names.
           content:
             application/json:
               schema:
@@ -3119,6 +3142,25 @@ components:
       - agent
       - inline
       title: InteractionMode
+    ModelReportEnvelope:
+      properties:
+        schema_version:
+          type: integer
+          const: 2
+          title: Schema Version
+          default: 2
+        scope:
+          $ref: '#/components/schemas/ReportScopeResponse'
+        report:
+          additionalProperties: true
+          type: object
+          title: Report
+      type: object
+      required:
+      - scope
+      - report
+      title: ModelReportEnvelope
+      description: Version 2 model-outcome response. Unavailable statistics are null.
     OTLPExportLogsResponse:
       properties: {}
       additionalProperties: false

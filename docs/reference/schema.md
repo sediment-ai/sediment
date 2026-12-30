@@ -32,7 +32,7 @@ Fact and Derivation boundary. [CONTEXT.md](../../CONTEXT.md) defines domain term
 |---|---|
 | Facts | [`InferenceCall`](#inferencecall), [`InferenceMessage`](#inferencemessage), [`TextPart`](#textpart), [`ReasoningPart`](#reasoningpart), [`ToolCallPart`](#toolcallpart), [`ToolCallResponsePart`](#toolcallresponsepart), [`IngestTransformation`](#ingesttransformation), [`DeveloperDecision`](#developerdecision), [`EditObservation`](#editobservation), [`RejectedEdit`](#rejectededit), [`RetryLinkage`](#retrylinkage), [`VendorRetentionObservation`](#vendorretentionobservation), [`ComputeAllocation`](#computeallocation), [`CIOutcome`](#cioutcome), [`Push`](#push), [`PullRequestMerge`](#pullrequestmerge), [`PullRequestRevision`](#pullrequestrevision), [`SessionCommitObservation`](#sessioncommitobservation), [`QuarantineRecord`](#quarantinerecord), [`RepositoryRename`](#repositoryrename) |
 | External inputs | [`PriceManifest`](#pricemanifest) |
-| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`CommitVerdictPolicy`](#commitverdictpolicy), [`CIProvenance`](#ciprovenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
+| Derived artifacts | [`RepositoryIdentity`](#repositoryidentity), [`AcceptedWorkLifecycleReport`](#acceptedworklifecyclereport), [`ModelOutcomeReport`](#modeloutcomereport), [`ModelComparison`](#modelcomparison), [`Attribution`](#attribution), [`EditRetention`](#editretention), [`AttributedCompletion`](#attributedcompletion), [`Rollout`](#rollout), [`CommitRef`](#commitref), [`Turn`](#turn), [`CIResolution`](#ciresolution), [`WorkflowCIResolution`](#workflowciresolution), [`Provenance`](#provenance), [`CommitVerdictPolicy`](#commitverdictpolicy), [`CIProvenance`](#ciprovenance), [`RecoveryAttributionEvidence`](#recoveryattributionevidence), [`RecoverySample`](#recoverysample), [`AcceptedSessionOutcome`](#acceptedsessionoutcome), [`SessionAbandonment`](#sessionabandonment), [`Fate`](#fate), [`MergeMembershipOutcome`](#mergemembershipoutcome), [`MergeRetention`](#mergeretention), [`ComputeArm`](#computearm), [`SessionComputeTiming`](#sessioncomputetiming), [`AbandonmentSummary`](#abandonmentsummary) |
 | Trainer message objects | [`TrainerFunctionCall`](#trainerfunctioncall), [`TrainerToolCall`](#trainertoolcall), [`TrainerTextMessage`](#trainertextmessage), [`TrainerAssistantContentMessage`](#trainerassistantcontentmessage), [`TrainerAssistantThinkingMessage`](#trainerassistantthinkingmessage), [`TrainerAssistantToolCallMessage`](#trainerassistanttoolcallmessage), [`TrainerToolMessage`](#trainertoolmessage) |
 | Training rows | [`DPOPair`](#dpopair), [`DPOMetadata`](#dpometadata), [`DPOProvenance`](#dpoprovenance), [`SFTSample`](#sftsample), [`SFTMetadata`](#sftmetadata), [`DiffSFTSample`](#diffsftsample), [`DiffSFTMetadata`](#diffsftmetadata), [`SourceIds`](#sourceids), [`RecoveryRow`](#recoveryrow), [`Verification`](#verification), [`RLVRDecisionRow`](#rlvrdecisionrow), [`RLVRInferenceMessageRow`](#rlvrinferencemessagerow), [`RLVRTurnRow`](#rlvrturnrow), [`NemoGymResponsesCreateParams`](#nemogymresponsescreateparams), [`NemoGymResponse`](#nemogymresponse), [`SedimentTaskRow`](#sedimenttaskrow), [`SedimentRolloutRow`](#sedimentrolloutrow), [`SWEBenchTaskRow`](#swebenchtaskrow), [`SWEBenchMetadata`](#swebenchmetadata), [`NemoGymRolloutRow`](#nemogymrolloutrow), [`NemoGymMetadata`](#nemogymmetadata) |
 | Derived bundle | [`BundleManifest`](#bundlemanifest), [`InferenceCallIdentity`](#inferencecallidentity), [`RepositoryIdentityEvidence`](#repositoryidentityevidence), [`BundleRecord`](#bundlerecord), [`BundleFileMetadata`](#bundlefilemetadata) |
@@ -539,6 +539,58 @@ Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/accep
 | `policy` | object (`LifecycleReportPolicy`) | Resolved lifecycle presentation policy. |
 | `provenance` | object (`LifecycleProvenance`) | The structured provenance for this artifact. |
 | `repository_skipped` | object | Repository evidence omissions, separated by evaluated population and closed reason; units are not additive. |
+
+### ModelOutcomeReport
+
+One model's outcome row. A null rate has no trials.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model-outcome-report/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/model-outcome-report/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `model` | string | Captured model name. |
+| `since_days` | integer or null | Reporting window in days. Null means all history. |
+| `completions` | integer | Inference calls in the window. This is the Attribution rate denominator. |
+| `attributed_inference_calls` | integer | Distinct calls attributed to at least one commit. |
+| `attribution_rate` | number or null | Attributed calls divided by calls, a lower bound. Null when there are no calls. |
+| `attribution_rate_ci` | array of number or null | Wilson 95% interval for the Attribution rate. Null without calls, with repeated calls on a commit or with unresolved commit identity. |
+| `ci_linked` | integer | Unique repository-qualified commits with a Session observation and a resolved CI verdict. This is the CI pass rate denominator. |
+| `ci_passed` | integer | Commits in `ci_linked` whose resolved verdict passed. |
+| `ci_pass_rate` | number or null | Passed commits divided by `ci_linked`. Null when `ci_linked` is zero. A measured zero has a positive `ci_linked`. |
+| `ci_pass_rate_ci` | array of number or null | Wilson 95% interval for the CI pass rate. Null when `ci_linked` is zero. |
+| `explicit_accepts` | integer | Distinct human-explicit applied decisions. |
+| `explicit_rejects` | integer | Distinct explicit decisions that were not applied. |
+| `mean_similarity` | number or null | Mean similarity over the attributed completions. Null when there are none. |
+| `provenance` | [`CIProvenance`](#ciprovenance) | Report and CI Policy versions and Quarantine revision behind the row. |
+| `grain` | `commit` | Unit of one CI trial. Always `commit`. |
+| `attributed_commits` | integer | Unique repository-qualified commits behind the attributed calls. |
+| `attribution_rate_ci_unavailable_reason` | `no_trials` or `commit_identity_unresolved` or `repeated_commit_calls` or null | Why the Attribution interval is unavailable. Null when the interval is present. |
+| `ci_failures_by_workflow` | object | Failed workflow lineages by workflow name. |
+| `explicit_rejects_by_agent_harness` | object | Explicit rejects by agent harness. |
+| `fates` | object | Edit observations by Fate. |
+| `explicit_accept_fates` | object | Edit observations by Fate, for explicitly accepted calls. |
+| `fates_with_external_changes` | object | Edit observations by Fate, where lines changed outside the captured edits. |
+| `session_commit_unobserved` | integer | Attributed Session-to-commit edges without a Session observation. |
+| `session_commit_observation_ids` | array of string | Session-to-commit observation Facts behind the row. |
+
+### ModelComparison
+
+One comparison of two models, with a reason for each unavailable test.
+
+Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model-comparison/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/model-comparison/v1.json`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `model_a` | string | First model. |
+| `model_b` | string | Second model. |
+| `alpha` | number | Significance threshold before correction. |
+| `bonferroni_alpha` | number | Threshold divided by `comparison_family_size`. |
+| `comparison_family_size` | integer | Tests in the Bonferroni family. CI pass rate supports the independent or the paired test, never both. |
+| `attributed_commits` | object (`CommitOverlap`) | Commits behind attributed calls, per model and shared. |
+| `ci_commits` | object (`CommitOverlap`) | Commits with a resolved CI trial, per model and shared. |
+| `ci_pass_rate` | object (`ProportionComparison`) | Independent comparison over every CI trial. Unavailable when the models share a trial commit. |
+| `ci_pass_rate_paired` | object (`PairedCommitComparison`) | Paired comparison over the CI trial commits both models share. |
+| `attribution_rate` | object (`ProportionComparison`) | Independent comparison over Inference calls. Unavailable when attributed calls share a commit, repeat on one commit or have unresolved commit identity. |
 
 ### Attribution
 

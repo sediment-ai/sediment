@@ -9,9 +9,8 @@ from sediment_derive import MirrorManager
 from sediment_export.outcome_report import (
     base_model_report_payload,
     generate_model_report_result,
-    row_for_model,
 )
-from sediment_export.significance import compare_models
+from sediment_export.significance import compare_report_models, comparison_model_names
 
 from .._commands import entrypoint
 from ._common import Payload, Source, report, since_days
@@ -24,7 +23,7 @@ from ._common import Payload, Source, report, since_days
     "--compare",
     nargs=2,
     metavar="MODEL_A MODEL_B",
-    help="Compare CI pass and Attribution rates with a two-proportion z-test. A missing model yields insufficient data.",
+    help="Compare CI pass and Attribution rates. Shared or repeated commits decline the independent test. Unavailable statistics are null with a reason.",
 )
 @report("model")
 def command(
@@ -34,8 +33,12 @@ def command(
     compare: tuple[str, str] | None,
 ) -> Payload:
     """Compare Attribution, CI and acceptance by model. Empty rows mean no models qualified for this scope."""
-    if compare and compare[0] == compare[1]:
-        raise ValueError("--compare requires two different model names")
+    if compare:
+        try:
+            compare = comparison_model_names(*compare)
+        except ValueError as error:
+            message = str(error).removeprefix("comparison ")
+            raise ValueError(f"--compare {message}") from None
 
     with source as (store, org):
         result = generate_model_report_result(
@@ -48,8 +51,9 @@ def command(
 
         payload = base_model_report_payload(result)
         if compare:
-            a, b = (row_for_model(result.rows, model, since_days) for model in compare)
-            payload["comparison"] = asdict(compare_models(a, b))
+            payload["comparison"] = asdict(
+                compare_report_models(result, *compare, since_days)
+            )
         return payload
 
 

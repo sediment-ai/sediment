@@ -49,10 +49,12 @@ case "$staged" in
 *sediment_derive/survival.py*|*sediment_export/accepted_work_lifecycle.py*|\
 *sediment_export/attributed_completions.py*|*sediment_export/compatibility.py*|\
 *sediment_export/derived_bundle.py*|*sediment_export/diff_sft.py*|\
-*sediment_export/dpo.py*|*sediment_export/price_manifest.py*|\
+*sediment_export/dpo.py*|*sediment_export/outcome_report.py*|\
+*sediment_export/price_manifest.py*|\
 *sediment_export/recovery.py*|*sediment_export/rlvr.py*|\
 *sediment_export/schema_contracts.py*|*sediment_export/schema_identity.py*|\
-*sediment_export/sft.py*|*sediment_export/trainer.py*|\
+*sediment_export/sft.py*|*sediment_export/significance.py*|\
+*sediment_export/trainer.py*|\
 *scripts/gen_*docs.py*|*scripts/_doc_gen.py*|*scripts/schema_descriptions.json*|*scripts/dump_openapi.py*|*openapi.yaml*|\
 *docs/exports/consumers.md*|*docs/reference/*|*schemas/*|*pyproject.toml*|*uv.lock*) ;;
     *) exit 0 ;;

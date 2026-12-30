@@ -163,6 +163,20 @@
       "output_path": "schemas/derived-artifacts/accepted-work-lifecycle/v6.json"
     },
     {
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/model-outcome-report/v1.json",
+      "schema_version": 1,
+      "python_type": "sediment_export.outcome_report.ModelOutcomeReport",
+      "artifact_family": "derived-artifacts",
+      "output_path": "schemas/derived-artifacts/model-outcome-report/v1.json"
+    },
+    {
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/model-comparison/v1.json",
+      "schema_version": 1,
+      "python_type": "sediment_export.significance.ModelComparison",
+      "artifact_family": "derived-artifacts",
+      "output_path": "schemas/derived-artifacts/model-comparison/v1.json"
+    },
+    {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/attribution/v3.json",
       "schema_version": 3,
       "python_type": "sediment_derive.attribution.Attribution",

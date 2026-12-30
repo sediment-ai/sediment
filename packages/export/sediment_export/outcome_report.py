@@ -15,7 +15,10 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from math import ceil
+from types import MappingProxyType
+from typing import Annotated, Literal
 
+from pydantic import Field
 from sediment_core import (
     CallRef,
     CIOutcome,
@@ -25,6 +28,7 @@ from sediment_core import (
     FactStore,
     FactTable,
     InferenceCall,
+    ModelName,
     NonEmptyId,
     Push,
     SessionCommitObservation,
@@ -127,6 +131,10 @@ def _report_now(now: datetime | None, context: RepositoryContext | None) -> date
     return boundary
 
 
+NonNegativeInt = Annotated[int, Field(ge=0)]
+UnitRate = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
 class CIGrain(StrEnum):
     COMMIT = "commit"
 
@@ -136,7 +144,7 @@ class OutcomeReportPolicy:
     """Resolve CI once per repository commit."""
 
     ci_resolution: CIResolutionPolicy = field(default_factory=CIResolutionPolicy)
-    policy_version: str = "6"
+    policy_version: str = "7"
 
 
 @dataclass(frozen=True)
@@ -149,38 +157,122 @@ class ModelOutcomeReport:
     attributed completion. Compare it across models under the same conditions;
     do not interpret it as an absolute retention number.
     ``docs/agents/domain.md`` carries the comparison caveats.
+
+    A rate, its interval, and ``mean_similarity`` are ``None`` when their
+    denominator is zero. A measured zero keeps its positive denominator.
     """
 
-    model: str
+    model: ModelName
     # The ``since_days`` this row was computed under; ``None`` means all
     # history. Carried on the row so a JSON consumer knows the window
     # without re-reading the CLI invocation.
     since_days: int | None
-    completions: int
-    attributed_inference_calls: int
-    attribution_rate: float
-    attribution_rate_ci: tuple[float, float]
-    ci_linked: int
-    ci_passed: int
-    ci_pass_rate: float
-    ci_pass_rate_ci: tuple[float, float]
-    explicit_accepts: int
-    explicit_rejects: int
-    mean_similarity: float
+    completions: NonNegativeInt
+    attributed_inference_calls: NonNegativeInt
+    attribution_rate: UnitRate | None
+    attribution_rate_ci: tuple[UnitRate, UnitRate] | None
+    ci_linked: NonNegativeInt
+    ci_passed: NonNegativeInt
+    ci_pass_rate: UnitRate | None
+    ci_pass_rate_ci: tuple[UnitRate, UnitRate] | None
+    explicit_accepts: NonNegativeInt
+    explicit_rejects: NonNegativeInt
+    mean_similarity: UnitRate | None
     provenance: CIProvenance
     grain: CIGrain
-    ci_failures_by_workflow: dict[str, int] = field(default_factory=dict)
-    explicit_rejects_by_agent_harness: dict[str, int] = field(default_factory=dict)
-    fates: dict[str, int] = field(default_factory=dict)
-    explicit_accept_fates: dict[str, int] = field(default_factory=dict)
-    fates_with_external_changes: dict[str, int] = field(default_factory=dict)
-    session_commit_unobserved: int = 0
+    # Distinct repository-qualified commits behind ``attributed_inference_calls``.
+    # ``ci_linked`` is already a unique commit count.
+    attributed_commits: NonNegativeInt = 0
+    attribution_rate_ci_unavailable_reason: (
+        Literal["no_trials", "commit_identity_unresolved", "repeated_commit_calls"]
+        | None
+    ) = None
+    ci_failures_by_workflow: dict[str, NonNegativeInt] = field(default_factory=dict)
+    explicit_rejects_by_agent_harness: dict[str, NonNegativeInt] = field(
+        default_factory=dict
+    )
+    fates: dict[str, NonNegativeInt] = field(default_factory=dict)
+    explicit_accept_fates: dict[str, NonNegativeInt] = field(default_factory=dict)
+    fates_with_external_changes: dict[str, NonNegativeInt] = field(default_factory=dict)
+    session_commit_unobserved: NonNegativeInt = 0
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
 
 
 @dataclass(frozen=True)
+class ModelCommitEvidence:
+    """Commits behind one model's rates, for checking comparison assumptions.
+
+    A call with any unresolved edge has unknown overlap, even when another
+    edge for that same call resolves.
+    """
+
+    attributed_calls_by_commit: Mapping[CommitKey, frozenset[str]] = field(
+        default_factory=dict
+    )
+    ci_passed_by_commit: Mapping[CommitKey, bool] = field(default_factory=dict)
+    unresolved_call_ids: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.attributed_calls_by_commit, Mapping):
+            object.__setattr__(
+                self,
+                "attributed_calls_by_commit",
+                MappingProxyType(dict(self.attributed_calls_by_commit)),
+            )
+        if isinstance(self.ci_passed_by_commit, Mapping):
+            object.__setattr__(
+                self,
+                "ci_passed_by_commit",
+                MappingProxyType(dict(self.ci_passed_by_commit)),
+            )
+
+    @property
+    def repeated_commit_calls(self) -> bool:
+        return any(len(calls) > 1 for calls in self.attributed_calls_by_commit.values())
+
+    def validate_for(self, row: ModelOutcomeReport) -> None:
+        calls = self.attributed_calls_by_commit
+        trials = self.ci_passed_by_commit
+        unresolved = self.unresolved_call_ids
+        if (
+            not isinstance(calls, Mapping)
+            or not isinstance(trials, Mapping)
+            or not isinstance(unresolved, (frozenset, set))
+            or any(not isinstance(key, CommitKey) for key in calls)
+            or any(not isinstance(key, CommitKey) for key in trials)
+            or any(
+                not isinstance(ids, (frozenset, set))
+                or not ids
+                or any(not isinstance(cid, str) or not cid for cid in ids)
+                for ids in calls.values()
+            )
+            or any(not isinstance(cid, str) or not cid for cid in unresolved)
+            or not isinstance(row.completions, int)
+            or isinstance(row.completions, bool)
+            or row.completions < 0
+            or row.attributed_inference_calls > row.completions
+        ):
+            raise ValueError("commit evidence does not match model report row")
+        call_ids = set(unresolved)
+        for ids in calls.values():
+            call_ids.update(ids)
+        if (
+            len(calls) != row.attributed_commits
+            or len(call_ids) != row.attributed_inference_calls
+            or len(trials) != row.ci_linked
+            or not trials.keys() <= calls.keys()
+            or any(type(verdict) is not bool for verdict in trials.values())
+            or sum(trials.values()) != row.ci_passed
+        ):
+            raise ValueError("commit evidence does not match model report row")
+
+
+@dataclass(frozen=True)
 class ModelOutcomeReportResult:
-    """Model rows, coverage diagnostics, and Attribution share for one cohort."""
+    """Model rows, coverage diagnostics, and Attribution share for one cohort.
+
+    ``commit_evidence`` is keyed by model and stays out of the serialized report.
+    """
 
     rows: list[ModelOutcomeReport]
     attribution_share: list[RepoAttributionShare] = field(default_factory=list)
@@ -190,6 +282,7 @@ class ModelOutcomeReportResult:
     fate_provenance: Provenance | None = None
     repository_skipped: dict[str, dict[str, int]] = field(default_factory=dict)
     ci_skipped: dict[str, dict[str, int]] = field(default_factory=dict)
+    commit_evidence: dict[str, ModelCommitEvidence] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -198,6 +291,7 @@ class ModelReportInputsResult:
 
     completions: list[InferenceCall]
     attributed_completions: list[AttributedCompletion]
+    qualified_commits: tuple[CommitKey | None, ...]
     repository_skipped: dict[str, dict[str, int]]
 
 
@@ -305,8 +399,8 @@ def _prepare_report_ci(
     return _ReportCIPopulation(result, resolutions)
 
 
-def _ratio(numerator: int, denominator: int) -> float:
-    return numerator / denominator if denominator else 0.0
+def _ratio(numerator: int, denominator: int) -> float | None:
+    return numerator / denominator if denominator else None
 
 
 def model_report_inputs(
@@ -448,6 +542,7 @@ def model_report_inputs_result(
         for item in sources
     }
     factual_rows = []
+    qualified_commits = []
     declined_edges = set()
     for row in windowed_attributed_completions:
         context = contexts.get(row.org_id)
@@ -468,6 +563,7 @@ def model_report_inputs_result(
                 losses["attribution_edges"][reason] += 1
                 declined_edges.add(edge)
             commit = None
+        qualified_commits.append(commit)
         exact_observations = tuple(
             fact
             for fact in bindings.get((commit, row.session_id), ())
@@ -497,6 +593,7 @@ def model_report_inputs_result(
     return ModelReportInputsResult(
         windowed_completions,
         factual_rows,
+        tuple(qualified_commits),
         {
             unit: dict(sorted(reasons.items()))
             for unit, reasons in losses.items()
@@ -571,12 +668,11 @@ def build_model_report(
 def _model_rows(
     inputs: ModelReportInputsResult,
     since_days: int | None,
-    provenance: Provenance,
+    provenance: CIProvenance,
     decisions_by_completion: Mapping[str, Iterable[DeveloperDecision]] | None,
     fate_result: FateResult | None,
-    repository_context: RepositoryContext | None,
     ci_population: _ReportCIPopulation,
-) -> list[ModelOutcomeReport]:
+) -> tuple[list[ModelOutcomeReport], dict[str, ModelCommitEvidence]]:
     completions_by_model: dict[str, list[InferenceCall]] = defaultdict(list)
     models_by_id = {}
     for call in inputs.completions:
@@ -584,12 +680,14 @@ def _model_rows(
             completions_by_model[model].append(call)
             models_by_id[inference_fact_id(call)] = model
 
-    attributed_completions_by_model: dict[str, list[AttributedCompletion]] = (
+    by_model: dict[str, list[tuple[AttributedCompletion, CommitKey | None]]] = (
         defaultdict(list)
     )
-    for row in inputs.attributed_completions:
+    for row, commit in zip(
+        inputs.attributed_completions, inputs.qualified_commits, strict=True
+    ):
         if (model := models_by_id.get(row.inference_call_id)) is not None:
-            attributed_completions_by_model[model].append(row)
+            by_model[model].append((row, commit))
 
     fates_by_call = defaultdict(list)
     if fate_result is not None:
@@ -598,31 +696,51 @@ def _model_rows(
             fates_by_call[fate.org_id, fate.agent_harness, ref].append(fate)
 
     rows: list[ModelOutcomeReport] = []
+    evidence: dict[str, ModelCommitEvidence] = {}
     for model in sorted(completions_by_model):
-        model_attributed_completions = attributed_completions_by_model.get(model, [])
-        attribution_rows = [
-            item for item in model_attributed_completions if item.abandonment is None
-        ]
+        model_rows = by_model[model]
+        attribution_rows = []
+        calls_by_commit: dict[CommitKey, set[str]] = defaultdict(set)
+        unresolved: set[str] = set()
+        trials = {}
+        for row, commit in model_rows:
+            if row.abandonment is not None:
+                continue
+            attribution_rows.append(row)
+            if commit is None:
+                unresolved.add(row.inference_call_id)
+                continue
+            calls_by_commit[commit].add(row.inference_call_id)
+            if row.session_commit_observations:
+                resolution = ci_population.resolutions.get(commit)
+                if resolution is not None and resolution.verdict is not None:
+                    trials[commit] = resolution
 
         total = len(completions_by_model[model])
         attributed = len({t.inference_call_id for t in attribution_rows})
         attribution_rate = _ratio(attributed, total)
-        attribution_rate_ci = wilson_score_interval(attributed, total)
-
-        trials = {
-            commit: resolution
-            for row in attribution_rows
-            if row.session_commit_observations
-            and (commit := _report_commit_key(row, repository_context)) is not None
-            and (resolution := ci_population.resolutions.get(commit)) is not None
-            and resolution.verdict is not None
-        }
         ci_linked = len(trials)
         ci_passed = sum(
             resolution.verdict == CIResult.PASSED for resolution in trials.values()
         )
         ci_pass_rate = _ratio(ci_passed, ci_linked)
         ci_pass_rate_ci = wilson_score_interval(ci_passed, ci_linked)
+
+        evidence[model] = ModelCommitEvidence(
+            attributed_calls_by_commit={
+                commit: frozenset(calls) for commit, calls in calls_by_commit.items()
+            },
+            ci_passed_by_commit={
+                commit: resolution.verdict == CIResult.PASSED
+                for commit, resolution in trials.items()
+            },
+            unresolved_call_ids=frozenset(unresolved),
+        )
+        interval_reason = None
+        if unresolved:
+            interval_reason = "commit_identity_unresolved"
+        elif evidence[model].repeated_commit_calls:
+            interval_reason = "repeated_commit_calls"
 
         # Count only resolved failing workflow lineages. Earlier failed
         # attempts in a passing retry remain evidence, not report failures.
@@ -652,11 +770,7 @@ def _model_rows(
                 for decision in decisions_by_completion.get(inference_fact_id(call), ())
             ]
             if decisions_by_completion is not None
-            else [
-                decision
-                for item in model_attributed_completions
-                for decision in item.decisions
-            ]
+            else [decision for item, _ in model_rows for decision in item.decisions]
         )
         explicit = {
             d.decision_id: d for d in model_decisions if d.verdict_kind.explicit
@@ -699,7 +813,7 @@ def _model_rows(
                     model_external_change_fates[label] += 1
 
         scores = [t.similarity_score for t in attribution_rows]
-        mean_similarity = sum(scores) / len(scores) if scores else 0.0
+        mean_similarity = sum(scores) / len(scores) if scores else None
 
         rows.append(
             ModelOutcomeReport(
@@ -724,7 +838,10 @@ def _model_rows(
                 completions=total,
                 attributed_inference_calls=attributed,
                 attribution_rate=attribution_rate,
-                attribution_rate_ci=attribution_rate_ci,
+                attribution_rate_ci=wilson_score_interval(attributed, total)
+                if interval_reason is None
+                else None,
+                attribution_rate_ci_unavailable_reason=interval_reason,
                 ci_linked=ci_linked,
                 ci_passed=ci_passed,
                 ci_pass_rate=ci_pass_rate,
@@ -734,6 +851,7 @@ def _model_rows(
                 mean_similarity=mean_similarity,
                 provenance=provenance,
                 grain=CIGrain.COMMIT,
+                attributed_commits=len(calls_by_commit),
                 ci_failures_by_workflow=dict(sorted(ci_failures_by_workflow.items())),
                 explicit_rejects_by_agent_harness=dict(
                     sorted(explicit_rejects_by_agent_harness.items())
@@ -745,7 +863,7 @@ def _model_rows(
                 ),
             )
         )
-    return rows
+    return rows, evidence
 
 
 def build_model_report_result(
@@ -820,17 +938,17 @@ def build_model_report_result(
         repository_context=repository_context,
         ci_population=ci_population,
     )
-    rows = _model_rows(
+    rows, commit_evidence = _model_rows(
         inputs,
         scope.cohort_days if scope else since_days,
         provenance,
         decisions_by_completion,
         fate_result,
-        repository_context,
         ci_population,
     )
     return ModelOutcomeReportResult(
         rows=rows,
+        commit_evidence=commit_evidence,
         attribution_share=attribution_share or [],
         attribution_alerts=attribution_alerts or [],
         fate_skipped=(
@@ -1531,15 +1649,16 @@ def row_for_model(
         since_days=since_days,
         completions=0,
         attributed_inference_calls=0,
-        attribution_rate=0.0,
-        attribution_rate_ci=(0.0, 0.0),
+        attribution_rate=None,
+        attribution_rate_ci=None,
+        attribution_rate_ci_unavailable_reason="no_trials",
         ci_linked=0,
         ci_passed=0,
-        ci_pass_rate=0.0,
-        ci_pass_rate_ci=(0.0, 0.0),
+        ci_pass_rate=None,
+        ci_pass_rate_ci=None,
         explicit_accepts=0,
         explicit_rejects=0,
-        mean_similarity=0.0,
+        mean_similarity=None,
         provenance=provenance,
         grain=grain,
     )

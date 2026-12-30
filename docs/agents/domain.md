@@ -51,7 +51,8 @@ implementation. Record the replacement decision and update the [glossary](../../
 - `survival_scoring` measures retained edits. `attribution_share` measures
   coverage. Neither measures correctness of all proposed work.
 - `stats.py::wilson_score_interval` computes binomial confidence intervals and
-  `stats.py::MIN_DRIFT_CASES` supplies the default decline-verdict floor.
+  returns `None` without trials. `stats.py::MIN_DRIFT_CASES` supplies the
+  default decline-verdict floor.
 - Share `derived_bundle.py::DerivationPolicy` across artifacts.
   `rollout.py::project_session_turns` requires the full declared call population.
   Preserve typed parts and Segment breaks when checking replay.
@@ -68,6 +69,10 @@ implementation. Record the replacement decision and update the [glossary](../../
 - Keep `operational_scope` consistent across comparisons. In `outcome_report`,
   report denominators with `stats.py::wilson_score_interval`.
   Check repository strata for reversals. Shared commits violate independence.
+- In `significance.py`, withhold a dependent or empty comparison with an
+  `InsufficientReason`. Never substitute zero or drop shared commits from an
+  independent test. `paired_commit_comparison` takes one observation per
+  `CommitKey`.
 - In `outcome_report.py::generate_operational_model_report`, select one evidence
   type per snapshot and report scope. Only historical audits stream decisions
   grouped by Session for Sessions without visible calls. Keep those Sessions

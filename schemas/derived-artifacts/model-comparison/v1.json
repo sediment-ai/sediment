@@ -1,0 +1,456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-artifacts/model-comparison/v1.json",
+  "title": "ModelComparison",
+  "description": "One comparison of two models, with a reason for each unavailable test.",
+  "type": "object",
+  "properties": {
+    "model_a": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "First model."
+    },
+    "model_b": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Second model."
+    },
+    "alpha": {
+      "type": "number",
+      "exclusiveMaximum": 1.0,
+      "exclusiveMinimum": 0.0,
+      "description": "Significance threshold before correction."
+    },
+    "bonferroni_alpha": {
+      "type": "number",
+      "exclusiveMaximum": 1.0,
+      "exclusiveMinimum": 0.0,
+      "description": "Threshold divided by `comparison_family_size`."
+    },
+    "comparison_family_size": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Tests in the Bonferroni family. CI pass rate supports the independent or the paired test, never both."
+    },
+    "attributed_commits": {
+      "$ref": "#/$defs/CommitOverlap",
+      "description": "Commits behind attributed calls, per model and shared."
+    },
+    "ci_commits": {
+      "$ref": "#/$defs/CommitOverlap",
+      "description": "Commits with a resolved CI trial, per model and shared."
+    },
+    "ci_pass_rate": {
+      "$ref": "#/$defs/ProportionComparison",
+      "description": "Independent comparison over every CI trial. Unavailable when the models share a trial commit."
+    },
+    "ci_pass_rate_paired": {
+      "$ref": "#/$defs/PairedCommitComparison",
+      "description": "Paired comparison over the CI trial commits both models share."
+    },
+    "attribution_rate": {
+      "$ref": "#/$defs/ProportionComparison",
+      "description": "Independent comparison over Inference calls. Unavailable when attributed calls share a commit, repeat on one commit or have unresolved commit identity."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "model_a",
+    "model_b",
+    "alpha",
+    "bonferroni_alpha",
+    "comparison_family_size",
+    "attributed_commits",
+    "ci_commits",
+    "ci_pass_rate",
+    "ci_pass_rate_paired",
+    "attribution_rate"
+  ],
+  "$defs": {
+    "CommitOverlap": {
+      "type": "object",
+      "properties": {
+        "commits_a": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Unique repository-qualified commits for the first model."
+        },
+        "commits_b": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Unique repository-qualified commits for the second model."
+        },
+        "shared_commits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Commits counted for both models."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "commits_a",
+        "commits_b",
+        "shared_commits"
+      ]
+    },
+    "ProportionComparison": {
+      "type": "object",
+      "properties": {
+        "proportion_a": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "First model's measured rate. Null without trials."
+        },
+        "proportion_b": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Second model's measured rate. Null without trials."
+        },
+        "difference": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`proportion_a` minus `proportion_b`. Null when either rate is null."
+        },
+        "cohens_h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cohen's h effect size. Null when either rate is null."
+        },
+        "ci_low": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lower bound of the 95% Wald interval for `difference`, clipped to `[-1, 1]`. Null when unavailable."
+        },
+        "ci_high": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Upper bound of the 95% Wald interval for `difference`, clipped to `[-1, 1]`. Null when unavailable."
+        },
+        "z_stat": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pooled two-proportion z-statistic. Null when unavailable."
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Two-sided p-value for `z_stat`. Null when unavailable."
+        },
+        "alpha": {
+          "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "description": "Significance threshold before correction."
+        },
+        "bonferroni_alpha": {
+          "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "description": "Threshold divided by `comparison_family_size`."
+        },
+        "significant_at_alpha": {
+          "type": "boolean",
+          "description": "True when `p_value` is below `alpha`. Always false without a p-value."
+        },
+        "significant_after_bonferroni": {
+          "type": "boolean",
+          "description": "True when `p_value` is below `bonferroni_alpha`. Always false without a p-value."
+        },
+        "n_a": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "First model's sample size."
+        },
+        "n_b": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Second model's sample size."
+        },
+        "insufficient_data": {
+          "type": "boolean",
+          "description": "True when the comparison supports no p-value."
+        },
+        "small_n": {
+          "type": "boolean",
+          "description": "True when either measured sample is below 30."
+        },
+        "insufficient_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_trials",
+                "zero_standard_error",
+                "commit_identity_unresolved",
+                "shared_commits",
+                "repeated_commit_calls"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`no_trials`, `zero_standard_error`, `commit_identity_unresolved`, `shared_commits` or `repeated_commit_calls`. Null when the test ran."
+        },
+        "interval_unavailable_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_trials",
+                "zero_standard_error",
+                "commit_identity_unresolved",
+                "shared_commits",
+                "repeated_commit_calls"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the interval is null: `insufficient_reason`, or `zero_standard_error` when each rate is 0 or 1."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "proportion_a",
+        "proportion_b",
+        "difference",
+        "cohens_h",
+        "ci_low",
+        "ci_high",
+        "z_stat",
+        "p_value",
+        "alpha",
+        "bonferroni_alpha",
+        "significant_at_alpha",
+        "significant_after_bonferroni",
+        "n_a",
+        "n_b",
+        "insufficient_data",
+        "small_n",
+        "insufficient_reason",
+        "interval_unavailable_reason"
+      ]
+    },
+    "PairedCommitComparison": {
+      "type": "object",
+      "properties": {
+        "grain": {
+          "const": "commit",
+          "type": "string",
+          "description": "Unit of one pair. Always `commit`."
+        },
+        "matched_commits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repository-qualified commits observed for both models. This is the paired sample size."
+        },
+        "excluded_a_only": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Commits observed only for the first model and left out."
+        },
+        "excluded_b_only": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Commits observed only for the second model and left out."
+        },
+        "successes_both": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tied commits where both observations succeeded."
+        },
+        "successes_a_only": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Discordant commits where only the first observation succeeded."
+        },
+        "successes_b_only": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Discordant commits where only the second observation succeeded."
+        },
+        "successes_neither": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tied commits where neither observation succeeded."
+        },
+        "proportion_a": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "First model's success rate within the matched commits. Null without matches."
+        },
+        "proportion_b": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Second model's success rate within the matched commits. Null without matches."
+        },
+        "difference": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`proportion_a` minus `proportion_b` within the matched commits. Null without matches."
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exact two-sided McNemar p-value over the discordant commits. Null without any."
+        },
+        "alpha": {
+          "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "description": "Significance threshold before correction."
+        },
+        "bonferroni_alpha": {
+          "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "description": "Threshold divided by `comparison_family_size`."
+        },
+        "significant_at_alpha": {
+          "type": "boolean",
+          "description": "True when `p_value` is below `alpha`. Always false without a p-value."
+        },
+        "significant_after_bonferroni": {
+          "type": "boolean",
+          "description": "True when `p_value` is below `bonferroni_alpha`. Always false without a p-value."
+        },
+        "small_n": {
+          "type": "boolean",
+          "description": "True when `matched_commits` is below 30."
+        },
+        "insufficient_data": {
+          "type": "boolean",
+          "description": "True when the comparison supports no p-value."
+        },
+        "insufficient_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_shared_commits",
+                "no_discordant_pairs"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`no_shared_commits` or `no_discordant_pairs`. Null when the test ran."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "grain",
+        "matched_commits",
+        "excluded_a_only",
+        "excluded_b_only",
+        "successes_both",
+        "successes_a_only",
+        "successes_b_only",
+        "successes_neither",
+        "proportion_a",
+        "proportion_b",
+        "difference",
+        "p_value",
+        "alpha",
+        "bonferroni_alpha",
+        "significant_at_alpha",
+        "significant_after_bonferroni",
+        "small_n",
+        "insufficient_data",
+        "insufficient_reason"
+      ]
+    }
+  }
+}

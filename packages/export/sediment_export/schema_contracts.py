@@ -58,6 +58,7 @@ from .accepted_work_lifecycle import AcceptedWorkLifecycleReport
 from .derived_bundle import BundleFileMetadata, BundleManifest, BundleRecord
 from .diff_sft import DiffSFTMetadata, DiffSFTSample, SourceIds
 from .dpo import DPOMetadata, DPOPair, DPOProvenance
+from .outcome_report import ModelOutcomeReport
 from .price_manifest import PriceManifest
 from .recovery import RecoveryRow
 from .rlvr import (
@@ -75,6 +76,7 @@ from .rlvr import (
     Verification,
 )
 from .sft import SFTMetadata, SFTSample
+from .significance import ModelComparison
 from .schema_identity import canonical_schema_id
 from .trainer import (
     TrainerAssistantContentMessage,
@@ -289,6 +291,18 @@ CONTRACT_GROUPS: tuple[
                 "accepted-work-lifecycle",
                 "One coverage-aware operational lifecycle report.",
                 version=6,
+            ),
+            _contract(
+                ModelOutcomeReport,
+                "derived-artifacts",
+                "model-outcome-report",
+                "One model's outcome row. A null rate has no trials.",
+            ),
+            _contract(
+                ModelComparison,
+                "derived-artifacts",
+                "model-comparison",
+                "One comparison of two models, with a reason for each unavailable test.",
             ),
             _contract(
                 Attribution,
