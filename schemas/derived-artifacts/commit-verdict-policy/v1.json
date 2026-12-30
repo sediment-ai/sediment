@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sediment.so/schemas/derived-artifacts/commit-verdict-policy/v1.json",
+  "title": "CommitVerdictPolicy",
+  "description": "Versioned rule for combining binary workflow verdicts on one commit.",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "enum": [
+        "unanimous_only",
+        "any_failed_fails"
+      ],
+      "type": "string",
+      "description": "Require unanimous binary verdicts or let any independent failure fail the commit."
+    },
+    "policy_version": {
+      "type": "string",
+      "description": "Version of the policy that produced this artifact."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "mode",
+    "policy_version"
+  ]
+}

@@ -8,7 +8,7 @@ from hypothesis import example, given, settings, strategies as st
 
 from sediment_core import CIOutcome, CIProvider, CIResult, ForgeProvider
 from sediment_derive import build_repository_context, derive_ci_resolution_result
-from sediment_derive.ci_resolution import CIResolutionPolicy
+from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
 from sediment_derive.repository_identity import repository_identity_evidence_of
 
 BASE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -21,6 +21,13 @@ POLICIES = (
         suspected_flake_reliability=0.2,
         non_verdict_reliability=0.4,
         policy_version="test",
+    ),
+    CIResolutionPolicy(
+        clean_reliability=0.8,
+        suspected_flake_reliability=0.2,
+        non_verdict_reliability=0.4,
+        commit_verdict=CommitVerdictPolicy("any_failed_fails"),
+        policy_version="test-any",
     ),
 )
 
@@ -90,8 +97,7 @@ def _check_commit(row, histories, policy):
     assert len(row.workflow_resolutions) == len(histories)
     selected = []
     neutral = []
-    flakes = []
-    weights = []
+    workflow_info = []
     for history in histories:
         (workflow,) = (
             w for w in row.workflow_resolutions if w.run_id == history[0].run_id
@@ -111,8 +117,7 @@ def _check_commit(row, histories, policy):
         if others:
             limits.append(policy.non_verdict_reliability)
         neutral.extend(others)
-        weights.extend(limits)
-        flakes.append(flake)
+        workflow_info.append((last.result if last else None, min(limits), flake))
         assert workflow.source_outcome_ids == _ids(history)
         assert workflow.non_verdict_outcome_ids == _ids(others)
         assert workflow.verdict_outcome_id == (last.outcome_id if last else None)
@@ -121,13 +126,21 @@ def _check_commit(row, histories, policy):
         assert workflow.reliability == min(limits)
 
     consensus = {r.result for r in selected}
+    expected_verdict = policy.commit_verdict.aggregate(consensus, disputed=False)
     assert row.source_outcome_ids == _ids(r for history in histories for r in history)
     assert row.verdict_outcome_ids == _ids(selected)
     assert row.non_verdict_outcome_ids == _ids(neutral)
-    assert row.suspected_flake is any(flakes)
-    assert row.verdict == (selected[0].result if len(consensus) == 1 else None)
-    assert row.reliability == (min(weights) if len(consensus) == 1 else None)
-    return len(consensus) > 1
+    assert row.verdict == expected_verdict
+    if expected_verdict is not None:
+        contributing = [
+            info for info in workflow_info if info[0] in (expected_verdict, None)
+        ]
+        assert row.reliability == min(info[1] for info in contributing)
+        assert row.suspected_flake is any(info[2] for info in contributing)
+    else:
+        assert row.reliability is None
+        assert row.suspected_flake is any(info[2] for info in workflow_info)
+    return bool(consensus) and expected_verdict is None
 
 
 @settings(max_examples=100, derandomize=True)

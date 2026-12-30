@@ -361,3 +361,80 @@ def test_store_ci_population_hydrates_each_selected_fact_once(
     assert reads == [{outcome.outcome_id}]
     assert len(rows) == 2
     assert all(row.ci_outcomes == [outcome] for row in rows)
+
+
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_disputed_workflow_cannot_regain_label_after_bundle_round_trip(
+    tmp_path, postgres_store, mode
+):
+    from sediment_core import AttestationSource
+    from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
+    from sediment_export import (
+        LabelConfidencePolicy,
+        DPOPolicy,
+        project_dpo,
+        project_sediment_rollouts,
+    )
+    from test_derived_bundle import REPO_IDENTITY
+
+    call = _inference_call("session", "alice", inference_call_id="call", captured_at=T0)
+    store, mirrors = _scenario(tmp_path, postgres_store, [call])
+    sha = store.read_pushes(ORG)[0].after_sha
+    for outcome_id, run, source, result in (
+        ("red", "split", AttestationSource.FORGE, "failed"),
+        ("green", "split", AttestationSource.CI, "passed"),
+        ("retained", "clean", AttestationSource.FORGE, "passed"),
+    ):
+        outcome = CIOutcome(
+            org_id=ORG,
+            repo=REPO,
+            commit_sha=sha,
+            branch="main",
+            provider="github_actions",
+            workflow_id="tests",
+            run_id=run,
+            outcome_id=outcome_id,
+            result=result,
+            captured_at=T0,
+            **REPO_IDENTITY,
+        )
+        assert store.store_ci_outcome_receipt(outcome, source=source).stored
+    bundle = build_derived_bundle(store, mirrors, ORG)
+    replay = read_derived_bundle(write_derived_bundle(bundle, tmp_path / "replay"))
+    policy = CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+    labels = LabelConfidencePolicy(ci_resolution=policy)
+    for artifact in (bundle, replay):
+        context = validate_derived_bundle(artifact)
+        [completion] = artifact.attributed_completions
+        [rollout] = artifact.rollouts
+        assert (
+            completion.disputed_ci_outcome_ids
+            == rollout.disputed_ci_outcome_ids
+            == ("retained",)
+        )
+        assert (
+            resolve_ci_resolution(
+                completion, policy, repository_context=context
+            ).verdict
+            is None
+        )
+        sft = project_sft(
+            [completion],
+            {"call": call},
+            SFTPolicy(recipe_id="sft_verified", label_confidence=labels),
+            repository_context=context,
+        )
+        assert not sft.rows and sft.skipped["ambiguous_workflow_verdicts"] == 1
+        dpo = project_dpo(
+            [completion],
+            {"call": call},
+            DPOPolicy(recipe_id="dpo_outcome", label_confidence=labels),
+            repository_context=context,
+        )
+        assert not dpo.rows and dpo.skipped["no_label_source"] == 1
+        [trajectory] = project_sediment_rollouts(
+            [rollout], policy, repository_context=context
+        ).rows
+        assert "ci_resolution" not in trajectory.body
+        assert "reward_source" not in trajectory.body
+        assert trajectory.body["ci_resolutions"][0]["verdict"] is None

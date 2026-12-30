@@ -72,20 +72,51 @@ not an immutable `is_flake` fact. CI-system errors, timeouts, cancellations,
 skips, neutral results, and unknown results remain visible but neutral unless a
 versioned policy explicitly interprets them.
 
-`CIResolution` is that pure interpretation. It groups attempts by
-`(org_id, provider, run_id)` within one forge and CI instance, requires one
-repository, commit, and workflow lineage per group, and orders attempts only by
-`run_attempt`. Verified sources that disagree about one attempt supply no verdict. A lone null
-attempt remains observable. When null and numbered attempts coexist, null sorts
-first as attempt 0, matching the fact-store dedup index. Capture time, ingest
-order, URL, and generated ids never order attempts.
+Apply the visibility boundary before comparing copies of a Fact. Collapse
+identical copies. If one outcome ID names incompatible evidence in the same
+tenant, decline every run it claims, even across different attempt numbers.
 
-The last ordered `passed` or `failed` attempt supplies the lineage verdict.
-Every source outcome id and intervening non-verdict remains evidence. A lineage
-containing both verdicts keeps its categorical result and defaults to
-reliability 0.0. A clean lineage defaults to 1.0. Agreeing workflow lineages use
-their minimum reliability. Conflicting workflow verdicts supply no aggregate
-verdict and count `ambiguous_workflow_verdicts`.
+Resolve each provider run within its tenant, forge provider and host, CI
+provider and `ci_instance_host`. All attempts must name the same repository
+lifetime, commit, branch and workflow metadata. Receipts of one attempt
+complete each other, so an omitted field doesn't contradict a known one
+([ADR 0032](0032-fact-clocks-attestation-and-native-json.md)). A value
+missing from every receipt of only one attempt counts as a run conflict.
+Never borrow fields from a sibling attempt.
+An absent attempt number sorts before numbered attempts. Sort retries by
+`run_attempt` alone. Receipts of one attempt must agree on the result and
+any supplied completion instants. Retain their verified sources and IDs,
+but count the attempt once. Prefer verified sources (`FORGE`, `CI`) over
+self-asserted receipts; among verified sources, prefer a dated receipt, then
+a signed forge receipt, when selecting an equivalent evidence reference.
+
+Each `WorkflowCIResolution` keeps the last binary verdict, non-verdict
+evidence and reliability. A retry that changes verdict defaults to reliability
+0.0. Clean runs default to 1.0. The commit takes the minimum reliability
+when [ADR 0011](0011-training-objectives-own-evidence-interpretation.md)
+supplies a verdict. Count repository declines per source outcome, disputed
+runs per run and ambiguous aggregates per commit.
+
+A disputed run can invalidate a surviving verdict from the same workflow.
+Carry that verdict's outcome ID in `disputed_ci_outcome_ids` on Attributed
+completions and Rollouts. Reapply the dispute before aggregation on replay.
+All artifacts carrying a receipt must agree on its dispute status.
+
+Recovery follows a `WorkflowKey` within one repository lifetime, branch,
+CI provider and CI instance. Use a workflow ID when present, otherwise a
+path in a separate namespace. Names alone cannot identify a workflow.
+A disputed or flaky check breaks a transition. A cancellation can intervene.
+Agreeing runs on one commit describe the same transition. Cite the last
+dated failure or first dated pass, then the lowest provider run ID. GitHub
+omits completion times, so their absence must not decline a pair.
+
+Git ancestry orders commits. Pair a failure with a pass when each is the
+other's only nearest checked commit, and use their full range diff. Decline
+and count a failure with several nearest descendants when any of them passed,
+and a pass that merges several checked histories. A commit that is abandoned
+or absent from the Mirror declines only its own transition. When both
+completion times exist, the pass must be later. Missing source time leaves
+ancestry authoritative. Receipt time only limits visibility.
 
 RLVR maps a resolved pass to 1.0 and failure to 0.0. It never blends
 reliability or a non-verdict into reward. DPO, SFT, diff-SFT, recovery, and

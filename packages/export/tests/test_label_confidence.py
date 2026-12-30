@@ -172,7 +172,7 @@ def test_abandonment_precedes_the_attached_explicit_accept() -> None:
 
 
 def test_label_confidence_policy_version_covers_attempt_resolution() -> None:
-    assert LabelConfidencePolicy().policy_version == "5"
+    assert LabelConfidencePolicy().policy_version == "6"
 
 
 def test_no_decision_and_no_ci_resolves_none() -> None:

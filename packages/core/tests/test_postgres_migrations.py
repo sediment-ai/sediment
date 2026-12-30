@@ -323,7 +323,7 @@ def test_postgres_baseline_accepts_empty_branch_sentinel(
 ) -> None:
     engine = create_engine(postgres_database_url)
     try:
-        with engine.connect() as connection:
+        with engine.begin() as connection:
             connection.execute(
                 text(
                     "WITH interned AS (INSERT INTO repositories "
@@ -340,6 +340,13 @@ def test_postgres_baseline_accepts_empty_branch_sentinel(
                 ),
                 {"sha": "a" * 40},
             )
+            branch = connection.execute(
+                text(
+                    "SELECT branch FROM ci_outcomes "
+                    "WHERE outcome_id = 'outcome-absent-branch'"
+                )
+            ).scalar_one()
+        assert branch == ""
     finally:
         engine.dispose()
 

@@ -254,3 +254,37 @@ def test_nested_model_panels_resolve_declared_ci_generator_once(monkeypatch):
     )
     assert report.rows[0].ci_linked == 1
     assert evaluations == [(ci,)]
+
+
+def test_mixed_workflows_count_one_failed_trial_only_with_explicit_policy():
+    from sediment_derive.ci_resolution import CIResolutionPolicy, CommitVerdictPolicy
+    from sediment_export.outcome_report import OutcomeReportPolicy
+
+    call, row, push, observation, ci = _evidence()
+    lint = ci.model_copy(update={"workflow_id": "lint"})
+    tests = CIOutcome.model_validate(
+        {
+            **ci.model_dump(),
+            "workflow_id": "tests",
+            "workflow_name": "Tests",
+            "run_id": "tests",
+            "outcome_id": "tests",
+            "result": "failed",
+        }
+    )
+    context = _context(push, observation, lint, tests)
+    for mode, linked in (("unanimous_only", 0), ("any_failed_fails", 1)):
+        policy = OutcomeReportPolicy(
+            ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+        )
+        result = build_model_report_result(
+            [call],
+            [replace(row, ci_outcomes=[tests, lint])],
+            repository_context=context,
+            policy=policy,
+        )
+        [model] = result.rows
+        assert (model.ci_linked, model.ci_passed) == (linked, 0)
+        assert model.ci_failures_by_workflow == ({"Tests": 1} if linked else {})
+        assert model.provenance.commit_verdict.mode == mode
+        assert bool(result.ci_skipped) == (not linked)

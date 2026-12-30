@@ -4,6 +4,22 @@
 
 ### Breaking changes
 
+- Re-export Recovery rows (v5), RLVR tasks (v7), RLVR rollouts (v10), and
+  derived bundles (v10). Attributed completions (schema v9) and Rollouts
+  (schema v10) retain CI disputes through replay. Both derivations use
+  Policy v7. Derived
+  artifact contracts advance to `CIResolution` v5, `WorkflowCIResolution` v4
+  (renamed from `CIWorkflowResolution`), `RecoverySample` v5 (adds `provider`,
+  `ci_instance_host`, and `workflow_id`), and `accepted-work-lifecycle` v5
+  (workflow strata use JSON arrays and exclude name-only workflows). CI
+  Provenance includes the commit verdict Policy. Recovery follows Git ancestry
+  per workflow even when sibling checks disagree, replacing `same_commit` with
+  `workflow_conflict` and `source_time_conflict`. Mixed
+  verdicts still leave the commit unresolved by default. `FactStore.report_ci_counts`
+  is removed in favor of `sediment_derive.ci_resolution.report_ci_counts`, and
+  `CIResolutionResult.skipped` is now a read-only `dict` over disjoint unit
+  counters. No migration is needed for this change (#601).
+
 - Start with a fresh PostgreSQL 17 database for `0022_capture_evidence`.
   Gateway calls separate fleet agents from users and upstream responses from
   gateway IDs. Malformed arguments retain their wire values and counts.
@@ -108,6 +124,11 @@
   Windows edit paths to the edited repository (#600).
 - Accept any provider name in `sediment.repositoryProvider` and let the server
   decide. `sediment doctor` reports an unsupported one (#600).
+- Enforce pytest quality gates for agent-written tests: enable a clean Ruff
+  `PT` subset, add `scripts/check_test_quality.py`, run parallel CI shards with
+  `--dist=worksteal`, move the multi-minute scoped-export case onto the serial
+  shard, and select only changed `test_*.py` modules on narrow pull requests
+  while keeping the full matrix on main (#639).
 - Deduplicate client Facts by the producer's event ID, then by the fields that
   name one occurrence. Keep every other Fact. A reused event ID with different
   content counts as `source_event_conflict`

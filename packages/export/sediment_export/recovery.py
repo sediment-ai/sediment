@@ -59,16 +59,24 @@ from math import ceil
 from statistics import median
 from typing import Literal
 
-from sediment_core import CIOutcome, CIResult, FactStore, InferenceCall
+from sediment_core import (
+    CIOutcome,
+    CIProvider,
+    CIResult,
+    FactStore,
+    ForgeHost,
+    InferenceCall,
+    NonEmptyId,
+)
 from sediment_derive import (
     MirrorManager,
-    Provenance,
     RecoverySample,
     Split,
     derive_recovery_result,
     read_repository_context,
     split_of,
 )
+from sediment_derive.ci_resolution import CIProvenance
 from sediment_derive.recovery import (
     RecoveryAttributionEvidence,
     RecoveryPolicy,
@@ -115,6 +123,9 @@ class RecoveryRow:
     recipe_version: RecoveryRecipeVersion
     repo: str
     branch: str
+    provider: CIProvider
+    ci_instance_host: ForgeHost | None
+    workflow_id: NonEmptyId | None
     workflow_name: str
     workflow_path: str | None
     failed_commit_sha: str
@@ -124,13 +135,13 @@ class RecoveryRow:
     recovery_diff: str
     failed_inference_call_ids: list[str]
     fixed_inference_call_ids: list[str]
-    provenance: Provenance
+    provenance: CIProvenance
     split: Split
     repository_identity: RepositoryIdentity
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     schema_id: Literal[RECOVERY_ROW_SCHEMA_ID] = RECOVERY_ROW_SCHEMA_ID
-    schema_version: Literal[4] = RECOVERY_ROW_SCHEMA_VERSION
+    schema_version: Literal[5] = RECOVERY_ROW_SCHEMA_VERSION
 
 
 @dataclass
@@ -214,6 +225,9 @@ def project_recovery(
             repo=sample.repo,
             repository_identity=sample.repository_identity,
             branch=sample.branch,
+            provider=sample.provider,
+            ci_instance_host=sample.ci_instance_host,
+            workflow_id=sample.workflow_id,
             workflow_name=sample.workflow_name,
             workflow_path=sample.workflow_path,
             failed_commit_sha=sample.failed_commit_sha,

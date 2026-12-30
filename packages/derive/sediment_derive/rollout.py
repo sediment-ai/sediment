@@ -38,6 +38,7 @@ from sediment_core import (
     ReasoningPart,
     ToolCallPart,
     CommitSha,
+    NonEmptyId,
     RequiredRepoSlug,
     OperationalReportLimitExceeded,
     TRAINING_FACT_ROW_LIMIT,
@@ -83,7 +84,7 @@ from datetime import UTC, datetime
 
 logger = logging.getLogger("sediment.derive.rollout")
 
-ROLLOUT_IMPLEMENTATION_VERSION = "6"
+ROLLOUT_IMPLEMENTATION_VERSION = "7"
 RolloutFragmentReason = Literal[
     "prior_output_absent",
     "input_history_changed",
@@ -131,6 +132,7 @@ class Rollout:
     provenance: Provenance
     split: Split
     session_commit_observations: tuple[SessionCommitObservation, ...] = ()
+    disputed_ci_outcome_ids: tuple[NonEmptyId, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -391,7 +393,8 @@ def _derive_rollout_result(
     ci_index = derive_ci_resolution_result(
         ci_population, repository_context=repository_context
     )
-    result.skipped.update(ci_index.skipped)
+    result.skipped.update(ci_index.outcome_skips)
+    result.skipped.update(ci_index.run_skips)
     ci_by_commit = ci_index.outcomes_by_commit
 
     for session_id in sorted(decs_by_session.keys() - session_ids):
@@ -421,18 +424,17 @@ def _derive_rollout_result(
         commit_keys = {
             _commit_key(commit, org_id, repository_context) for commit in commits
         }
+        outcomes = _terminal_outcomes(
+            commits, ci_by_commit, org_id=org_id, repository_context=repository_context
+        )
         rollout = Rollout(
             org_id=org_id,
             session_id=session_id,
             segments=segments,
             commits=commits,
             attribution_source=source,
-            terminal_outcomes=_terminal_outcomes(
-                commits,
-                ci_by_commit,
-                org_id=org_id,
-                repository_context=repository_context,
-            ),
+            terminal_outcomes=outcomes,
+            disputed_ci_outcome_ids=ci_index.disputed_ids_for(outcomes),
             provenance=provenance,
             split=split_of(session_id, policy.eval_fraction),
             session_commit_observations=tuple(

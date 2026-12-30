@@ -81,7 +81,10 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v9. Rebuild older bundles from Facts.
+Use bundle v10. Rebuild older bundles from Facts. Attributed completions
+and Rollouts carry `disputed_ci_outcome_ids`. A surviving receipt listed
+there shares a workflow with a disputed run. Keep the marker on replay so
+that the commit cannot supply a verified training label.
 The [offline contract](../adr/0030-scoped-training-evidence.md) checks
 identifier ownership, scope and CI consistency. It can't authenticate the
 producer or detect evidence omitted everywhere.
@@ -153,10 +156,22 @@ commits and their ancestry.
 sediment export recovery --out "$OUT/recovery"
 ```
 
-Sediment pairs the last failure with the next pass on a descendant commit
-in the same provider and workflow. If both workflow IDs are absent, paths
-can establish lineage. Names alone can't. Check Derivation and row skips
-separately for same-commit reruns, ambiguous results, flakes and oversized diffs.
+Sediment pairs the last clean failure with the next clean pass on a
+descendant commit in the same repository, branch, CI instance and workflow.
+A workflow ID takes precedence over a path. Names alone cannot establish
+identity. A cancelled check can intervene. The patch spans the entire
+failed-to-fixed range. Delivery delays only affect which Facts are visible.
+An abandoned commit loses its own transition, not the rest of the branch.
+Check skips for conflicting source times, incomparable histories, flakes
+and oversized diffs.
+
+If lint passes while tests fail, a later tests pass can yield a Recovery
+pair. By default, `unanimous_only` leaves the mixed commit without a
+verdict. Python callers can import `CIResolutionPolicy` and `CommitVerdictPolicy` from
+`sediment_derive.ci_resolution` and pass
+`CIResolutionPolicy(commit_verdict=CommitVerdictPolicy("any_failed_fails"))`
+to label that commit failed. Both modes produce the same Recovery transition.
+Inspect `provenance.commit_verdict` for the selected mode and version.
 
 ## RLVR
 

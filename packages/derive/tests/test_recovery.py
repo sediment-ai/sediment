@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from gitfixtures import commit_all, make_remote, make_work_repo, run_git
 from sediment_core import (
+    AttestationSource,
     CIOutcome,
     CIProvider,
     CIResult,
@@ -29,11 +30,15 @@ from sediment_core import (
 from sediment_core.store import FactStore
 from sediment_derive import (
     MirrorManager,
-    Provenance,
     RepositoryIdentity,
     RepositoryKey,
     derive_recovery_pairs,
     derive_recovery_result,
+)
+from sediment_derive.ci_resolution import (
+    CIProvenance,
+    CIResolutionPolicy,
+    CommitVerdictPolicy,
 )
 from sediment_derive.mirror import MirrorError, RepoMirror
 from sediment_derive.recovery import RecoveryPolicy
@@ -164,7 +169,7 @@ def test_failed_then_passed_pairs_with_the_fixing_diff(
     assert s.recovery_diff == mirror.diff_range(failed_sha, fixed_sha)
     assert s.failed_inference_call_ids == []
     assert s.fixed_inference_call_ids == []
-    assert s.provenance == Provenance(policy_version="5", quarantine_revision=0)
+    assert s.provenance == CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy())
 
 
 @pytest.mark.parametrize(
@@ -260,46 +265,227 @@ def test_retried_pass_does_not_seed_a_phantom_recovery_pair(
     assert result.skipped["unreliable_ci_resolution"] == 1
 
 
-def test_ambiguous_commit_verdict_cannot_seed_recovery(
-    tmp_path: Path, postgres_store
-) -> None:
+@pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])
+def test_mixed_commit_mines_only_the_failed_workflow(tmp_path, postgres_store, mode):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for sha, minute in ((red, 2), (green, 1)):
+        for check in ("tests", "lint"):
+            result = (
+                CIResult.FAILED if sha == red and check == "tests" else CIResult.PASSED
+            )
+            postgres_store.store_ci_outcome(
+                _outcome(
+                    sha,
+                    result,
+                    minutes=minute,
+                    workflow_name=check,
+                    workflow_path=f"{check}.yml",
+                    run_id=f"{check}-{minute}",
+                )
+            )
+    policy = RecoveryPolicy(
+        ci_resolution=CIResolutionPolicy(commit_verdict=CommitVerdictPolicy(mode))
+    )
+    result = derive_recovery_result(postgres_store, mirrors, ORG, policy)
+    [pair] = result.pairs
+    assert (pair.failed_commit_sha, pair.fixed_commit_sha, pair.workflow_name) == (
+        red,
+        green,
+        "tests",
+    )
+    assert pair.provenance.commit_verdict.mode == mode
+    assert not result.skipped
+
+
+@pytest.mark.parametrize("conflict", ["same_workflow", "clock", "equal"])
+def test_unresolved_transitions_have_reasons(tmp_path, postgres_store, conflict):
+    red, green, mirrors = _tied_repo(tmp_path)
+    failed = _outcome(red, CIResult.FAILED, minutes=1).model_copy(
+        update={"occurred_at": _at(2)}
+    )
+    fixed = _outcome(green, CIResult.PASSED, minutes=2).model_copy(
+        update={"occurred_at": _at({"clock": 1, "equal": 2}.get(conflict, 3))}
+    )
+    if conflict == "same_workflow":
+        postgres_store.store_ci_outcome(
+            _outcome(red, CIResult.PASSED, minutes=3).model_copy(
+                update={"occurred_at": _at(2)}
+            )
+        )
+    postgres_store.store_ci_outcome(failed)
+    postgres_store.store_ci_outcome(fixed)
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert not result.pairs
+    reason = (
+        "workflow_conflict" if conflict == "same_workflow" else "source_time_conflict"
+    )
+    assert result.skipped == {reason: 1}
+
+
+@pytest.mark.parametrize("dated", [False, True])
+def test_agreeing_runs_on_one_commit_pair_without_a_unique_time(
+    tmp_path, postgres_store_factory, dated
+):
+    """One push can trigger a workflow twice, and GitHub omits completion times."""
+    red, green, mirrors = _tied_repo(tmp_path)
+    runs = [
+        (sha, result, event)
+        for sha, result in ((red, CIResult.FAILED), (green, CIResult.PASSED))
+        for event in ("pull_request", "push")
+    ]
+    selected = []
+    for order in (runs, runs[::-1]):
+        _, store = postgres_store_factory()
+        for minute, (sha, result, event) in enumerate(order):
+            at = _at(1 if sha == red else 2) if dated else None
+            assert store.store_ci_outcome(
+                _outcome(
+                    sha, result, minutes=minute, run_id=f"{event}-{result}"
+                ).model_copy(update={"occurred_at": at})
+            )
+        result = derive_recovery_result(store, mirrors, ORG)
+        assert not result.skipped
+        [pair] = result.pairs
+        assert (pair.failed_commit_sha, pair.fixed_commit_sha) == (red, green)
+        run_ids = {o.outcome_id: o.run_id for o in store.read_ci_outcomes(ORG)}
+        selected.append(
+            (run_ids[pair.failed_outcome_id], run_ids[pair.fixed_outcome_id])
+        )
+    assert selected[0] == selected[1]
+
+
+def _commit(work: Path, value: str) -> str:
+    (work / "value.txt").write_text(value)
+    return commit_all(work, value)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_abandoned_commit_does_not_discard_provable_transitions(
+    tmp_path, postgres_store, missing
+):
     work = make_work_repo(tmp_path)
-    (work / "adder.py").write_text("def add(a, b):\n    return a - b\n")
-    failed_sha = commit_all(work, "add adder (buggy)")
-    (work / "adder.py").write_text("def add(a, b):\n    return a + b\n")
-    fixed_sha = commit_all(work, "fix adder")
+    base = _commit(work, "base")
+    abandoned = _commit(work, "amended away")
+    run_git(work, "branch", "kept")
+    run_git(work, "reset", "-q", "--hard", base)
+    shas = [_commit(work, f"step {i}") for i in range(4)]
     mirrors = _mirror_repo(tmp_path, work)
-    store = postgres_store
+    checks = [("e" * 40 if missing else abandoned, CIResult.FAILED)] + [
+        (sha, CIResult.PASSED if i % 2 else CIResult.FAILED)
+        for i, sha in enumerate(shas)
+    ]
+    for minute, (sha, result) in enumerate(checks):
+        postgres_store.store_ci_outcome(_outcome(sha, result, minutes=minute))
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert [(p.failed_commit_sha, p.fixed_commit_sha) for p in result.pairs] == [
+        (shas[0], shas[1]),
+        (shas[2], shas[3]),
+    ]
+    reason = "ancestry_check_failed" if missing else "not_ancestor"
+    assert result.skipped == {reason: 1}
 
-    store.store_ci_outcome(
-        _outcome(
-            failed_sha,
-            CIResult.FAILED,
-            minutes=0,
-            workflow_name="tests",
+
+def test_failure_with_two_divergent_passes_has_no_unique_fix(tmp_path, postgres_store):
+    work = make_work_repo(tmp_path)
+    red = _commit(work, "red")
+    first = _commit(work, "first fix")
+    run_git(work, "branch", "kept")
+    run_git(work, "reset", "-q", "--hard", red)
+    second = _commit(work, "amended fix")
+    mirrors = _mirror_repo(tmp_path, work)
+    for minute, (sha, result) in enumerate(
+        ((red, CIResult.FAILED), (first, CIResult.PASSED), (second, CIResult.PASSED))
+    ):
+        postgres_store.store_ci_outcome(_outcome(sha, result, minutes=minute))
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert not result.pairs
+    assert result.skipped == {"not_ancestor": 1}
+
+
+@pytest.mark.parametrize("merged_result", [CIResult.PASSED, CIResult.FAILED])
+def test_merge_of_checked_histories_has_no_unique_failure(
+    tmp_path, postgres_store, merged_result
+):
+    work = make_work_repo(tmp_path)
+    base = _commit(work, "base")
+    red = _commit(work, "red")
+    run_git(work, "checkout", "-q", "-b", "side", base)
+    (work / "side.txt").write_text("side")
+    side = commit_all(work, "side")
+    run_git(work, "checkout", "-q", "main")
+    run_git(work, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    green = run_git(work, "rev-parse", "HEAD").strip()
+    mirrors = _mirror_repo(tmp_path, work)
+    # An older check behind both parents must not count as a third predecessor.
+    for minute, (sha, result) in enumerate(
+        (
+            (base, CIResult.PASSED),
+            (red, CIResult.FAILED),
+            (side, merged_result),
+            (green, CIResult.PASSED),
         )
-    )
-    store.store_ci_outcome(
-        _outcome(
-            failed_sha,
-            CIResult.PASSED,
-            minutes=0,
-            workflow_name="lint",
+    ):
+        postgres_store.store_ci_outcome(_outcome(sha, result, minutes=minute))
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert not result.pairs
+    assert result.skipped == {
+        "not_ancestor": 2 if merged_result == CIResult.FAILED else 1
+    }
+
+
+def test_second_source_without_workflow_id_keeps_the_pair(tmp_path, postgres_store):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for minute, (sha, result) in enumerate(
+        ((red, CIResult.FAILED), (green, CIResult.PASSED))
+    ):
+        signed = CIOutcome.model_validate(
+            {
+                **_outcome(sha, result, minutes=minute, run_attempt=1).model_dump(),
+                "workflow_id": "77",
+                "workflow_name": "CI",
+            }
         )
-    )
-    store.store_ci_outcome(
-        _outcome(
-            fixed_sha,
-            CIResult.PASSED,
-            minutes=1,
-            workflow_name="tests",
+        # The dated receipt is preferred as evidence but omits the workflow ID.
+        reported = CIOutcome.model_validate(
+            {
+                **signed.model_dump(),
+                "outcome_id": f"reported-{minute}",
+                "workflow_id": None,
+                "workflow_name": "",
+                "occurred_at": _at(minute),
+            }
         )
+        for row, source in (
+            (signed, AttestationSource.FORGE),
+            (reported, AttestationSource.CI),
+        ):
+            assert postgres_store.store_ci_outcome_receipt(row, source=source).stored
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    [pair] = result.pairs
+    assert not result.skipped
+    assert (pair.workflow_id, pair.workflow_name) == ("77", "CI")
+    assert (pair.failed_outcome_id, pair.fixed_outcome_id) == (
+        "reported-0",
+        "reported-1",
     )
 
-    result = derive_recovery_result(store, mirrors, ORG)
 
-    assert result.pairs == []
-    assert result.skipped["ambiguous_workflow_verdicts"] == 1
+def test_repeated_runs_use_last_failure_and_first_pass_by_source_time(
+    tmp_path, postgres_store
+):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for minute, sha, verdict in (
+        (4, green, CIResult.PASSED),
+        (3, green, CIResult.PASSED),
+        (2, red, CIResult.FAILED),
+        (1, red, CIResult.FAILED),
+    ):
+        row = _outcome(sha, verdict, minutes=10 - minute).model_copy(
+            update={"occurred_at": _at(minute), "outcome_id": f"result-{minute}"}
+        )
+        assert postgres_store.store_ci_outcome(row)
+    [pair] = derive_recovery_pairs(postgres_store, mirrors, ORG)
+    assert (pair.failed_outcome_id, pair.fixed_outcome_id) == ("result-2", "result-3")
 
 
 def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
@@ -322,9 +508,9 @@ def test_non_ancestor_pair_is_skipped(tmp_path: Path, postgres_store) -> None:
     assert mirror is not None
     assert not mirror.is_ancestor(failed_sha, fixed_sha)
 
-    samples = derive_recovery_pairs(store, mirrors, ORG)
-
-    assert samples == []
+    result = derive_recovery_result(store, mirrors, ORG)
+    assert result.pairs == []
+    assert result.skipped == {"not_ancestor": 1}
 
 
 def test_oversized_diff_is_skipped_and_logged(
@@ -542,10 +728,11 @@ def test_recovery_result_counts_pairs_and_every_skip_reason(
     )
 
     class DiffUnavailableMirror(RepoMirror):
-        def is_ancestor(self, ancestor_sha: str, descendant_sha: str) -> bool:
-            return True
+        def commit_parents(self, commits):
+            return {"c" * 40: (), "d" * 40: ("c" * 40,)}
 
         def diff_range(self, base_sha: str, head_sha: str) -> str:
+            assert (base_sha, head_sha) == ("c" * 40, "d" * 40)
             raise MirrorError("diff unavailable")
 
     class OverlayMirrorManager:
@@ -659,12 +846,11 @@ def test_same_commit_rerun_pass_spends_the_failed(
     assert derive_recovery_pairs(store, mirrors, ORG) == []
 
 
-def test_gate_failed_candidate_still_spends_the_failed(
+def test_pass_on_an_unrelated_history_does_not_spend_the_failure(
     tmp_path: Path, postgres_store
 ) -> None:
-    # The next PASSED is *the* candidate fix, not the start of a search: when
-    # it fails the ancestry gate (force-push / branch reuse), the FAILED is
-    # spent and a later legitimate PASSED does not pair either.
+    # A pass on a reused branch name says nothing about this failure. Only
+    # its arrival time put it first, so the descendant pass is the fix.
     work = make_work_repo(tmp_path)
     (work / "adder.py").write_text("def add(a, b):\n    return a - b\n")
     failed_sha = commit_all(work, "add adder (buggy)")
@@ -681,7 +867,8 @@ def test_gate_failed_candidate_still_spends_the_failed(
     store.store_ci_outcome(_outcome(unrelated_sha, CIResult.PASSED, minutes=1))
     store.store_ci_outcome(_outcome(real_fix_sha, CIResult.PASSED, minutes=2))
 
-    assert derive_recovery_pairs(store, mirrors, ORG) == []
+    [pair] = derive_recovery_pairs(store, mirrors, ORG)
+    assert (pair.failed_commit_sha, pair.fixed_commit_sha) == (failed_sha, real_fix_sha)
 
 
 def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
@@ -927,29 +1114,21 @@ def _tied_repo(tmp_path: Path) -> tuple[str, str, MirrorManager]:
     return failed_sha, fixed_sha, _mirror_repo(tmp_path, work)
 
 
-# Pinned fact ids for the tied-timestamp tests: with random uuid4 ids the
-# (captured_at, outcome_id) tie-break makes red-before-green a coin flip per
-# test run, and a determinism assertion over zero pairs is vacuous. Pinning
-# the ids makes each test exercise one ordering on every run.
+# Exercise both identifier orders with no provider completion time.
 _ID_LO = "00000000-0000-4000-8000-000000000001"
 _ID_HI = "00000000-0000-4000-8000-000000000002"
 
 
-def test_determinism_tied_captured_at_red_first_derives_the_pair(
-    tmp_path: Path,
-    postgres_store_factory,
-) -> None:
-    """Red and green CI outcomes sharing an identical ``captured_at`` must
-    derive the same pairs across repeated runs and shuffled ingest order
-    (ADR 0001). The tie-break is ``(captured_at, outcome_id)``: with the red
-    fact's id sorting first, the pair derives — on every run, from either
-    ingest order."""
+@pytest.mark.parametrize("red_id,green_id", [(_ID_LO, _ID_HI), (_ID_HI, _ID_LO)])
+def test_missing_source_time_uses_ancestry_even_with_tied_receipts(
+    tmp_path, postgres_store_factory, red_id, green_id
+):
     failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
     failed = _outcome(failed_sha, CIResult.FAILED, minutes=0).model_copy(
-        update={"outcome_id": _ID_LO}
+        update={"outcome_id": red_id}
     )
     fixed = _outcome(fixed_sha, CIResult.PASSED, minutes=0).model_copy(
-        update={"outcome_id": _ID_HI}
+        update={"outcome_id": green_id}
     )
 
     # Same DB, two reads — must match, and the pair must actually derive.
@@ -967,36 +1146,6 @@ def test_determinism_tied_captured_at_red_first_derives_the_pair(
     store_b.store_ci_outcome(failed)
     third = derive_recovery_pairs(store_b, mirrors, ORG)
     assert third == first
-
-
-def test_determinism_tied_captured_at_green_first_derives_no_pair(
-    tmp_path: Path,
-    postgres_store_factory,
-) -> None:
-    """The other side of the tie: when the green fact's id sorts first, the
-    ordering is PASSED-then-FAILED — no red-to-green transition, so no pair
-    derives. Zero is the deterministic answer for these facts — the pair's
-    existence under a tie is a pure function of fact identity — from either
-    ingest order."""
-    failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
-    failed = _outcome(failed_sha, CIResult.FAILED, minutes=0).model_copy(
-        update={"outcome_id": _ID_HI}
-    )
-    fixed = _outcome(fixed_sha, CIResult.PASSED, minutes=0).model_copy(
-        update={"outcome_id": _ID_LO}
-    )
-
-    _, store_a = postgres_store_factory()
-    store_a.store_ci_outcome(failed)
-    store_a.store_ci_outcome(fixed)
-    first = derive_recovery_pairs(store_a, mirrors, ORG)
-    assert first == derive_recovery_pairs(store_a, mirrors, ORG)
-    assert first == []
-
-    _, store_b = postgres_store_factory()
-    store_b.store_ci_outcome(fixed)
-    store_b.store_ci_outcome(failed)
-    assert derive_recovery_pairs(store_b, mirrors, ORG) == []
 
 
 @pytest.mark.parametrize(
@@ -1027,6 +1176,12 @@ def test_determinism_tied_captured_at_green_first_derives_no_pair(
         (
             {"workflow_id": "same", "workflow_path": "shared.yml"},
             {"workflow_path": "shared.yml"},
+            0,
+            0,
+        ),
+        (
+            {"workflow_id": "same", "ci_instance_host": "ci.example.com"},
+            {"workflow_id": "same", "ci_instance_host": "other.example.com"},
             0,
             0,
         ),
@@ -1078,7 +1233,7 @@ def test_recovery_definition_identity_matrix_is_deterministic(
 @pytest.mark.parametrize(
     "definition", [{"workflow_id": "known"}, {"workflow_path": "known.yml"}]
 )
-def test_recovery_uses_identity_retained_from_earlier_run_attempt(
+def test_recovery_declines_missing_identity_on_a_retry(
     tmp_path, postgres_store_factory, definition
 ):
     failed_sha, fixed_sha, mirrors = _tied_repo(tmp_path)
@@ -1111,10 +1266,8 @@ def test_recovery_uses_identity_retained_from_earlier_run_attempt(
         for fact in facts:
             store.store_ci_outcome(fact)
         result = derive_recovery_result(store, mirrors, ORG)
-        assert len(result.pairs) == 1
-        assert result.pairs[0].failed_outcome_id == verdict.outcome_id
-        assert result.pairs[0].fixed_outcome_id == fixed.outcome_id
-        assert result.skipped == Counter()
+        assert result.pairs == []
+        assert result.skipped == {"conflicting_run_identity": 1}
         results.append(result)
     assert results[0] == results[1]
 
@@ -1139,5 +1292,120 @@ def test_recovery_clean_lineage_checks_precede_missing_definition(
     postgres_store.store_ci_outcome(_outcome(fixed_sha, CIResult.PASSED, minutes=3))
     result = derive_recovery_result(postgres_store, mirrors, ORG)
     assert result.pairs == []
-    reason = "ambiguous_workflow_verdicts" if ambiguous else "unreliable_ci_resolution"
-    assert result.skipped == Counter({reason: 1})
+    assert result.skipped == (
+        {"workflow_identity_absent": 2}
+        if ambiguous
+        else {"unreliable_ci_resolution": 1}
+    )
+
+
+@pytest.mark.parametrize("intervening", ["flaky", "disputed"])
+def test_intermediate_flaky_or_disputed_commit_breaks_recovery_chain(
+    tmp_path, postgres_store, intervening
+):
+    work = make_work_repo(tmp_path)
+    c1 = _commit(work, "fail")
+    c2 = _commit(work, "middle")
+    c3 = _commit(work, "pass")
+    mirrors = _mirror_repo(tmp_path, work)
+
+    postgres_store.store_ci_outcome(_outcome(c1, CIResult.FAILED, minutes=1))
+    if intervening == "flaky":
+        postgres_store.store_ci_outcome(
+            _outcome(c2, CIResult.FAILED, minutes=2, run_id="mid", run_attempt=1)
+        )
+        postgres_store.store_ci_outcome(
+            _outcome(c2, CIResult.PASSED, minutes=3, run_id="mid", run_attempt=2)
+        )
+    else:
+        postgres_store.store_ci_outcome_receipt(
+            _outcome(c2, CIResult.FAILED, minutes=2, run_id="mid", run_attempt=1),
+            source=AttestationSource.FORGE,
+        )
+        postgres_store.store_ci_outcome_receipt(
+            _outcome(c2, CIResult.PASSED, minutes=3, run_id="mid", run_attempt=1),
+            source=AttestationSource.CI,
+        )
+    postgres_store.store_ci_outcome(_outcome(c3, CIResult.PASSED, minutes=4))
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    assert result.pairs == []
+    expected_reason = (
+        "unreliable_ci_resolution"
+        if intervening == "flaky"
+        else "conflicting_run_identity"
+    )
+    assert result.skipped == {expected_reason: 1}
+
+
+def test_recovery_orders_provider_run_attempts_under_scrambled_receipts(
+    tmp_path, postgres_store
+):
+    red, green, mirrors = _tied_repo(tmp_path)
+    for row in (
+        _outcome(
+            green, CIResult.PASSED, minutes=1, run_id="g", run_attempt=2
+        ).model_copy(update={"outcome_id": "g-2"}),
+        _outcome(
+            green, CIResult.TIMED_OUT, minutes=5, run_id="g", run_attempt=1
+        ).model_copy(update={"outcome_id": "g-1"}),
+        _outcome(red, CIResult.FAILED, minutes=2, run_id="r", run_attempt=2).model_copy(
+            update={"outcome_id": "r-2"}
+        ),
+        _outcome(red, CIResult.ERROR, minutes=6, run_id="r", run_attempt=1).model_copy(
+            update={"outcome_id": "r-1"}
+        ),
+    ):
+        postgres_store.store_ci_outcome(row)
+    result = derive_recovery_result(postgres_store, mirrors, ORG)
+    [pair] = result.pairs
+    assert (pair.failed_outcome_id, pair.fixed_outcome_id) == ("r-2", "g-2")
+    assert not result.skipped
+
+
+def test_single_commit_conflict_without_mirror_counts_workflow_conflict_not_mirror_absent(
+    tmp_path, postgres_store
+):
+    postgres_store.store_ci_outcome(
+        _outcome("a" * 40, CIResult.FAILED, minutes=1, run_id="r1")
+    )
+    postgres_store.store_ci_outcome(
+        _outcome("a" * 40, CIResult.PASSED, minutes=2, run_id="r2")
+    )
+    result = derive_recovery_result(
+        postgres_store, MirrorManager(tmp_path / "empty"), ORG
+    )
+    assert result.pairs == []
+    assert result.skipped == {"workflow_conflict": 1}
+
+
+def test_recovery_walk_has_linear_space_on_long_history():
+    import tracemalloc
+    from sediment_derive.recovery import _transitions
+
+    def peak(size):
+        nodes = [f"{index:040x}" for index in range(size)]
+        parents = {sha: (nodes[i - 1],) if i else () for i, sha in enumerate(nodes)}
+        red = _outcome(nodes[0], CIResult.FAILED, minutes=0)
+        green = _outcome(nodes[1], CIResult.PASSED, minutes=1)
+        checks = {sha: green if i % 2 else red for i, sha in enumerate(nodes)}
+        skipped = Counter()
+        tracemalloc.start()
+        try:
+            assert sum(1 for _ in _transitions(parents, checks, skipped)) == size // 2
+            assert not skipped
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    # Quadrupling the chain must not require a bit for every ancestor pair.
+    assert peak(20_000) < 7 * peak(5_000)
+
+
+def test_commit_parents_walks_one_input_stream(tmp_path):
+    work = make_work_repo(tmp_path)
+    root = _commit(work, "root")
+    tip = _commit(work, "tip")
+    mirror = RepoMirror(work)
+    assert mirror.commit_parents([tip, root, tip, "f" * 40]) == {root: (), tip: (root,)}
+    with pytest.raises(ValueError):
+        mirror.commit_parents([tip + "\n--all"])

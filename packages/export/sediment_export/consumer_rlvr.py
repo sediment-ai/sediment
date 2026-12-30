@@ -408,7 +408,13 @@ def validate_rlvr_consumer_rows(rows: list[ExportRow], consumer: str) -> None:
 
 
 def export_rlvr_profile(
-    bundle, mirrors, destination, name: str, settings: ConsumerSettings
+    bundle,
+    mirrors,
+    destination,
+    name: str,
+    settings: ConsumerSettings,
+    *,
+    ci_resolution_policy=None,
 ) -> dict:
     """Validate the canonical bundle before hydrating a versioned consumer view."""
     from .compatibility import (
@@ -437,7 +443,11 @@ def export_rlvr_profile(
 
         if profile.consumer == "nemo-gym":
             projection = project_nemo_gym_rollouts(
-                bundle.rollouts, commands, repository_context=context, row_sink=collect
+                bundle.rollouts,
+                commands,
+                ci_resolution_policy,
+                repository_context=context,
+                row_sink=collect,
             )
             rows.seal()
             calls = {call.inference_call_id: call for call in bundle.inference_calls}
@@ -449,6 +459,7 @@ def export_rlvr_profile(
                 bundle.rollouts,
                 mirrors,
                 commands,
+                ci_resolution_policy,
                 repository_context=context,
                 row_sink=collect,
             )

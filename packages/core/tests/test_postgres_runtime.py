@@ -177,8 +177,11 @@ def test_invalid_url_hints_at_percent_encoding_without_echoing_input() -> None:
 def test_wait_for_database_returns_when_the_server_is_reachable(
     postgres_engine,
 ) -> None:
-    postgres_engine_module.wait_for_database(
-        postgres_engine, deadline_seconds=6.0, interval_seconds=0.05
+    assert (
+        postgres_engine_module.wait_for_database(
+            postgres_engine, deadline_seconds=6.0, interval_seconds=0.05
+        )
+        is None
     )
 
 
@@ -229,7 +232,7 @@ def test_wait_for_database_does_not_start_an_attempt_past_the_deadline(
 
 def test_minimum_server_version_accepts_the_real_server(postgres_engine) -> None:
     with postgres_engine.connect() as connection:
-        postgres_engine_module.verify_minimum_server_version(connection)
+        assert postgres_engine_module.verify_minimum_server_version(connection) is None
 
 
 def test_minimum_server_version_refuses_an_older_server() -> None:

@@ -56,6 +56,21 @@ SCAN_FILES = {
     "shims/pi/package-lock.json",
 }
 SCAN_PREFIXES = ("docker/", "security/")
+# Paths that always keep the full pytest matrix even when a PR looks narrow.
+FORCE_FULL_PYTEST_SUFFIXES = (
+    "/conftest.py",
+    "conftest.py",
+)
+FORCE_FULL_PYTEST_PREFIXES = (
+    "packages/core/sediment_core/alembic/",
+    ".github/workflows/",
+)
+FORCE_FULL_PYTEST_NAMES = {
+    "pyproject.toml",
+    "uv.lock",
+    "conftest.py",
+}
+FORCE_FULL_PYTEST_EXTENSIONS = (".sql",)
 
 
 def _changed_paths(root: Path, event: str, base: str) -> list[str] | None:
@@ -139,26 +154,87 @@ def requires_full_validation(root: Path, event: str, base: str) -> bool:
         return True
 
 
+def _forces_full_pytest(name: str) -> bool:
+    """True when a changed path must keep the complete pytest matrix."""
+    basename = name.rsplit("/", 1)[-1]
+    if basename in FORCE_FULL_PYTEST_NAMES:
+        return True
+    if name.startswith(FORCE_FULL_PYTEST_PREFIXES):
+        return True
+    if name.endswith(FORCE_FULL_PYTEST_SUFFIXES):
+        return True
+    if name.endswith(FORCE_FULL_PYTEST_EXTENSIONS):
+        return True
+    # Runtime JSON under packages/schemas or Alembic-adjacent data.
+    if name.startswith("schemas/") and name.endswith(".json"):
+        return True
+    return bool(basename == "pyproject.toml" or name.endswith("/pyproject.toml"))
+
+
+def is_selectable_test_path(name: str) -> bool:
+    """True when ``name`` is a pytest module safe to run alone on a PR."""
+    if _forces_full_pytest(name):
+        return False
+    basename = name.rsplit("/", 1)[-1]
+    if not basename.startswith("test_") or not basename.endswith(".py"):
+        return False
+    return (
+        "/tests/" in f"/{name}/"
+        or name.startswith("docker/tests/")
+        or name.startswith("scripts/tests/")
+        or name.startswith("sim/tests/")
+        or name.startswith("litellm/tests/")
+    )
+
+
+def pytest_selection(root: Path, event: str, base: str) -> tuple[str, tuple[str, ...]]:
+    """Return ``(scope, paths)`` for PR pytest selection.
+
+    ``scope`` is ``full`` or ``selected``. Selection is intentionally narrow:
+    only pull requests and merge groups whose every changed path is an
+    existing ``test_*.py`` module under a known test root. Production code,
+    shared packages, fixtures, migrations, locks, CI, and runtime JSON/SQL
+    keep the full matrix. An empty selection becomes ``full`` so CI never
+    reports a green empty pass. Main pushes always use ``full``.
+    """
+    if event not in {"pull_request", "merge_group"}:
+        return "full", ()
+    names = _changed_paths(root, event, base)
+    if names is None or not names:
+        return "full", ()
+    if any(
+        _forces_full_pytest(name) or not is_selectable_test_path(name) for name in names
+    ):
+        return "full", ()
+    selected = tuple(name for name in names if (root / name).is_file())
+    if not selected:
+        return "full", ()
+    return "selected", selected
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("scope", "shims", "scans"))
     args = parser.parse_args()
+    event = os.environ.get("CI_EVENT", "")
+    base = os.environ.get("CI_BASE_SHA", "")
     if args.command == "shims":
-        required = requires_shim_validation(
-            ROOT, os.environ.get("CI_EVENT", ""), os.environ.get("CI_BASE_SHA", "")
-        )
+        required = requires_shim_validation(ROOT, event, base)
         print(f"shims={str(required).lower()}")
         return 0
     if args.command == "scans":
-        required = requires_artifact_scans(
-            ROOT, os.environ.get("CI_EVENT", ""), os.environ.get("CI_BASE_SHA", "")
-        )
+        required = requires_artifact_scans(ROOT, event, base)
         print(f"scans={str(required).lower()}")
         return 0
-    full = requires_full_validation(
-        ROOT, os.environ.get("CI_EVENT", ""), os.environ.get("CI_BASE_SHA", "")
-    )
+    full = requires_full_validation(ROOT, event, base)
+    scope, paths = pytest_selection(ROOT, event, base)
+    if not full:
+        # Prose path already skips the pytest matrix.
+        scope, paths = "full", ()
     print(f"full={str(full).lower()}")
+    print(f"pytest_scope={scope}")
+    # Space-separated for the workflow; empty when the matrix runs.
+    print(f"pytest_paths={' '.join(paths)}")
     return 0
 
 

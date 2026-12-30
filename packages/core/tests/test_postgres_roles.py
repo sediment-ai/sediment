@@ -501,6 +501,12 @@ def test_transfer_tolerates_column_drift_behind_a_tracked_revision(role_database
     with bootstrap.connect() as connection:
         role_module()._transfer_known_tables(connection)  # must not raise
         connection.commit()
+        missing = connection.exec_driver_sql(
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'pushes' "
+            "AND column_name = 'forced'"
+        ).scalar_one()
+    assert missing == 0
 
 
 def test_provisioning_refuses_untracked_tables_even_with_matching_columns(

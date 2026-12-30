@@ -164,16 +164,29 @@ def test_scope_uses_complete_history_and_ready_prs(name, job, selector):
 def test_suite_gates():
     jobs = workflow("ci")["jobs"]
     assert jobs["test"]["needs"] == ["suite", "compose-and-rehearsal"]
-    assert jobs["suite"]["needs"] == ["preflight", "pytest"]
+    assert jobs["suite"]["needs"] == ["preflight", "pytest", "pytest-selected"]
     assert jobs["suite"]["if"].startswith("always() &&")
     assert jobs["pytest"]["needs"] == "preflight"
-    assert jobs["pytest"]["if"] == "needs.preflight.outputs.full == 'true'"
+    assert (
+        jobs["pytest"]["if"]
+        == "needs.preflight.outputs.full == 'true' && needs.preflight.outputs.pytest_scope != 'selected'"
+    )
+    assert jobs["pytest-selected"]["needs"] == "preflight"
+    assert (
+        jobs["pytest-selected"]["if"]
+        == "needs.preflight.outputs.full == 'true' && needs.preflight.outputs.pytest_scope == 'selected'"
+    )
     assert jobs["preflight"]["outputs"]["full"] == "${{ steps.scope.outputs.full }}"
+    assert (
+        jobs["preflight"]["outputs"]["pytest_scope"]
+        == "${{ steps.scope.outputs.pytest_scope }}"
+    )
     steps = jobs["preflight"]["steps"]
     commands = [s.get("run", "") for s in steps]
     assert "uv run ruff check ." in commands
     assert "uv run ruff format --check ." in commands
     assert "uv run --locked ty check @scripts/ty-files.txt" in commands
+    assert "uv run python scripts/check_test_quality.py" in commands
     assert not any("docker build --pull" in c for c in commands)
     prose = next(s for s in steps if s.get("name") == "Check prose contracts")
     assert prose["if"] == "steps.scope.outputs.full == 'false'"
@@ -241,6 +254,10 @@ def test_summary_rejects_failed_or_missing_work(name, job, selector):
     env = dict.fromkeys(step["env"], "success")
     if selector:
         env[selector] = "true"
+    if name == "ci" and job == "suite":
+        # Full matrix path: selected pytest stays skipped.
+        env["SCOPE"] = "full"
+        env["SELECTED_RESULT"] = "skipped"
 
     def passes(values):
         return (
@@ -254,7 +271,17 @@ def test_summary_rejects_failed_or_missing_work(name, job, selector):
 
     assert passes(env)
     for key in env:
+        if name == "ci" and job == "suite" and key == "SCOPE":
+            # Routing label; covered by test_suite_accepts_selected_pytest_path.
+            continue
         for state in ("failure", "cancelled", "skipped", ""):
+            if (
+                name == "ci"
+                and job == "suite"
+                and key == "SELECTED_RESULT"
+                and state == "skipped"
+            ):
+                continue
             assert not passes(env | {key: state}), (key, state)
     if selector:
         first = {
@@ -263,5 +290,50 @@ def test_summary_rejects_failed_or_missing_work(name, job, selector):
             "shims": "SCOPE_RESULT",
         }[name]
         skipped = dict.fromkeys(env, "skipped") | {selector: "false", first: "success"}
+        if name == "ci" and job == "suite":
+            skipped["SCOPE"] = "full"
         assert passes(skipped)
         assert not passes(skipped | {first: "failure"})
+
+
+def test_suite_accepts_selected_pytest_path():
+    step = workflow("ci")["jobs"]["suite"]["steps"][-1]
+    env = {
+        "PREFLIGHT": "success",
+        "FULL": "true",
+        "SCOPE": "selected",
+        "PYTEST_RESULT": "skipped",
+        "SELECTED_RESULT": "success",
+    }
+    assert (
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", step["run"]],
+            env=env,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+@pytest.mark.parametrize(
+    "paths,expected_scope",
+    [
+        (("packages/export/tests/test_dpo.py",), "selected"),
+        (("packages/export/sediment_export/dpo.py",), "full"),
+        (("packages/export/tests/test_dpo.py", "pyproject.toml"), "full"),
+        (("conftest.py",), "full"),
+        (("packages/core/sediment_core/alembic/versions/0001_x.py",), "full"),
+        (("schemas/fact/session.json",), "full"),
+    ],
+)
+def test_pytest_selection_is_conservative(repository, paths, expected_scope):
+    root, git, base = repository
+    for name in paths:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("changed\n")
+        git("add", ".")
+    git("commit", "-qm", "edit")
+    # Seed selectable modules so HEAD resolves files for the selected path.
+    assert scope.pytest_selection(root, "pull_request", base)[0] == expected_scope
+    assert scope.pytest_selection(root, "push", base) == ("full", ())

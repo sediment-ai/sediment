@@ -94,8 +94,8 @@ can share a commit, e.g. retries). Both ladders resolve conservatively:
 reject, the attributed completion is treated as an explicit reject even if
 another explicit decision on it is an accept (same tie-break at the implicit
 tier). CI uses ``CIResolution``: attempts order by provider ``run_attempt``;
-conflicting workflow verdicts produce no aggregate verdict; agreeing workflow
-reliability takes ``min()``. Generated ids, URLs, capture time, and ingest
+mixed workflow verdicts produce no aggregate by default. Resolved commits
+use minimum reliability. Generated ids, URLs, capture time, and ingest
 order never select an attempt.
 
 ``LabelConfidencePolicy.policy_version`` is this ladder's provenance stamp (ADR 0001),
@@ -104,7 +104,8 @@ same convention as ``AttributedCompletionPolicy``/``AttributionPolicy``/
 ``"2"`` adds the ``edit_retention_score`` interpolation above, ``"3"`` adds
 abandonment precedence, ``"4"`` adds attempt-aware CI resolution and its
 independent reliability factor, and ``"5"`` reads typed verdicts and takes edit
-retention from its own evidence instead of the decision.
+retention from its own evidence instead of the decision. Version ``"6"``
+uses the explicit commit verdict Policy.
 """
 
 from __future__ import annotations
@@ -149,7 +150,7 @@ class LabelConfidencePolicy:
     # provenance discipline). Not yet threaded into any provenance string,
     # unlike the sibling policies, since LabelConfidencePolicy itself is not stored on a
     # AttributedCompletion.
-    policy_version: str = "5"
+    policy_version: str = "6"
 
     def __post_init__(self) -> None:
         for name in (
@@ -324,6 +325,7 @@ def resolve_ci_resolution_result(
         attributed_completion.ci_outcomes if outcomes is None else outcomes,
         policy,
         quarantine_revision=attributed_completion.provenance.quarantine_revision,
+        disputed_outcome_ids=attributed_completion.disputed_ci_outcome_ids,
         repository_context=repository_context,
     )
 

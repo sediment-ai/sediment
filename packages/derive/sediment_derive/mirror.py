@@ -40,7 +40,14 @@ from enum import StrEnum
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-from sediment_core import CommitSha, FactTable, ForgeProvider, Push, normalize_org_id
+from sediment_core import (
+    CommitSha,
+    FactTable,
+    ForgeProvider,
+    Push,
+    normalize_org_id,
+    normalize_commit_sha,
+)
 
 from .repository_identity import (
     RepositoryContext,
@@ -310,7 +317,10 @@ def cancel_active_git_processes(stopping: threading.Event | None = None) -> None
 
 
 def _run_git(
-    cwd: Path | None, *args: str, fetch_url: str | None = None
+    cwd: Path | None,
+    *args: str,
+    fetch_url: str | None = None,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git and return the completed process — exit code NOT checked, for
     the callers whose answer *is* the exit code (``is_ancestor``).
@@ -333,7 +343,7 @@ def _run_git(
         process = subprocess.Popen(
             command,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             # Git output is bytes; repos legally hold non-UTF-8 content (a
@@ -362,7 +372,7 @@ def _run_git(
             _kill_git_group(process)
             raise
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(input=stdin_text, timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_git_group(process)
             raise MirrorError(
@@ -375,8 +385,12 @@ def _run_git(
             del _ACTIVE_GIT[process]
 
 
-def _git(cwd: Path | None, *args: str) -> str:
-    result = _run_git(cwd, *args)
+def _git(cwd: Path | None, *args: str, stdin_text: str | None = None) -> str:
+    result = (
+        _run_git(cwd, *args)
+        if stdin_text is None
+        else _run_git(cwd, *args, stdin_text=stdin_text)
+    )
     if result.returncode != 0:
         raise MirrorError(
             f"git {args[0]} failed: {result.stderr.strip()}",
@@ -628,6 +642,33 @@ class RepoMirror:
             commit_sha,
         ).split()[1:]
         return parents[0] if parents else None
+
+    def commit_parents(self, commits: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """Every commit reachable from ``commits``, parents first, with its parents.
+
+        Read-only, never fetches. A requested commit that the mirror lacks is
+        absent from the result. The mirror holds complete histories, so such
+        a commit cannot be an ancestor of one that is present."""
+        # Feed only full object IDs. One walk visits shared history once and
+        # avoids platform argument size limits even for very long histories.
+        revisions = sorted({normalize_commit_sha(sha) for sha in commits})
+        if not revisions:
+            return {}
+        listing = _git(
+            self.path,
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            "--parents",
+            "--ignore-missing",
+            "--stdin",
+            stdin_text="\n".join(revisions) + "\n",
+        )
+        history = {}
+        for line in listing.splitlines():
+            commit, *parents = line.split()
+            history[commit] = tuple(parents)
+        return history
 
     def is_ancestor(self, ancestor_sha: str, descendant_sha: str) -> bool:
         """Whether ``ancestor_sha`` is an ancestor of — or equal to —

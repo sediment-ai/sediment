@@ -30,6 +30,8 @@ jobs:
   preflight:
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      pytest_scope: ${{ steps.scope.outputs.pytest_scope }}
+      pytest_paths: ${{ steps.scope.outputs.pytest_paths }}
     # Draft pushes stay off the hosted runner: authors validate drafts with
     # the local battery, and the ready_for_review trigger above runs the
     # full suite before any merge decision.
@@ -77,6 +79,7 @@ jobs:
       - run: uv run python scripts/check_duplicate_functions.py
       - run: uv run --locked ty check @scripts/ty-files.txt
       - run: uv run python scripts/check_ai_lint.py
+      - run: uv run python scripts/check_test_quality.py
       - name: Compare CLI complexity and startup
         if: steps.scope.outputs.full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
@@ -154,7 +157,7 @@ jobs:
 
   pytest:
     needs: preflight
-    if: needs.preflight.outputs.full == 'true'
+    if: needs.preflight.outputs.full == 'true' && needs.preflight.outputs.pytest_scope != 'selected'
     strategy:
       fail-fast: false
       matrix:
@@ -235,27 +238,122 @@ jobs:
         if: matrix.shard == 'isolated'
       - run: uv run pytest -q -m serial --durations=10
         if: matrix.shard == 'isolated'
-      - run: uv run pytest -q -n 4 -m "not cluster_roles and not serial" --ci-shard=${{ matrix.shard }} --durations=30
+      - run: uv run pytest -q -n 4 --dist=worksteal -m "not cluster_roles and not serial" --ci-shard=${{ matrix.shard }} --durations=30
         if: matrix.shard != 'isolated'
       - name: Remove the disposable test database
         if: always()
         run: docker rm -f sediment-ci-postgres
 
+  # Conservative PR path: only changed test_*.py modules, never an empty pass.
+  # Main pushes and any non-test change keep the full matrix above.
+  pytest-selected:
+    needs: preflight
+    if: needs.preflight.outputs.full == 'true' && needs.preflight.outputs.pytest_scope == 'selected'
+    runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
+    env:
+      SEDIMENT_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+      SEDIMENT_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+      PYTEST_PATHS: ${{ needs.preflight.outputs.pytest_paths }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          python-version: "3.12.16"
+      - run: uv sync --locked
+      - name: Start the maintained PostgreSQL test image
+        run: |
+          set -euo pipefail
+          docker build --pull -f docker/postgres/Dockerfile -t sediment-ci-postgres .
+          docker run --detach --name sediment-ci-postgres \
+            -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
+            sediment-ci-postgres
+          for _ in {1..60}; do
+            if docker exec sediment-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d postgres; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sediment-ci-postgres
+          exit 1
+      - name: Install the maintained PostgreSQL clients and libraries
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            --retry-delay 2 \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          sudo tee /etc/apt/sources.list.d/pgdg.sources > /dev/null <<EOF
+          Types: deb
+          URIs: https://apt.postgresql.org/pub/repos/apt
+          Suites: ${VERSION_CODENAME}-pgdg
+          Components: main
+          Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          EOF
+          sudo apt-get update
+          xml_package=
+          for candidate in libxml2 libxml2t64 libxml2-16; do
+            candidate_version=$(apt-cache policy "$candidate" | awk '/Candidate:/ {print $2}')
+            if [ -n "$candidate_version" ] && [ "$candidate_version" != "(none)" ]; then
+              xml_package=$candidate
+              break
+            fi
+          done
+          if [ -z "$xml_package" ]; then
+            echo "No installable libxml2 package found on this runner" >&2
+            exit 1
+          fi
+          sudo apt-get install --no-install-recommends -y \
+            postgresql-client-17 libpq5 "$xml_package" libzstd1 liblz4-1 zlib1g
+          printf '%s\n' /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - run: uv run sediment db upgrade
+      - name: Run only the affected pytest modules
+        run: |
+          set -euo pipefail
+          if [ -z "${PYTEST_PATHS// }" ]; then
+            echo "pytest_paths was empty; refusing a green empty pass" >&2
+            exit 1
+          fi
+          # Collect first: pytest exits 5 when nothing matches, which must
+          # fail this job instead of reporting a green empty pass.
+          # shellcheck disable=SC2086
+          uv run pytest --collect-only -q $PYTEST_PATHS
+          # shellcheck disable=SC2086
+          uv run pytest -q -n 4 --dist=worksteal $PYTEST_PATHS --durations=20
+      - name: Remove the disposable test database
+        if: always()
+        run: docker rm -f sediment-ci-postgres
+
   suite:
-    needs: [preflight, pytest]
+    needs: [preflight, pytest, pytest-selected]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ${{ vars.SEDIMENT_CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
-      - name: Require preflight and all selected shards
+      - name: Require preflight and the selected pytest path
         env:
           PREFLIGHT: ${{ needs.preflight.result }}
           FULL: ${{ needs.preflight.outputs.full }}
+          SCOPE: ${{ needs.preflight.outputs.pytest_scope }}
           PYTEST_RESULT: ${{ needs.pytest.result }}
+          SELECTED_RESULT: ${{ needs.pytest-selected.result }}
         run: |
-          echo "preflight=$PREFLIGHT full=$FULL pytest=$PYTEST_RESULT"
-          [[ "$PREFLIGHT" == success ]] &&
-            [[ "$FULL:$PYTEST_RESULT" == true:success || "$FULL:$PYTEST_RESULT" == false:skipped ]]
+          echo "preflight=$PREFLIGHT full=$FULL scope=$SCOPE pytest=$PYTEST_RESULT selected=$SELECTED_RESULT"
+          [[ "$PREFLIGHT" == success ]] || exit 1
+          if [[ "$FULL" == false ]]; then
+            [[ "$PYTEST_RESULT" == skipped && "$SELECTED_RESULT" == skipped ]]
+          elif [[ "$FULL" == true && "$SCOPE" == selected ]]; then
+            [[ "$SELECTED_RESULT" == success && "$PYTEST_RESULT" == skipped ]]
+          elif [[ "$FULL" == true && "$SCOPE" == full ]]; then
+            [[ "$PYTEST_RESULT" == success && "$SELECTED_RESULT" == skipped ]]
+          else
+            exit 1
+          fi
 
   # Compose image tests and the release rehearsal used to follow pytest in
   # the same job (~4 min after ~12 min of suite work). They share no cluster
