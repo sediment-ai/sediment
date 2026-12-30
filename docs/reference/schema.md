@@ -524,7 +524,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/repos
 
 One coverage-aware operational lifecycle report.
 
-Canonical schema: [JSON Schema, version 5](../../schemas/derived-artifacts/accepted-work-lifecycle/v5.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v5.json`.
+Canonical schema: [JSON Schema, version 6](../../schemas/derived-artifacts/accepted-work-lifecycle/v6.json). ID: `https://sediment.so/schemas/derived-artifacts/accepted-work-lifecycle/v6.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -564,20 +564,20 @@ Canonical schema: [JSON Schema, version 3](../../schemas/derived-artifacts/attri
 
 The score of one decision's edit and the Facts behind it.
 
-Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/edit-retention/v1.json). ID: `https://sediment.so/schemas/derived-artifacts/edit-retention/v1.json`.
+Canonical schema: [JSON Schema, version 2](../../schemas/derived-artifacts/edit-retention/v2.json). ID: `https://sediment.so/schemas/derived-artifacts/edit-retention/v2.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `decision_id` | string | The decision in this row whose edit was scored. |
 | `edit_retention_score` | number | The share of the applied text that was left, in [0, 1]. |
-| `retention_source` | `edit_observation` or `vendor_retention` | `vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived. |
+| `retention_source` | `edit_observation` or `partial_edit_observation` or `vendor_retention` | `vendor_retention` for a vendor's own score, `edit_observation` for a score that Sediment derived from the whole edit, `partial_edit_observation` for one derived while some parts are unknown or missing. Only `edit_observation` can grant training eligibility. |
 | `observation_ids` | array of string | The Facts behind the score, in ID order. |
 
 ### AttributedCompletion
 
 One canonical attributed completion.
 
-Canonical schema: [JSON Schema, version 9](../../schemas/derived-artifacts/attributed-completion/v9.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v9.json`.
+Canonical schema: [JSON Schema, version 10](../../schemas/derived-artifacts/attributed-completion/v10.json). ID: `https://sediment.so/schemas/derived-artifacts/attributed-completion/v10.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1400,11 +1400,11 @@ The manifest and integrity metadata beside canonical artifact JSONL files.
 
 The top-level derived-bundle manifest.
 
-Canonical schema: [JSON Schema, version 10](../../schemas/derived-bundle/manifest/v10.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v10.json`.
+Canonical schema: [JSON Schema, version 11](../../schemas/derived-bundle/manifest/v11.json). ID: `https://sediment.so/schemas/derived-bundle/manifest/v11.json`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `bundle_schema_version` | `10` | The derived-bundle container version. Canonical bundles use 10. |
+| `bundle_schema_version` | `11` | The derived-bundle container version. Canonical bundles use 11. |
 | `record_encoding` | `sediment-record-json-v1` | The declared lossless inner-record decoder: `sediment-record-json-v1`. |
 | `identity_population` | `complete-sessions-v1` | The producer-declared identity of every visible Inference call in each selected Session through inclusive `as_of`. |
 | `repository_population` | `scoped-repository-witnesses-v1` | The producer declares each required source role, every name of its Repositories and every claim on those names, through inclusive `as_of`; not proof of undisclosed external Facts. |

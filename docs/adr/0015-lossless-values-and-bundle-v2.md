@@ -124,7 +124,7 @@ checks remain. This validates internal claims; a self-contained bundle can't
 prove whether an external source was truthful or later quarantined.
 
 Amendment, 2026-12-26: Developer decisions no longer carry a retention score. An
-Attributed completion lists derived scores in `edit_retentions`
+Attributed completion lists retention scores and their sources in `edit_retentions`
 ([ADR 0007](0007-transcript-parsing-client-side.md#scores-from-a-vendor)). Every
 copy of a decision in a bundle must now be identical. The rest of this section
 records the earlier rule.

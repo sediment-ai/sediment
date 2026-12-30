@@ -111,10 +111,39 @@ within one credential and Session. A shell decision needs a standalone
 apply_patch heredoc as evidence. An unfamiliar decision source supplies no
 verdict. Capture counts the record as untranslated.
 
-A Developer decision carries no score. `derive_edit_retention` returns one
-`EditRetention` for each scored decision, with the source and observation IDs. A
-vendor score stands because Sediment can't recompute it. When a vendor reports
-several scores for one edit, the lowest one stands.
+### Derive retention from visible snapshots
+
+At the receipt cutoff and Quarantine revision, group visible readings by
+tenant, Session, harness, typed call reference, normalized path and part.
+Use the greatest known `observed_at`. If no reading is dated, compare all
+readings. Incompatible ties have no winner. Equivalent readings share a
+score and use the smallest observation ID as their representative.
+
+Scorer v3 uses directional four-gram containment for nonempty additions.
+For deletions, compare the joined context with the same context around
+the removed text. Require complete context and a unique match or an exact
+whole-file state. An empty Claude Code Write or pi write
+matches only a dated reading that confirms an empty file exists.
+Fate Policy v4 counts unknown parts.
+
+For multipart edits and empty writes the client sets `source_event_id` to
+`sediment:read:v1:<32 lowercase hex digits>:<part count>:<present|missing>`.
+Require all indices from zero through the declared count minus one, a common
+reading ID, one observation time, one edit time, one tool and one file state.
+A missing part, mixed readings or legacy multipart evidence without a count
+leaves the score partial. Individual Fates remain visible.
+Resolve path aliases within a call before matching its Developer decisions.
+
+`derive_edit_retention_result` exposes separate derived, partial and vendor scores,
+the visible observation IDs, the selected ID per part and the scorer and
+Quarantine versions. A partial score is the mean of the known parts.
+A vendor score is its lowest qualifying measurement.
+An Attributed completion carries the derived score in `edit_retentions`. Without
+one it carries the lower of the partial and vendor scores, labeled
+`partial_edit_observation` or `vendor_retention`. Those two can lower label
+confidence. They never grant training eligibility. Dropping them would treat a
+known revert as an unmeasured edit, which has higher confidence.
+A Developer decision carries no score.
 
 The consent posture is parity, not expansion: the original text is already
 captured as the completion at the gateway, and the session-end file state is

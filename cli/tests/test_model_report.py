@@ -416,7 +416,7 @@ def test_json_output_reports_the_seeded_model(
     assert row["fates_with_external_changes"] == {}
     assert payload["fate_skipped"] == {}
     assert payload["fate_provenance"] == {
-        "policy_version": "2",
+        "policy_version": "4",
         "quarantine_revision": 0,
         "policy_digest": None,
     }

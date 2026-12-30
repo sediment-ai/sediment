@@ -51,6 +51,29 @@ has its own denominator. Never sum counts across stages.
 | `edit_retention` | External line changes can include formatters. You can't infer authorship. |
 | `merge_durability` | Use results flagged `partial_pull_request_history` for investigation only. Avoid ranking groups. |
 
+## Interpret edit retention
+
+Read `edit_retention` per edit part. The report scores the latest visible
+reading by source time. A dated reading takes precedence over an undated
+one. Quarantine can expose an older reading. Releasing the newer Fact
+restores its place in the timeline.
+
+For a deletion, a score of 1 means the gap remained at the original site.
+A score of 0 means the removed text returned there. An identical line
+somewhere else can coexist with a retained deletion. An empty Write scores
+1 only while the observed file stays empty.
+
+Check `skips.ambiguous_snapshot` for conflicting readings at the same time
+and `skips.unknown_edit` for missing, changed or truncated evidence.
+Neither contributes a Fate. If a part lacks a score, the decision cannot
+qualify for curated SFT through retention. Vendor measurements cannot fill
+the gap. Known part scores and vendor scores can still lower the label
+confidence of an automatic apply.
+
+External counts cover one window per call and file, even for MultiEdit.
+Notebook cells don't participate in file windows. A gap in coverage leaves
+the cumulative count unknown for earlier edits to that file.
+
 ## Find accepted Sessions without a commit
 
 Run `sediment report abandonment --org acme`. In `accepted_session_outcomes`,

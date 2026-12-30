@@ -57,6 +57,7 @@ from sediment_core.store import (
     ReportInferenceCall,
     _FactSnapshot,
 )
+from sediment_derive.survival_scoring import RETENTION_SCORER_VERSION
 from sediment_derive import (
     AbandonmentPolicy,
     AttributionPolicy,
@@ -113,7 +114,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 10
+_BUNDLE_SCHEMA_VERSION = 11
 _IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -292,6 +293,7 @@ class BundleImplementationVersions:
     abandonment: Literal[AbandonmentPolicy().policy_version]
     attribution: Literal[AttributionPolicy().policy_version]
     attributed_completion: Literal[ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION]
+    edit_retention: Literal[RETENTION_SCORER_VERSION]
     rollout: Literal[ROLLOUT_IMPLEMENTATION_VERSION]
     repository_identity: Literal["3"]
 
@@ -300,7 +302,7 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[10]
+    bundle_schema_version: Literal[11]
     record_encoding: Literal["sediment-record-json-v1"]
     identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]
@@ -1603,6 +1605,7 @@ def _implementation_versions() -> BundleImplementationVersions:
         abandonment=AbandonmentPolicy().policy_version,
         attribution=AttributionPolicy().policy_version,
         attributed_completion=ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION,
+        edit_retention=RETENTION_SCORER_VERSION,
         rollout=ROLLOUT_IMPLEMENTATION_VERSION,
         repository_identity=REPOSITORY_IDENTITY_POLICY_VERSION,
     )

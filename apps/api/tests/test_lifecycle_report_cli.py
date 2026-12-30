@@ -44,7 +44,7 @@ def test_lifecycle_report_prints_one_json_object(
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["org_id"] == "acme"
-    assert payload["policy"]["policy_version"] == "4"
+    assert payload["policy"]["policy_version"] == "5"
     assert payload["accepted_work"]["accepted_calls"] == 0
     assert captured.out == json.dumps(payload, sort_keys=True) + "\n"
     assert captured.err == ""

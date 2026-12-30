@@ -46,8 +46,9 @@ is the float-only entry point every projection uses.
      decisions) Codex ``edit_retention_score`` can never override the neutral-1.0
      outcome.
    - An implicit apply can have a graded ``edit_retention_score`` in
-     ``AttributedCompletion.edit_retentions`` (``[0.0, 1.0]``: a vendor's
-     score, or one derived from Edit observations). When present, it replaces the flat
+     ``AttributedCompletion.edit_retentions`` (``[0.0, 1.0]``: one derived
+     from Edit observations, in full or in part, or a vendor's score). A partial
+     or vendor score can lower confidence but never grants eligibility. When present, it replaces the flat
      ``implicit_accept_multiplier`` with a linear interpolation between
      ``implicit_reject_multiplier`` (at ``edit_retention_score == 0.0``) and
      ``implicit_accept_multiplier`` (at ``edit_retention_score == 1.0``) — see

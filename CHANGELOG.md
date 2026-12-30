@@ -4,6 +4,15 @@
 
 ### Breaking changes
 
+- Rebuild training bundles from Facts for bundle v11. The manifest records
+  edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
+  and diff-SFT require complete derived evidence for retention eligibility.
+  Partial and vendor scores carry their own source label and can only lower
+  label confidence. Edit retention schema v2 and Attributed completion schema
+  v10 add `partial_edit_observation` (#613).
+- Lifecycle report v6 counts conflicting snapshots and unknown edits. Fate
+  Policy v4 requires proof of file presence for empty writes. Multipart
+  scores require all parts from one visible reading (#613).
 - Re-export Recovery rows (v5), RLVR tasks (v7), RLVR rollouts (v10), and
   derived bundles (v10). Attributed completions (schema v9) and Rollouts
   (schema v10) retain CI disputes through replay. Both derivations use

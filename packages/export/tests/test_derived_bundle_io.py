@@ -118,7 +118,7 @@ def _bundle() -> DerivedBundle:
         decisions=[],
         ci_outcomes=[],
         provenance=Provenance(
-            policy_version="7",
+            policy_version="8",
             quarantine_revision=0,
             policy_digest=policy.digest,
         ),
@@ -254,7 +254,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 10
+    assert manifest["bundle_schema_version"] == 11
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -653,7 +653,7 @@ def test_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 10
+    assert manifest["bundle_schema_version"] == 11
     assert manifest["identity_population"] == "complete-sessions-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented

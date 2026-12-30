@@ -81,7 +81,7 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v10. Rebuild older bundles from Facts. Attributed completions
+Use bundle v11. Rebuild older bundles from Facts. Attributed completions
 and Rollouts carry `disputed_ci_outcome_ids`. A surviving receipt listed
 there shares a workflow with a disputed run. Keep the marker on replay so
 that the commit cannot supply a verified training label.
@@ -103,7 +103,7 @@ resolved workflow failure vetoes either recipe.
 
 | Recipe | Eligibility |
 | --- | --- |
-| `sft_curated` | Explicit human acceptance or an accepted edit with at least 80% retention |
+| `sft_curated` | Explicit human acceptance or an applied edit with at least 80% [derived retention](../operate/measure-agent-work.md#interpret-edit-retention) |
 | `sft_verified` | A clean resolved CI pass |
 
 SFT exports one response per eligible Inference call.

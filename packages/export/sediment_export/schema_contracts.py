@@ -288,7 +288,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "accepted-work-lifecycle",
                 "One coverage-aware operational lifecycle report.",
-                version=5,
+                version=6,
             ),
             _contract(
                 Attribution,
@@ -302,13 +302,14 @@ CONTRACT_GROUPS: tuple[
                 "derived-artifacts",
                 "edit-retention",
                 "The score of one decision's edit and the Facts behind it.",
+                version=2,
             ),
             _contract(
                 AttributedCompletion,
                 "derived-artifacts",
                 "attributed-completion",
                 "One canonical attributed completion.",
-                version=9,
+                version=10,
             ),
             _contract(
                 Rollout,
@@ -630,7 +631,7 @@ CONTRACT_GROUPS: tuple[
                 "derived-bundle",
                 "manifest",
                 "The top-level derived-bundle manifest.",
-                version=10,
+                version=11,
             ),
             _contract(
                 InferenceCallIdentity,

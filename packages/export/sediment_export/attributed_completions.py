@@ -14,10 +14,9 @@ accepted decision joins uniquely to an inference call.
   using ``sediment_derive.attachment.index_ci_outcomes_by_commit_key_result`` —
   the same keying ``rollout.py`` uses).
 
-``sediment_derive.survival.derive_edit_retention`` scores each decision's edit
-beside the join, scored by ``four_gram_containment``. A vendor's own score
-stands. The scores travel in ``edit_retentions``, so the decisions stay the
-captured Facts. They feed the ladder's interpolation rung for implicit applies,
+Each decision carries one score in ``edit_retentions``, labeled with its source.
+A complete derived score comes first, then the lower of a partial or vendor
+score. The decisions stay the captured Facts. The scores feed the ladder's interpolation rung for implicit applies,
 the graded evidence path once auto-approval is the harness default.
 
 Every attribution produces one attributed completion, even without a decision
@@ -102,7 +101,11 @@ from sediment_derive.repository_identity import (
     repository_identity_of,
 )
 from sediment_derive.session_commit import bind_session_commit_keys_result
-from sediment_derive.survival import EditRetention, derive_edit_retention
+from sediment_derive.survival import (
+    EditRetention,
+    EditRetentionResult,
+    derive_edit_retention_result,
+)
 from sediment_derive.survival_scoring import four_gram_containment
 
 logger = logging.getLogger("sediment.export.attributed_completions")
@@ -111,7 +114,7 @@ SKIP_IMPLICIT_ONLY_SESSION = "implicit_only_session"
 SKIP_EXPLICIT_ACCEPT_UNJOINED = "explicit_accept_unjoined"
 
 
-ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "7"
+ATTRIBUTED_COMPLETION_IMPLEMENTATION_VERSION = "8"
 
 
 def preserve_integer(value: object, handler: ValidatorFunctionWrapHandler) -> float:
@@ -210,6 +213,7 @@ class AttributedCompletionResult:
     abandonment_skipped: Counter[str] = field(default_factory=Counter)
     skipped: Counter[str] = field(default_factory=Counter)
     repository_context: RepositoryContext | None = None
+    retention_evidence: EditRetentionResult | None = None
 
 
 @dataclass(frozen=True)
@@ -791,11 +795,19 @@ def _assemble_attributed_completions_result(
             if item.captured_at.astimezone(UTC) <= boundary
         ]
     decisions = drop_subsumed_pathless_decisions(decisions)
-    retention = derive_edit_retention(
+    evidence = derive_edit_retention_result(
         decisions,
         edit_observations,
         four_gram_containment,
         vendor_retention_observations,
+        quarantine_revision=provenance.quarantine_revision,
+    )
+    retention = evidence.attached()
+    skipped.update(
+        {
+            f"edit_retention.{reason}": count
+            for reason, count in evidence.skipped.items()
+        }
     )
     observation_result = bind_session_commit_keys_result(
         observation_facts, org_id, as_of=boundary, repository_context=context
@@ -852,7 +864,10 @@ def _assemble_attributed_completions_result(
         )
 
     result = AttributedCompletionResult(
-        skipped=skipped, abandonment=abandonment, repository_context=context
+        skipped=skipped,
+        abandonment=abandonment,
+        repository_context=context,
+        retention_evidence=evidence,
     )
     _emit_attributed_rows(
         attributions,

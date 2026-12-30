@@ -101,7 +101,7 @@ def test_call_ci_verdict_is_conservative_across_attributed_commits() -> None:
 
 def test_lifecycle_schema_excludes_captured_content() -> None:
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     serialized = json.dumps(schema, sort_keys=True)
     for forbidden in (
@@ -132,7 +132,7 @@ def test_empty_fact_snapshot_produces_a_complete_zero_report(
     assert all(component.rate is None for component in report.rework)
 
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
 
@@ -365,7 +365,7 @@ def test_lifecycle_schema_rejects_invalid_metrics_vocabularies_and_content(
         postgres_store, MirrorManager(tmp_path / "mirrors"), "acme"
     )
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     validator = Draft202012Validator(schema)
     valid = lifecycle.lifecycle_report_payload(report)
@@ -892,10 +892,51 @@ def test_lifecycle_counts_cross_session_attachment_without_accepting_call(
     assert report.accepted_work.accepted_calls == 0
     assert report.accepted_work.skips == {"unmatched_decision_call_ref": 1}
     assert report.accepted_work.coverage.missing == {"unmatched_decision_call_ref": 1}
-    assert report.policy.policy_version == "4"
+    assert report.policy.policy_version == "5"
     assert generate_accepted_work_lifecycle_report(first, mirrors, "acme") == report
     assert generate_accepted_work_lifecycle_report(shuffled, mirrors, "acme") == report
     schema = json.loads(
-        Path("schemas/derived-artifacts/accepted-work-lifecycle/v5.json").read_text()
+        Path("schemas/derived-artifacts/accepted-work-lifecycle/v6.json").read_text()
     )
     Draft202012Validator(schema).validate(json.loads(json.dumps(asdict(report))))
+
+
+def test_retention_panel_counts_a_tie_and_only_one_shared_multiedit_window():
+    when = datetime(2026, 9, 1, tzinfo=UTC)
+    part = EditObservation(
+        org_id="acme",
+        session_id="s",
+        call_ref_kind="tool_call",
+        call_ref_id="multi",
+        agent_harness=AgentHarness.CLAUDE_CODE,
+        tool_name="MultiEdit",
+        file_path="file.py",
+        operation="replace",
+        applied_text="a",
+        observed_file_text="ab",
+        occurred_at=when,
+        observed_at=when,
+        external_lines_added=2,
+        external_lines_removed=1,
+        edit_part_index=0,
+    )
+    other = part.model_copy(
+        update={"observation_id": "second", "edit_part_index": 1, "applied_text": "b"}
+    )
+    conflict = part.model_copy(
+        update={"observation_id": "conflict", "call_ref_id": "other"}
+    )
+    readings = [
+        part,
+        other,
+        conflict,
+        conflict.model_copy(
+            update={"observation_id": "contradiction", "observed_file_text": ""}
+        ),
+    ]
+    result = lifecycle.derive_fate_result(readings, lifecycle.four_gram_containment)
+    panel, _, _ = lifecycle._build_edit_retention_panel(readings, result, set(), 10)
+    assert (panel.observations, panel.derived_fates, panel.fate_rate) == (3, 2, 2 / 3)
+    assert panel.skips == {"ambiguous_snapshot": 1}
+    assert panel.known_external_line_counts == 1
+    assert (panel.external_lines_added, panel.external_lines_removed) == (2, 1)

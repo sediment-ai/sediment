@@ -192,7 +192,7 @@ def test_operational_model_report_returns_canonical_payload_without_writes(
         "attribution_alerts",
     }
     assert payload["fate_provenance"] == {
-        "policy_version": "2",
+        "policy_version": "4",
         "quarantine_revision": 0,
         "policy_digest": None,
     }

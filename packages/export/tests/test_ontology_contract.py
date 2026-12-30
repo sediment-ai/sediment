@@ -969,7 +969,11 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
     )
     parts = [
         EditObservation(
-            **_edit_values(accept, source_event_id="event-1", edit_part_index=part),
+            **_edit_values(
+                accept,
+                source_event_id=f"sediment:read:v1:{'a' * 32}:2:present",
+                edit_part_index=part,
+            ),
             applied_text=text,
             observed_file_text="alpha beta gamma delta",
             observed_at=accept.occurred_at,
@@ -983,7 +987,7 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
         )
         for part in range(2)
     ]
-    store, _, bundle = replay([*ontology_facts, *parts, *refusals])
+    store, mirrors, bundle = replay([*ontology_facts, *parts, *refusals])
     assert {f.edit_part_index for f in store.read_edit_observations("alpha")} == {0, 1}
     assert {f.edit_part_index for f in store.read_rejected_edits("alpha")} == {0, 1}
     assert not any(
@@ -999,6 +1003,24 @@ def test_one_event_emits_every_edit_part(ontology_facts, replay):
     }
     assert retention[0] == 0.5
     assert set(retention[1]) == {part.observation_id for part in parts}
+    key = ("alpha", FactTable.EDIT_OBSERVATIONS, parts[1].observation_id)
+    store.quarantine_fact(*key, reason="test")
+    partial = _snapshot(store, mirrors, "alpha")
+    assert partial.skipped["attributed_completion.edit_retention.incomplete_parts"] == 1
+    assert {
+        (item.edit_retention_score, item.retention_source, item.observation_ids)
+        for row in partial.attributed_completions
+        for item in row.edit_retentions
+        if item.decision_id == accept.decision_id
+    } == {(1.0, "partial_edit_observation", (parts[0].observation_id,))}
+    store.release_fact(*key, reason="test")
+    released = _snapshot(store, mirrors, "alpha")
+    assert {
+        (item.edit_retention_score, item.observation_ids)
+        for row in released.attributed_completions
+        for item in row.edit_retentions
+        if item.decision_id == accept.decision_id
+    } == {retention}
 
 
 def test_equal_identifiers_in_two_sessions_stay_apart(ontology_facts, replay):
@@ -1268,6 +1290,68 @@ def test_push_coverage_survives_replay(postgres_store, listed, total, coverage):
     assert push.before_sha is None
     assert push.commit_shas == shas
     assert (push.declared_commit_count, push.commit_coverage) == (total, coverage)
+
+
+def test_deletion_snapshot_tie_withholds_training_until_quarantine(
+    ontology_facts, replay, tmp_path
+):
+    accept = _alpha(ontology_facts, DeveloperDecision, decision_id="decision-recursive")
+    # Leave the one implicit apply as the only possible source of eligibility.
+    facts = [
+        fact
+        for fact in ontology_facts
+        if not (
+            isinstance(fact, DeveloperDecision)
+            and fact.org_id == "alpha"
+            and fact.verdict_kind.applied
+        )
+    ]
+    applied = accept.model_copy(
+        update={"verdict_kind": DecisionVerdictKind.IMPLICIT_APPLY}
+    )
+    # Without source IDs the snapshot UNIQUE index collapses the two deliveries.
+    kept = EditObservation(
+        **_edit_values(applied, operation="delete", source_event_id="read-1"),
+        observation_id="kept",
+        observed_at=applied.occurred_at,
+        tool_name="Edit",
+        applied_text="",
+        removed_text="obsolete\n",
+        context_coverage="complete",
+        context_before="first\n",
+        context_after="last\n",
+        observed_file_text="first\nlast\n",
+    )
+    undone = kept.model_copy(
+        update={
+            "observation_id": "undone",
+            "source_event_id": "read-2",
+            "observed_file_text": "first\nobsolete\nlast\n",
+        }
+    )
+    for index, order in enumerate(((kept, undone), (undone, kept))):
+        store, mirrors, tied = replay([*facts, applied, *order])
+        assert (
+            tied.skipped["attributed_completion.edit_retention.ambiguous_snapshot"] == 1
+        )
+        assert not any(row.edit_retentions for row in tied.attributed_completions)
+        assert _training(tied, mirrors, tmp_path / f"tied-{index}")["sft"][0] == b""
+
+        store.quarantine_fact(
+            "alpha", FactTable.EDIT_OBSERVATIONS, "undone", reason="test"
+        )
+        visible = _snapshot(store, mirrors, "alpha")
+        raw, _ = _training(visible, mirrors, tmp_path / f"visible-{index}")["sft"]
+        assert json.loads(raw)["metadata"]["eligibility_source"] == "edit_retention"
+        store.release_fact(
+            "alpha", FactTable.EDIT_OBSERVATIONS, "undone", reason="test"
+        )
+        released = _snapshot(store, mirrors, "alpha")
+        assert released.skipped == tied.skipped
+        assert (
+            _training(released, mirrors, tmp_path / f"released-{index}")["sft"][0]
+            == b""
+        )
 
 
 @pytest.mark.parametrize("mode", ["unanimous_only", "any_failed_fails"])

@@ -3,15 +3,20 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import json
 import math
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from sediment_core import EditObservation
 from sediment_capture import parse_otlp_logs
 from sediment_derive.survival_scoring import (
     four_gram_containment,
     four_gram_survival,
+    score_edit,
 )
 
 
@@ -81,9 +86,8 @@ def test_containment_disjoint_is_zero() -> None:
     assert four_gram_containment("abcdef", "UVWXYZ") == 0.0
 
 
-def test_containment_original_empty_is_full_survival() -> None:
-    # An empty Write is legal on the wire -- nothing to lose, so 1.0.
-    assert four_gram_containment("", "anything at all") == 1.0
+def test_empty_write_with_new_content_is_no_longer_empty() -> None:
+    assert four_gram_containment("", "anything at all") == 0.0
 
 
 def test_containment_final_empty_is_zero_survival() -> None:
@@ -145,3 +149,109 @@ def test_containment_final_has_extra_copies_does_not_overcredit() -> None:
     original = "abcdabcd"  # gram "abcd" appears twice
     final = "abcdabcdabcdabcdabcd"  # same gram appears five times
     assert four_gram_containment(original, final) == 1.0
+
+
+def _deletion(**overrides) -> EditObservation:
+    fields = dict(
+        org_id="acme",
+        session_id="s",
+        agent_harness="claude-code",
+        call_ref_kind="tool_call",
+        call_ref_id="edit",
+        file_path="a",
+        occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+        operation="delete",
+        tool_name="Edit",
+        applied_text="",
+        removed_text="repeat\n",
+        context_before="repeat\nstart\n",
+        context_after="end\n",
+        context_coverage="complete",
+        observed_file_text="repeat\nstart\nend\n",
+    )
+    return EditObservation(**{**fields, **overrides})
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected"),
+    [
+        ("repeat\nstart\nend\n", 1.0),
+        ("repeat\nstart\nrepeat\nend\n", 0.0),
+        ("new\nrepeat\nstart\nend\nmore\n", 1.0),
+        ("repeat\nstart\nrepeat\nend\nmore\n", 0.0),
+        ("repeat\nstart\nother\nend\n", None),
+        ("repeat\nstart\nend\n" * 2, None),
+        ("repeat\nstart\nend\nrepeat\nstart\nrepeat\nend\n", None),
+        ("", None),
+    ],
+)
+def test_deletion_uses_only_the_identified_site(observed, expected):
+    assert (
+        score_edit(_deletion(observed_file_text=observed), four_gram_containment)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"context_coverage": "unknown", "context_before": None, "context_after": None},
+        {"context_coverage": "partial", "context_before": None},
+        {"context_coverage": "partial"},
+        {"removed_text": None},
+        {"removed_text": ""},
+        {"applied_text": "contradiction"},
+        {"operation": "replace"},
+    ],
+)
+def test_missing_or_truncated_deletion_evidence_is_unknown(changes):
+    assert score_edit(_deletion(**changes), four_gram_containment) is None
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected"), [("", 1.0), ("repeat\n", 0.0), ("new", None)]
+)
+def test_whole_span_deletion_has_two_known_file_edges(observed, expected):
+    item = _deletion(context_before="", context_after="", observed_file_text=observed)
+    assert score_edit(item, four_gram_containment) == expected
+
+
+@pytest.mark.parametrize(("observed", "expected"), [("", 1.0), ("new", 0.0)])
+@pytest.mark.parametrize(("agent", "tool"), [("claude-code", "Write"), ("pi", "write")])
+def test_empty_write_is_a_whole_file_observation(observed, expected, agent, tool):
+    item = _deletion(
+        operation="create",
+        tool_name=tool,
+        agent_harness=agent,
+        source_event_id=f"sediment:read:v1:{'a' * 32}:1:present",
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        removed_text=None,
+        context_coverage="unknown",
+        context_before=None,
+        context_after=None,
+        observed_file_text=observed,
+    )
+    assert score_edit(item, four_gram_containment) == expected
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source_event_id": None},
+        {"source_event_id": "sediment:read:v1:bad:1:present"},
+        {"source_event_id": f"sediment:read:v1:{'a' * 32}:1:missing"},
+        {"source_event_id": f"sediment:read:v1:{'a' * 32}:2:present"},
+        {"observed_at": None},
+        {"agent_harness": "pi"},
+    ],
+)
+def test_missing_or_unproven_empty_file_is_not_retained(changes):
+    fields = dict(
+        operation="create",
+        tool_name="Write",
+        removed_text=None,
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        observed_file_text="",
+        source_event_id=f"sediment:read:v1:{'a' * 32}:1:present",
+    )
+    assert score_edit(_deletion(**{**fields, **changes}), four_gram_containment) is None

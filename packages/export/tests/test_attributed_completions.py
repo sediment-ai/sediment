@@ -494,7 +494,7 @@ def test_explicit_abandonment_emits_one_uncorrelated_attributed_completion(
     assert row.similarity_score is None
     assert row.attribution_source is None
     assert row.ci_outcomes == []
-    assert row.provenance == _provenance("7")
+    assert row.provenance == _provenance("8")
     assert result.abandonment_skipped == {}
 
 
@@ -589,7 +589,7 @@ def test_assembly_uses_one_fact_snapshot_during_concurrent_ingest(
         file_path="concurrent.py",
         occurred_at=old + timedelta(seconds=1),
     )
-    original_attach = attributed_completions_module.derive_edit_retention
+    original_attach = attributed_completions_module.derive_edit_retention_result
 
     def ingest_after_initial_read(*args: object, **kwargs: object) -> list:
         attached = original_attach(*args, **kwargs)
@@ -598,7 +598,7 @@ def test_assembly_uses_one_fact_snapshot_during_concurrent_ingest(
 
     monkeypatch.setattr(
         attributed_completions_module,
-        "derive_edit_retention",
+        "derive_edit_retention_result",
         ingest_after_initial_read,
     )
     result = attributed_completions_module.assemble_attributed_completions_result(
@@ -845,7 +845,7 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     assert attributed_completion.attribution_source == AttributionSource.GIT_NOTES
     assert attributed_completion.decisions == [decision]
     assert attributed_completion.ci_outcomes == [outcome]
-    assert attributed_completion.provenance.policy_version == "7"
+    assert attributed_completion.provenance.policy_version == "8"
     assert attributed_completion.split == "train"
 
 
@@ -1001,13 +1001,13 @@ def test_matching_edit_observation_fills_edit_retention_score(
     ] == [(1.0, "edit_observation")]
 
 
-def test_vendor_supplied_edit_retention_score_stands(
+def test_vendor_measurement_stays_separate_from_derived_retention(
     tmp_path: Path, postgres_store_factory
 ) -> None:
     store, mirrors, inference_call_id = _filled_scenario(
         postgres_store_factory, tmp_path, vendor_score=0.5
     )
-    # A perfect-containment pair that would fill 1.0 — must not overwrite.
+    # The vendor and the snapshot disagree. Preserve both sources.
     store.store_edit_observation(
         _edit_observation(
             "sess-1",
@@ -1017,12 +1017,32 @@ def test_vendor_supplied_edit_retention_score_stands(
         )
     )
 
-    attributed_completion = _only(
-        assemble_attributed_completions(store, mirrors, ORG), inference_call_id
+    result = attributed_completions_module.assemble_attributed_completions_result(
+        store, mirrors, ORG
     )
+    attributed_completion = _only(result.rows, inference_call_id)
+    [score] = attributed_completion.edit_retentions
+    assert (score.edit_retention_score, score.retention_source) == (
+        1.0,
+        "edit_observation",
+    )
+    assert result.retention_evidence is not None
+    vendor = result.retention_evidence.vendor[score.decision_id]
+    assert (vendor.edit_retention_score, vendor.retention_source) == (
+        0.5,
+        "vendor_retention",
+    )
+
+
+def test_vendor_measurement_travels_when_no_derived_score_exists(
+    tmp_path: Path, postgres_store_factory
+) -> None:
+    store, mirrors, inference_call_id = _filled_scenario(
+        postgres_store_factory, tmp_path, vendor_score=0.5
+    )
+    row = _only(assemble_attributed_completions(store, mirrors, ORG), inference_call_id)
     assert [
-        (r.edit_retention_score, r.retention_source)
-        for r in attributed_completion.edit_retentions
+        (r.edit_retention_score, r.retention_source) for r in row.edit_retentions
     ] == [(0.5, "vendor_retention")]
 
 
@@ -1213,7 +1233,7 @@ def test_attributed_completion_policy_requires_one_attribution_definition() -> N
         attribution=attribution,
         abandonment=AbandonmentPolicy(attribution=attribution),
     )
-    assert policy.policy_version == "7"
+    assert policy.policy_version == "8"
 
 
 def test_no_attributions_yields_no_attributed_completions(
@@ -1261,7 +1281,7 @@ def test_assembly_declines_cross_session_accept_and_is_ingest_deterministic(
     row = _only(result.rows, call.inference_call_id)
     assert row.decisions == (decisions[1:] if matched else [])
     assert result.skipped == {"unmatched_decision_call_ref": 1}
-    assert row.provenance.policy_version == "7"
+    assert row.provenance.policy_version == "8"
     assert assemble_attributed_completions_result(first_store, mirrors, ORG) == result
     assert (
         assemble_attributed_completions_result(shuffled_store, mirrors, ORG) == result
