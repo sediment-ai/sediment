@@ -15,8 +15,10 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from math import ceil
-from typing import Literal
+from types import MappingProxyType
+from typing import Annotated, Literal
 
+from pydantic import Field
 from sediment_core import (
     CallRef,
     CIOutcome,
@@ -26,6 +28,7 @@ from sediment_core import (
     FactStore,
     FactTable,
     InferenceCall,
+    ModelName,
     NonEmptyId,
     Push,
     SessionCommitObservation,
@@ -128,6 +131,10 @@ def _report_now(now: datetime | None, context: RepositoryContext | None) -> date
     return boundary
 
 
+NonNegativeInt = Annotated[int, Field(ge=0)]
+UnitRate = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
 class CIGrain(StrEnum):
     COMMIT = "commit"
 
@@ -137,7 +144,7 @@ class OutcomeReportPolicy:
     """Resolve CI once per repository commit."""
 
     ci_resolution: CIResolutionPolicy = field(default_factory=CIResolutionPolicy)
-    policy_version: str = "6"
+    policy_version: str = "7"
 
 
 @dataclass(frozen=True)
@@ -155,37 +162,39 @@ class ModelOutcomeReport:
     denominator is zero. A measured zero keeps its positive denominator.
     """
 
-    model: str
+    model: ModelName
     # The ``since_days`` this row was computed under; ``None`` means all
     # history. Carried on the row so a JSON consumer knows the window
     # without re-reading the CLI invocation.
     since_days: int | None
-    completions: int
-    attributed_inference_calls: int
-    attribution_rate: float | None
-    attribution_rate_ci: tuple[float, float] | None
-    ci_linked: int
-    ci_passed: int
-    ci_pass_rate: float | None
-    ci_pass_rate_ci: tuple[float, float] | None
-    explicit_accepts: int
-    explicit_rejects: int
-    mean_similarity: float | None
+    completions: NonNegativeInt
+    attributed_inference_calls: NonNegativeInt
+    attribution_rate: UnitRate | None
+    attribution_rate_ci: tuple[UnitRate, UnitRate] | None
+    ci_linked: NonNegativeInt
+    ci_passed: NonNegativeInt
+    ci_pass_rate: UnitRate | None
+    ci_pass_rate_ci: tuple[UnitRate, UnitRate] | None
+    explicit_accepts: NonNegativeInt
+    explicit_rejects: NonNegativeInt
+    mean_similarity: UnitRate | None
     provenance: CIProvenance
     grain: CIGrain
     # Distinct repository-qualified commits behind ``attributed_inference_calls``.
     # ``ci_linked`` is already a unique commit count.
-    attributed_commits: int = 0
+    attributed_commits: NonNegativeInt = 0
     attribution_rate_ci_unavailable_reason: (
         Literal["no_trials", "commit_identity_unresolved", "repeated_commit_calls"]
         | None
     ) = None
-    ci_failures_by_workflow: dict[str, int] = field(default_factory=dict)
-    explicit_rejects_by_agent_harness: dict[str, int] = field(default_factory=dict)
-    fates: dict[str, int] = field(default_factory=dict)
-    explicit_accept_fates: dict[str, int] = field(default_factory=dict)
-    fates_with_external_changes: dict[str, int] = field(default_factory=dict)
-    session_commit_unobserved: int = 0
+    ci_failures_by_workflow: dict[str, NonNegativeInt] = field(default_factory=dict)
+    explicit_rejects_by_agent_harness: dict[str, NonNegativeInt] = field(
+        default_factory=dict
+    )
+    fates: dict[str, NonNegativeInt] = field(default_factory=dict)
+    explicit_accept_fates: dict[str, NonNegativeInt] = field(default_factory=dict)
+    fates_with_external_changes: dict[str, NonNegativeInt] = field(default_factory=dict)
+    session_commit_unobserved: NonNegativeInt = 0
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
 
 
@@ -203,6 +212,20 @@ class ModelCommitEvidence:
     ci_passed_by_commit: Mapping[CommitKey, bool] = field(default_factory=dict)
     unresolved_call_ids: frozenset[str] = frozenset()
 
+    def __post_init__(self) -> None:
+        if isinstance(self.attributed_calls_by_commit, Mapping):
+            object.__setattr__(
+                self,
+                "attributed_calls_by_commit",
+                MappingProxyType(dict(self.attributed_calls_by_commit)),
+            )
+        if isinstance(self.ci_passed_by_commit, Mapping):
+            object.__setattr__(
+                self,
+                "ci_passed_by_commit",
+                MappingProxyType(dict(self.ci_passed_by_commit)),
+            )
+
     @property
     def repeated_commit_calls(self) -> bool:
         return any(len(calls) > 1 for calls in self.attributed_calls_by_commit.values())
@@ -210,12 +233,31 @@ class ModelCommitEvidence:
     def validate_for(self, row: ModelOutcomeReport) -> None:
         calls = self.attributed_calls_by_commit
         trials = self.ci_passed_by_commit
-        call_ids = set(self.unresolved_call_ids)
+        unresolved = self.unresolved_call_ids
+        if (
+            not isinstance(calls, Mapping)
+            or not isinstance(trials, Mapping)
+            or not isinstance(unresolved, (frozenset, set))
+            or any(not isinstance(key, CommitKey) for key in calls)
+            or any(not isinstance(key, CommitKey) for key in trials)
+            or any(
+                not isinstance(ids, (frozenset, set))
+                or not ids
+                or any(not isinstance(cid, str) or not cid for cid in ids)
+                for ids in calls.values()
+            )
+            or any(not isinstance(cid, str) or not cid for cid in unresolved)
+            or not isinstance(row.completions, int)
+            or isinstance(row.completions, bool)
+            or row.completions < 0
+            or row.attributed_inference_calls > row.completions
+        ):
+            raise ValueError("commit evidence does not match model report row")
+        call_ids = set(unresolved)
         for ids in calls.values():
             call_ids.update(ids)
         if (
             len(calls) != row.attributed_commits
-            or any(not ids for ids in calls.values())
             or len(call_ids) != row.attributed_inference_calls
             or len(trials) != row.ci_linked
             or not trials.keys() <= calls.keys()
@@ -626,7 +668,7 @@ def build_model_report(
 def _model_rows(
     inputs: ModelReportInputsResult,
     since_days: int | None,
-    provenance: Provenance,
+    provenance: CIProvenance,
     decisions_by_completion: Mapping[str, Iterable[DeveloperDecision]] | None,
     fate_result: FateResult | None,
     ci_population: _ReportCIPopulation,

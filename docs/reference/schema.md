@@ -561,7 +561,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model
 | `explicit_accepts` | integer | Distinct human-explicit applied decisions. |
 | `explicit_rejects` | integer | Distinct explicit decisions that were not applied. |
 | `mean_similarity` | number or null | Mean similarity over the attributed completions. Null when there are none. |
-| `provenance` | [`CIProvenance`](#ciprovenance) | CI Policy versions and Quarantine revision behind the row. |
+| `provenance` | [`CIProvenance`](#ciprovenance) | Report and CI Policy versions and Quarantine revision behind the row. |
 | `grain` | `commit` | Unit of one CI trial. Always `commit`. |
 | `attributed_commits` | integer | Unique repository-qualified commits behind the attributed calls. |
 | `attribution_rate_ci_unavailable_reason` | `no_trials` or `commit_identity_unresolved` or `repeated_commit_calls` or null | Why the Attribution interval is unavailable. Null when the interval is present. |
@@ -590,7 +590,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/derived-artifacts/model
 | `ci_commits` | object (`CommitOverlap`) | Commits with a resolved CI trial, per model and shared. |
 | `ci_pass_rate` | object (`ProportionComparison`) | Independent comparison over every CI trial. Unavailable when the models share a trial commit. |
 | `ci_pass_rate_paired` | object (`PairedCommitComparison`) | Paired comparison over the CI trial commits both models share. |
-| `attribution_rate` | object (`ProportionComparison`) | Independent comparison over Inference calls. Unavailable when attributed calls share a commit. |
+| `attribution_rate` | object (`ProportionComparison`) | Independent comparison over Inference calls. Unavailable when attributed calls share a commit, repeat on one commit or have unresolved commit identity. |
 
 ### Attribution
 

@@ -179,7 +179,15 @@ def _build_scope(
             max_inference_calls=_MAX_INFERENCE_CALLS,
         )
     except ValueError as error:
-        raise _invalid_query("cohort_end", str(error)) from error
+        message = str(error)
+        field = (
+            "as_of"
+            if "as_of" in message
+            else "cohort_start"
+            if "cohort_start" in message
+            else "cohort_end"
+        )
+        raise _invalid_query(field, message) from error
 
 
 @router.get(

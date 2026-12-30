@@ -94,7 +94,7 @@ def test_model_report_table_prints_fate_counts_and_global_skips_once(capsys) -> 
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=1.0,
-        provenance=Provenance(policy_version="2", quarantine_revision=4),
+        provenance=CIProvenance("7", 4, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
         fates={"deleted": 2},
         explicit_accept_fates={"deleted": 1},
@@ -108,6 +108,8 @@ def test_model_report_table_prints_fate_counts_and_global_skips_once(capsys) -> 
 
     _common.render(model_report.base_model_report_payload(result))
     output = capsys.readouterr().out
+    assert "ci_pass_rate: None" in output
+    assert "ci_pass_rate_ci: None" in output
     assert "deleted: 2" in output
     assert output.count("deleted: 1") == 2
     assert "explicit_accept_fates:" in output
@@ -212,7 +214,12 @@ def _make_remote(tmp_path: Path, work: Path) -> Path:
 
 
 def _store_push(
-    store: FactStore, mirrors: MirrorManager, remote: Path, head: str
+    store: FactStore,
+    mirrors: MirrorManager,
+    remote: Path,
+    head: str,
+    *,
+    before_sha: str | None = None,
 ) -> None:
     push = Push(
         org_id=ORG,
@@ -220,7 +227,7 @@ def _store_push(
         repo=REPO,
         clone_url=str(remote),
         ref="refs/heads/main",
-        before_sha=None,
+        before_sha=before_sha,
         after_sha=head,
         repository_provider="github",
         repository_host="github.com",
@@ -580,7 +587,9 @@ def _seed_two_models(postgres_store_factory, tmp_path: Path) -> tuple[str, str]:
 
     database_url, store = postgres_store_factory()
     mirror_path = str(tmp_path / "mirrors")
-    _store_push(store, MirrorManager(mirror_path), remote, head_b)
+    mirrors = MirrorManager(mirror_path)
+    _store_push(store, mirrors, remote, head_a)
+    _store_push(store, mirrors, remote, head_b, before_sha=head_a)
 
     _store_inference_call(store, "sess-a", "claude-sonnet-5", "call-a", FIB)
     _store_decision(store, "sess-a", "call-a", "math_utils.py", accepted=True)
@@ -608,7 +617,13 @@ def test_compare_prints_significance_section_alongside_the_table(
         "comparison:",
         "model_a: claude-sonnet-5",
         "model_b: claude-opus-4-8",
+        "attributed_commits:",
+        "ci_commits:",
         "ci_pass_rate:",
+        "ci_pass_rate_paired:",
+        "matched_commits: 0",
+        "insufficient_reason: no_shared_commits",
+        "interval_unavailable_reason: zero_standard_error",
         "attribution_rate:",
         "cohens_h:",
         "p_value:",
@@ -621,6 +636,8 @@ def test_compare_prints_significance_section_alongside_the_table(
 def test_compare_with_json_includes_comparison_object_without_breaking_rows(
     tmp_path, postgres_store_factory, capsys
 ) -> None:
+    from jsonschema import Draft202012Validator
+
     database_url, mirror_path = _seed_two_models(postgres_store_factory, tmp_path)
 
     assert (
@@ -647,21 +664,46 @@ def test_compare_with_json_includes_comparison_object_without_breaking_rows(
         "ci_skipped",
         "comparison",
     }
+    schemas = Path(__file__).resolve().parents[2] / "schemas/derived-artifacts"
+    row_validator = Draft202012Validator(
+        json.loads((schemas / "model-outcome-report/v1.json").read_text())
+    )
+    cmp_validator = Draft202012Validator(
+        json.loads((schemas / "model-comparison/v1.json").read_text())
+    )
+    for row in payload["rows"]:
+        row_validator.validate(row)
     assert {row["model"] for row in payload["rows"]} == {
         "claude-sonnet-5",
         "claude-opus-4-8",
     }
     comparison = payload["comparison"]
+    cmp_validator.validate(comparison)
     assert comparison["model_a"] == "claude-sonnet-5"
     assert comparison["model_b"] == "claude-opus-4-8"
-    assert "ci_pass_rate" in comparison
-    assert "attribution_rate" in comparison
-    assert "p_value" in comparison["ci_pass_rate"]
-    assert "cohens_h" in comparison["ci_pass_rate"]
-    assert "significant_at_alpha" in comparison["ci_pass_rate"]
-    assert "significant_after_bonferroni" in comparison["ci_pass_rate"]
     assert comparison["bonferroni_alpha"] == 0.025
-    assert "insufficient_data" in comparison["ci_pass_rate"]
+    assert (
+        comparison["attributed_commits"]
+        == comparison["ci_commits"]
+        == {
+            "commits_a": 1,
+            "commits_b": 1,
+            "shared_commits": 0,
+        }
+    )
+    ci = comparison["ci_pass_rate"]
+    assert ci["insufficient_data"] is False
+    assert ci["p_value"] == pytest.approx(0.15729920705028513, rel=1e-9)
+    assert ci["ci_low"] is ci["ci_high"] is None
+    assert ci["interval_unavailable_reason"] == "zero_standard_error"
+    assert ci["significant_at_alpha"] is False
+    assert ci["significant_after_bonferroni"] is False
+    assert (
+        comparison["attribution_rate"]["insufficient_reason"] == "zero_standard_error"
+    )
+    assert (
+        comparison["ci_pass_rate_paired"]["insufficient_reason"] == "no_shared_commits"
+    )
 
 
 def test_compare_prints_raw_only_when_p_value_fails_bonferroni(
@@ -686,7 +728,7 @@ def test_compare_prints_raw_only_when_p_value_fails_bonferroni(
             explicit_accepts=0,
             explicit_rejects=0,
             mean_similarity=1.0,
-            provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+            provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
             grain=CIGrain.COMMIT,
         )
         evidence = ModelCommitEvidence(
@@ -804,9 +846,16 @@ def test_rejected_flag_combinations_exit_two(
     assert expected_error in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", [" ", " a ", "a\x00"])
-def test_invalid_compare_names_decline_before_reading_storage(capsys, name):
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        (" ", "--compare requires valid model names"),
+        ("a\x00", "--compare requires valid model names"),
+        (" a ", "--compare requires two different model names"),
+    ],
+)
+def test_invalid_compare_names_decline_before_reading_storage(capsys, name, expected):
     assert main(["--org", ORG, "--json", "--compare", "a", name]) == 2
     output = capsys.readouterr()
     assert not output.out
-    assert "--compare requires two different model names" in output.err
+    assert expected in output.err

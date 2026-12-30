@@ -288,3 +288,81 @@ def test_mixed_workflows_count_one_failed_trial_only_with_explicit_policy():
         assert model.ci_failures_by_workflow == ({"Tests": 1} if linked else {})
         assert model.provenance.commit_verdict.mode == mode
         assert bool(result.ci_skipped) == (not linked)
+
+
+def test_comparison_matches_renamed_repository_and_separates_reused_slug():
+    from sediment_export.significance import (
+        CommitOverlap,
+        InsufficientReason,
+        compare_report_models,
+    )
+
+    # Renamed lifetime: model-a observed under acme/old, model-b under acme/new
+    # with the same RepositoryIdentity and commit SHA.
+    a_call, a_row, a_push, a_obs, a_ci = _evidence(
+        repo=OLD, ci_repo=NEW, suffix="-a", model="model-a"
+    )
+    b_call, b_row, b_push, b_obs, b_ci = _evidence(
+        repo=NEW, ci_repo=NEW, suffix="-b", model="model-b"
+    )
+    renamed_ctx = _context(a_push, a_obs, a_ci, b_push, b_obs, b_ci)
+    renamed_report = build_model_report_result(
+        [a_call, b_call],
+        [a_row, b_row],
+        now=LATER,
+        repository_context=renamed_ctx,
+    )
+    renamed_cmp = compare_report_models(renamed_report, "model-a", "model-b", None)
+    assert (
+        renamed_cmp.attributed_commits
+        == renamed_cmp.ci_commits
+        == CommitOverlap(1, 1, 1)
+    )
+    assert (
+        renamed_cmp.ci_pass_rate.insufficient_reason
+        is InsufficientReason.SHARED_COMMITS
+    )
+    assert (
+        renamed_cmp.attribution_rate.insufficient_reason
+        is InsufficientReason.SHARED_COMMITS
+    )
+    assert renamed_cmp.ci_pass_rate_paired.matched_commits == 1
+    assert (
+        renamed_cmp.ci_pass_rate_paired.insufficient_reason
+        is InsufficientReason.NO_DISCORDANT_PAIRS
+    )
+
+    # Reused slug across distinct repository IDs stays disjoint even with equal SHA.
+    c_call, c_row, c_push, c_obs, c_ci = _evidence(
+        identity={**IDENTITY, "repository_id": "101"},
+        repo=OLD,
+        ci_repo=OLD,
+        suffix="-c",
+        model="model-a",
+    )
+    d_call, d_row, d_push, d_obs, d_ci = _evidence(
+        identity={**IDENTITY, "repository_id": "202"},
+        repo=OLD,
+        ci_repo=OLD,
+        suffix="-d",
+        model="model-b",
+    )
+    d_ci_fail = d_ci.model_copy(update={"result": "failed"})
+    d_row = replace(d_row, ci_outcomes=[d_ci_fail])
+    reused_ctx = _context(c_push, c_obs, c_ci, d_push, d_obs, d_ci_fail)
+    reused_report = build_model_report_result(
+        [c_call, d_call],
+        [c_row, d_row],
+        now=LATER,
+        repository_context=reused_ctx,
+    )
+    reused_cmp = compare_report_models(reused_report, "model-a", "model-b", None)
+    assert (
+        reused_cmp.attributed_commits == reused_cmp.ci_commits == CommitOverlap(1, 1, 0)
+    )
+    assert reused_cmp.ci_pass_rate.insufficient_reason is None
+    assert reused_cmp.ci_pass_rate.p_value is not None
+    assert (
+        reused_cmp.ci_pass_rate_paired.insufficient_reason
+        is InsufficientReason.NO_SHARED_COMMITS
+    )

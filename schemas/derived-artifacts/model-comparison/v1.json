@@ -7,22 +7,29 @@
   "properties": {
     "model_a": {
       "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
       "description": "First model."
     },
     "model_b": {
       "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
       "description": "Second model."
     },
     "alpha": {
       "type": "number",
+      "exclusiveMaximum": 1.0,
+      "exclusiveMinimum": 0.0,
       "description": "Significance threshold before correction."
     },
     "bonferroni_alpha": {
       "type": "number",
+      "exclusiveMaximum": 1.0,
+      "exclusiveMinimum": 0.0,
       "description": "Threshold divided by `comparison_family_size`."
     },
     "comparison_family_size": {
       "type": "integer",
+      "minimum": 1,
       "description": "Tests in the Bonferroni family. CI pass rate supports the independent or the paired test, never both."
     },
     "attributed_commits": {
@@ -43,7 +50,7 @@
     },
     "attribution_rate": {
       "$ref": "#/$defs/ProportionComparison",
-      "description": "Independent comparison over Inference calls. Unavailable when attributed calls share a commit."
+      "description": "Independent comparison over Inference calls. Unavailable when attributed calls share a commit, repeat on one commit or have unresolved commit identity."
     }
   },
   "additionalProperties": false,
@@ -65,14 +72,17 @@
       "properties": {
         "commits_a": {
           "type": "integer",
+          "minimum": 0,
           "description": "Unique repository-qualified commits for the first model."
         },
         "commits_b": {
           "type": "integer",
+          "minimum": 0,
           "description": "Unique repository-qualified commits for the second model."
         },
         "shared_commits": {
           "type": "integer",
+          "minimum": 0,
           "description": "Commits counted for both models."
         }
       },
@@ -89,7 +99,9 @@
         "proportion_a": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -100,7 +112,9 @@
         "proportion_b": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -111,7 +125,9 @@
         "difference": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
             },
             {
               "type": "null"
@@ -133,24 +149,28 @@
         "ci_low": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
             },
             {
               "type": "null"
             }
           ],
-          "description": "Lower bound of the 95% Wald interval for `difference`. Null when unavailable."
+          "description": "Lower bound of the 95% Wald interval for `difference`, clipped to `[-1, 1]`. Null when unavailable."
         },
         "ci_high": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
             },
             {
               "type": "null"
             }
           ],
-          "description": "Upper bound of the 95% Wald interval for `difference`. Null when unavailable."
+          "description": "Upper bound of the 95% Wald interval for `difference`, clipped to `[-1, 1]`. Null when unavailable."
         },
         "z_stat": {
           "anyOf": [
@@ -166,7 +186,9 @@
         "p_value": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -176,10 +198,14 @@
         },
         "alpha": {
           "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
           "description": "Significance threshold before correction."
         },
         "bonferroni_alpha": {
           "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
           "description": "Threshold divided by `comparison_family_size`."
         },
         "significant_at_alpha": {
@@ -192,10 +218,12 @@
         },
         "n_a": {
           "type": "integer",
+          "minimum": 0,
           "description": "First model's sample size."
         },
         "n_b": {
           "type": "integer",
+          "minimum": 0,
           "description": "Second model's sample size."
         },
         "insufficient_data": {
@@ -214,18 +242,14 @@
                 "zero_standard_error",
                 "commit_identity_unresolved",
                 "shared_commits",
-                "repeated_commit_calls",
-                "no_shared_commits",
-                "no_discordant_pairs",
-                "fewer_than_two_values"
-              ],
-              "type": "string"
+                "repeated_commit_calls"
+              ]
             },
             {
               "type": "null"
             }
           ],
-          "description": "`no_trials`, `commit_identity_unresolved`, `shared_commits` or `repeated_commit_calls`. Null when the test ran."
+          "description": "`no_trials`, `zero_standard_error`, `commit_identity_unresolved`, `shared_commits` or `repeated_commit_calls`. Null when the test ran."
         },
         "interval_unavailable_reason": {
           "anyOf": [
@@ -235,12 +259,8 @@
                 "zero_standard_error",
                 "commit_identity_unresolved",
                 "shared_commits",
-                "repeated_commit_calls",
-                "no_shared_commits",
-                "no_discordant_pairs",
-                "fewer_than_two_values"
-              ],
-              "type": "string"
+                "repeated_commit_calls"
+              ]
             },
             {
               "type": "null"
@@ -281,36 +301,45 @@
         },
         "matched_commits": {
           "type": "integer",
+          "minimum": 0,
           "description": "Repository-qualified commits observed for both models. This is the paired sample size."
         },
         "excluded_a_only": {
           "type": "integer",
+          "minimum": 0,
           "description": "Commits observed only for the first model and left out."
         },
         "excluded_b_only": {
           "type": "integer",
+          "minimum": 0,
           "description": "Commits observed only for the second model and left out."
         },
         "successes_both": {
           "type": "integer",
+          "minimum": 0,
           "description": "Tied commits where both observations succeeded."
         },
         "successes_a_only": {
           "type": "integer",
+          "minimum": 0,
           "description": "Discordant commits where only the first observation succeeded."
         },
         "successes_b_only": {
           "type": "integer",
+          "minimum": 0,
           "description": "Discordant commits where only the second observation succeeded."
         },
         "successes_neither": {
           "type": "integer",
+          "minimum": 0,
           "description": "Tied commits where neither observation succeeded."
         },
         "proportion_a": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -321,7 +350,9 @@
         "proportion_b": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -332,7 +363,9 @@
         "difference": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": -1.0
             },
             {
               "type": "null"
@@ -343,7 +376,9 @@
         "p_value": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
               "type": "null"
@@ -353,10 +388,14 @@
         },
         "alpha": {
           "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
           "description": "Significance threshold before correction."
         },
         "bonferroni_alpha": {
           "type": "number",
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
           "description": "Threshold divided by `comparison_family_size`."
         },
         "significant_at_alpha": {
@@ -379,16 +418,9 @@
           "anyOf": [
             {
               "enum": [
-                "no_trials",
-                "zero_standard_error",
-                "commit_identity_unresolved",
-                "shared_commits",
-                "repeated_commit_calls",
                 "no_shared_commits",
-                "no_discordant_pairs",
-                "fewer_than_two_values"
-              ],
-              "type": "string"
+                "no_discordant_pairs"
+              ]
             },
             {
               "type": "null"

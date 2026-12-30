@@ -458,7 +458,7 @@ def test_direct_model_decisions_and_fates_need_no_attribution(builder, explicit)
         assert row.explicit_accept_fates == ({"unmodified": 1} if explicit else {})
         assert row.fates_with_external_changes == {"unmodified": 1}
         assert row.attributed_inference_calls == row.ci_linked == row.ci_passed == 0
-        assert row.provenance.policy_version == "6"
+        assert row.provenance.policy_version == "7"
         if expected is not None:
             assert report == expected
         expected = report
@@ -781,7 +781,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=0,
         explicit_rejects=1,
         mean_similarity=(0.6 + 0.4) / 2,
-        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+        provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
         attributed_commits=2,
         ci_failures_by_workflow={WORKFLOW_CI: 1},
@@ -804,7 +804,7 @@ def test_two_model_exact_counts_rates_and_sort_order() -> None:
         explicit_accepts=1,
         explicit_rejects=0,
         mean_similarity=0.8,
-        provenance=CIProvenance("6", 0, commit_verdict=CommitVerdictPolicy()),
+        provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
         attributed_commits=1,
         session_commit_observation_ids=(f"observation/{REPO}/{_sha('sha1')}",),
@@ -1102,8 +1102,15 @@ def test_row_for_model_empty_fallback_uses_ci_provenance() -> None:
     fallback = row_for_model([], "missing-model", None)
     assert isinstance(fallback.provenance, CIProvenance)
     assert fallback.provenance == CIProvenance(
-        "6", 0, commit_verdict=CommitVerdictPolicy()
+        "7", 0, commit_verdict=CommitVerdictPolicy()
     )
+    assert fallback.completions == 0
+    assert fallback.attribution_rate is None
+    assert fallback.attribution_rate_ci is None
+    assert fallback.attribution_rate_ci_unavailable_reason == "no_trials"
+    assert fallback.ci_pass_rate is None
+    assert fallback.ci_pass_rate_ci is None
+    assert fallback.mean_similarity is None
 
 
 def test_one_failed_ci_run_on_a_multi_file_commit_counts_once() -> None:
@@ -1846,3 +1853,84 @@ def test_call_with_qualified_and_unresolved_edges_keeps_known_commit_only():
         comparison.attribution_rate.insufficient_reason == "commit_identity_unresolved"
     )
     assert comparison.attribution_rate.p_value is None
+
+
+def test_abandoned_rows_do_not_trigger_unresolved_commit_identity() -> None:
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+    from sediment_derive.abandonment import SessionAbandonment
+    from sediment_export.significance import compare_report_models
+
+    calls = [
+        _inference_call("a-committed", "model-a"),
+        _inference_call("a-abandoned", "model-a"),
+        _inference_call("b-abandoned", "model-b"),
+    ]
+    abandonment = SessionAbandonment(
+        org_id=ORG,
+        session_id="sess-1",
+        accepted_decisions=1,
+        last_decision_at=NOW - timedelta(hours=2),
+        as_of=NOW,
+        explicit_accepted_decisions=1,
+        provenance=Provenance(policy_version="1", quarantine_revision=0),
+    )
+    rows = [
+        _attributed_completion("a-committed", commit_sha=_sha("committed")),
+        replace(
+            _attributed_completion(
+                "a-abandoned",
+                observed=False,
+                decisions=[_decision(accepted=True, explicit=True)],
+            ),
+            abandonment=abandonment,
+            repo=None,
+            commit_sha=None,
+            file_path=None,
+            similarity_score=None,
+            attribution_source=None,
+            repository_identity=None,
+            source_push_id=None,
+        ),
+        replace(
+            _attributed_completion(
+                "b-abandoned",
+                observed=False,
+                decisions=[_decision(accepted=True, explicit=True)],
+            ),
+            abandonment=abandonment,
+            repo=None,
+            commit_sha=None,
+            file_path=None,
+            similarity_score=None,
+            attribution_source=None,
+            repository_identity=None,
+            source_push_id=None,
+        ),
+    ]
+    result = build_model_report_result(calls, rows, now=NOW)
+    row_a, row_b = result.rows
+    assert row_a.attributed_commits == 1
+    assert row_a.attributed_inference_calls == 1
+    assert row_a.attribution_rate_ci == wilson_score_interval(1, 2)
+    assert row_a.attribution_rate_ci_unavailable_reason is None
+    assert result.commit_evidence["model-a"].unresolved_call_ids == frozenset()
+    assert row_b.attributed_commits == 0
+    assert row_b.attributed_inference_calls == 0
+    assert row_b.attribution_rate == 0.0
+    assert row_b.mean_similarity is None
+    assert result.commit_evidence["model-b"].unresolved_call_ids == frozenset()
+
+    comparison = compare_report_models(result, "model-a", "model-b", None)
+    assert comparison.attribution_rate.insufficient_reason is None
+    assert comparison.attribution_rate.p_value is not None
+
+    root = Path(__file__).resolve().parents[3]
+    schema = json.loads(
+        (root / "schemas/derived-artifacts/model-outcome-report/v1.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    for row in result.rows:
+        validator.validate(json.loads(json.dumps(asdict(row))))

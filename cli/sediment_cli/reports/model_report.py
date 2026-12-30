@@ -36,8 +36,9 @@ def command(
     if compare:
         try:
             compare = comparison_model_names(*compare)
-        except ValueError:
-            raise ValueError("--compare requires two different model names") from None
+        except ValueError as error:
+            message = str(error).removeprefix("comparison ")
+            raise ValueError(f"--compare {message}") from None
 
     with source as (store, org):
         result = generate_model_report_result(

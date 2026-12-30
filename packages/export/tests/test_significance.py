@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict, replace
 from itertools import product
+from pathlib import Path
 
 import pytest
-from sediment_derive import Provenance
+from jsonschema import Draft202012Validator
+from sediment_derive.ci_resolution import CIProvenance, CommitVerdictPolicy
 from sediment_derive.repository_identity import (
     CommitKey,
     RepositoryIdentity,
@@ -57,7 +60,7 @@ def _report(
         explicit_accepts=0,
         explicit_rejects=0,
         mean_similarity=None,
-        provenance=Provenance(policy_version="1", quarantine_revision=0),
+        provenance=CIProvenance("7", 0, commit_verdict=CommitVerdictPolicy()),
         grain=CIGrain.COMMIT,
     )
 
@@ -194,12 +197,17 @@ def test_no_trials_keeps_the_measured_arm_and_no_inference(args, proportions) ->
 
     assert result.insufficient_data is True
     assert result.insufficient_reason is InsufficientReason.NO_TRIALS
+    assert result.interval_unavailable_reason is InsufficientReason.NO_TRIALS
+    assert result.small_n is True
     assert (result.proportion_a, result.proportion_b) == proportions
     assert (result.n_a, result.n_b) == (args[1], args[3])
     assert result.difference is result.cohens_h is result.z_stat is None
     assert result.p_value is result.ci_low is result.ci_high is None
     assert result.significant_at_alpha is False
     assert result.significant_after_bonferroni is False
+    large_other = two_proportion_z_test(0, 0, 20, 40)
+    assert large_other.small_n is True
+    assert large_other.insufficient_reason is InsufficientReason.NO_TRIALS
 
 
 @pytest.mark.parametrize("args", [(50, 50, 40, 40), (0, 50, 0, 40)])
@@ -342,6 +350,9 @@ def test_partial_overlap_declines_independence_without_dropping_commits() -> Non
     paired = result.ci_pass_rate_paired
     assert paired.matched_commits == 10
     assert (paired.excluded_a_only, paired.excluded_b_only) == (30, 30)
+    assert paired.successes_both == 10
+    assert paired.p_value is None
+    assert paired.insufficient_reason is InsufficientReason.NO_DISCORDANT_PAIRS
 
 
 def test_equal_shas_in_two_repositories_are_different_commits() -> None:
@@ -547,3 +558,118 @@ def test_comparison_rejects_missing_or_inconsistent_evidence():
 def test_invalid_or_equivalent_model_selectors_are_rejected(name):
     with pytest.raises(ValueError, match="model"):
         compare_report_models(ModelOutcomeReportResult(rows=[]), "a", name, None)
+
+
+def test_paired_comparison_rejects_non_bool_and_non_commit_key_inputs() -> None:
+    key = _commit(1)
+    with pytest.raises(ValueError, match="bool"):
+        paired_commit_comparison({key: 2}, {key: 3})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="bool"):
+        paired_commit_comparison({key: "passed"}, {key: True})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="CommitKey"):
+        paired_commit_comparison({"not-a-key": True}, {key: True})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="comparison_family_size"):
+        paired_commit_comparison({}, {}, comparison_family_size=float("nan"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="small_n_threshold"):
+        paired_commit_comparison({}, {}, small_n_threshold=0)
+    mixed = _paired(3, 0, 0, 2)
+    assert mixed.proportion_a == mixed.proportion_b == pytest.approx(0.6)
+    assert mixed.insufficient_reason is InsufficientReason.NO_DISCORDANT_PAIRS
+    assert _paired(29, 0, 0, 0).small_n is True
+    assert _paired(30, 0, 0, 0).small_n is False
+    assert _paired(0, 1000, 1000, 0).p_value == 1.0
+
+
+def test_comparison_validation_clipping_and_schema_contract() -> None:
+    # Wald bounds clip to [-1, 1] and extreme confidence stays finite.
+    clipped = two_proportion_z_test(29, 30, 1, 30)
+    assert clipped.small_n is False
+    assert clipped.ci_high == 1.0
+    assert two_proportion_z_test(1, 30, 29, 30).ci_low == -1.0
+    extreme = two_proportion_z_test(5, 10, 2, 10, confidence=1.0 - 1e-16)
+    assert extreme.ci_low == -1.0 and extreme.ci_high == 1.0
+
+    # Unequal opposite boundaries keep pooled p-value and withhold Wald CI.
+    opposite = two_proportion_z_test(10, 10, 0, 20)
+    assert opposite.insufficient_data is False
+    assert opposite.insufficient_reason is None
+    assert opposite.p_value is not None and opposite.p_value < 1e-6
+    assert opposite.cohens_h == pytest.approx(math.pi)
+    assert opposite.ci_low is opposite.ci_high is None
+    assert (
+        opposite.interval_unavailable_reason is InsufficientReason.ZERO_STANDARD_ERROR
+    )
+
+    for bad in (float("nan"), True, 0):
+        with pytest.raises(ValueError, match="comparison_family_size"):
+            two_proportion_z_test(1, 2, 1, 2, comparison_family_size=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="small_n_threshold"):
+            two_proportion_z_test(1, 2, 1, 2, small_n_threshold=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="small_n_threshold"):
+        bootstrap_median_difference([1.0, 2.0], [3.0, 4.0], small_n_threshold=0)
+    with pytest.raises(ValueError, match="bootstrap_iterations"):
+        bootstrap_median_difference(
+            [1.0, 2.0],
+            [3.0, 4.0],
+            bootstrap_iterations=float("nan"),  # type: ignore[arg-type]
+        )
+
+    # compare_models validates parameters before computing bonferroni_alpha
+    # and ModelCommitEvidence rejects key-type/string/bool/mutation bypasses.
+    key = _commit(1)
+    row_a = _report(
+        "model-a",
+        completions=1,
+        attributed=1,
+        attributed_commits=1,
+        ci_linked=1,
+        ci_passed=1,
+    )
+    row_b = _report(
+        "model-b",
+        completions=1,
+        attributed=1,
+        attributed_commits=1,
+        ci_linked=1,
+        ci_passed=0,
+    )
+    raw_calls = {key: frozenset({"call-a"})}
+    raw_ci = {key: True}
+    ev_a = ModelCommitEvidence(raw_calls, raw_ci)
+    raw_calls[_commit(2)] = frozenset({"mutated"})
+    raw_ci[_commit(2)] = False
+    assert len(ev_a.attributed_calls_by_commit) == 1
+    assert len(ev_a.ci_passed_by_commit) == 1
+
+    ev_b = ModelCommitEvidence({_commit(2): frozenset({"call-b"})}, {_commit(2): False})
+    with pytest.raises(ValueError, match="comparison_family_size"):
+        compare_models(row_a, row_b, ev_a, ev_b, comparison_family_size=0)
+
+    for bad_evidence in (
+        ModelCommitEvidence({"sha": frozenset({"call-b"})}, {"sha": False}),  # type: ignore[dict-item]
+        ModelCommitEvidence({_commit(2): "x"}, {_commit(2): False}),  # type: ignore[dict-item]
+        ModelCommitEvidence({_commit(2): frozenset()}, {_commit(2): False}),
+        ModelCommitEvidence({_commit(2): frozenset({""})}, {_commit(2): False}),
+        ModelCommitEvidence({_commit(2): frozenset({"call-b"})}, {_commit(2): 0}),  # type: ignore[dict-item]
+    ):
+        with pytest.raises(ValueError, match="commit evidence"):
+            compare_models(row_a, row_b, ev_a, bad_evidence)
+    with pytest.raises(ValueError, match="commit evidence"):
+        ev_a.validate_for(replace(row_a, completions=0))
+
+    # Serialized ModelComparison matches published v1.json schema.
+    root = Path(__file__).resolve().parents[3]
+    schema = json.loads(
+        (root / "schemas/derived-artifacts/model-comparison/v1.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    for comparison in (
+        compare_models(row_a, row_b, ev_a, ev_b),
+        _compare(
+            {_commit(1): 2}, {_commit(2): 1}, {_commit(1): True}, {_commit(2): False}
+        ),
+        _compare(
+            {_commit(1): 1}, {_commit(1): 1}, {_commit(1): True}, {_commit(1): True}
+        ),
+    ):
+        validator.validate(json.loads(json.dumps(asdict(comparison))))

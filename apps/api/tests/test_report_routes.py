@@ -3,16 +3,33 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
 from sediment_core import (
+    CIOutcome,
+    CIProvider,
+    CIResult,
     FactTable,
     GatewayProvider,
     InferenceCall,
     InferenceMessage,
+    Push,
+    SessionCommitObservation,
     TextPart,
+)
+from sediment_derive import MirrorManager
+
+_SCHEMAS = Path(__file__).resolve().parents[3] / "schemas/derived-artifacts"
+_ROW_VALIDATOR = Draft202012Validator(
+    json.loads((_SCHEMAS / "model-outcome-report/v1.json").read_text())
+)
+_COMPARISON_VALIDATOR = Draft202012Validator(
+    json.loads((_SCHEMAS / "model-comparison/v1.json").read_text())
 )
 
 
@@ -42,15 +59,48 @@ def _params() -> dict[str, str]:
     }
 
 
-def _assert_report_validation_error(client, response):
+def _assert_report_validation_error(
+    client,
+    response,
+    *,
+    path: str = "/v1/reports/model-outcomes",
+    field: str | None = None,
+):
     assert response.status_code == 422
     spec = client.app.openapi()
-    errors = spec["paths"]["/v1/reports/model-outcomes"]["get"]["responses"]["422"]
+    errors = spec["paths"][path]["get"]["responses"]["422"]
     schema = errors["content"]["application/json"]["schema"]
     Draft202012Validator({**schema, "components": spec["components"]}).validate(
         response.json()
     )
-    assert response.json()["detail"][0]["loc"][0] == "query"
+    loc = response.json()["detail"][0]["loc"]
+    assert loc[0] == "query"
+    if field is not None:
+        assert loc[1] == field
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def _seed_commit_repo(
+    tmp_path: Path, commits: list[list[tuple[str, str]]]
+) -> tuple[Path, list[str]]:
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-b", "main")
+    _git(work, "config", "user.email", "dev@example.com")
+    _git(work, "config", "user.name", "Dev")
+    shas = []
+    for index, files in enumerate(commits):
+        for filename, content in files:
+            (work / filename).write_text(content)
+            _git(work, "add", filename)
+        _git(work, "commit", "-m", f"commit {index}")
+        shas.append(_git(work, "rev-parse", "HEAD"))
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "clone", "--bare", str(work), str(remote))
+    return remote, shas
 
 
 def _patch_report_service(monkeypatch, service_name: str, replacement) -> None:
@@ -153,28 +203,194 @@ def test_model_report_comparison_separates_measured_zero_from_no_trials(
     for row in payload["rows"]:
         assert row["attribution_rate"] == 0.0
         assert row["attribution_rate_ci"][1] > 0.7
+        assert row["attributed_commits"] == 0
+        assert row["attribution_rate_ci_unavailable_reason"] is None
         assert row["ci_linked"] == 0
         assert row["ci_pass_rate"] is None
         assert row["ci_pass_rate_ci"] is None
+        assert row["mean_similarity"] is None
         TypeAdapter(ModelOutcomeReport).validate_python(row)
+        _ROW_VALIDATOR.validate(row)
     comparison = payload["comparison"]
     TypeAdapter(ModelComparison).validate_python(comparison)
+    _COMPARISON_VALIDATOR.validate(comparison)
     assert comparison["model_a"] == "model-a"
     empty = {"commits_a": 0, "commits_b": 0, "shared_commits": 0}
     assert comparison["attributed_commits"] == comparison["ci_commits"] == empty
     attribution = comparison["attribution_rate"]
     assert (attribution["proportion_a"], attribution["p_value"]) == (0.0, None)
     assert attribution["insufficient_reason"] == "zero_standard_error"
+    assert attribution["interval_unavailable_reason"] == "zero_standard_error"
     ci = comparison["ci_pass_rate"]
     assert ci["proportion_a"] is ci["p_value"] is ci["ci_low"] is None
     assert ci["insufficient_reason"] == "no_trials"
+    assert ci["interval_unavailable_reason"] == "no_trials"
     assert ci["significant_at_alpha"] is False
     paired = comparison["ci_pass_rate_paired"]
     assert paired["insufficient_reason"] == "no_shared_commits"
 
     absent = report(model_a="model-a", model_b="absent")["comparison"]
+    _COMPARISON_VALIDATOR.validate(absent)
     assert absent["attribution_rate"]["proportion_a"] == 0.0
     assert absent["attribution_rate"]["proportion_b"] is None
+
+
+def test_model_report_route_comparison_disjoint_shared_and_repeated_commits(
+    client, monkeypatch, tmp_path
+) -> None:
+    from sediment_api.config import settings
+
+    mirror_path = tmp_path / "mirrors"
+    monkeypatch.setattr(settings, "mirror_path", str(mirror_path))
+    at = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+    commits = [
+        [("mod_a1.py", "def alpha_one(n):\n    return n * n + 1\n")],
+        [("mod_a2.py", "def alpha_two(n):\n    return n * 3 + 2\n")],
+        [("mod_b1.py", "def beta_one(n):\n    return n * 5 + 3\n")],
+        [
+            ("rep_1.py", "def repeat_first(items):\n    return len(items) + 10\n"),
+            ("rep_2.py", "def repeat_second(values):\n    return sum(values) * 2\n"),
+        ],
+        [
+            ("shared_1.py", "def shared_left(rows):\n    return sorted(rows)\n"),
+            ("shared_2.py", "def shared_right(nums):\n    return max(nums)\n"),
+        ],
+    ]
+    remote, shas = _seed_commit_repo(tmp_path, commits)
+    store = client.app.state.fact_store
+    mirrors = MirrorManager(str(mirror_path))
+    for index, (before, after) in enumerate(
+        [(None, shas[0]), (shas[0], shas[-1])], start=1
+    ):
+        push = Push(
+            push_id=f"push-{index}",
+            org_id="testorg",
+            provider="github",
+            repo="acme/app",
+            clone_url=str(remote),
+            ref="refs/heads/main",
+            before_sha=before,
+            after_sha=after,
+            captured_at=at,
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="101",
+        )
+        mirrors.ensure(push)
+        store.store_push(push)
+
+    def add_call(call_id: str, model: str, text: str, commit_sha: str) -> None:
+        call = _inference_call(call_id, model=model).model_copy(
+            update={
+                "output_messages": [
+                    InferenceMessage(role="assistant", parts=[TextPart(content=text)])
+                ]
+            }
+        )
+        store.store_inference_call(call)
+        store.store_session_commit_observation(
+            SessionCommitObservation(
+                observation_id=f"obs-{call_id}",
+                org_id="testorg",
+                repo="acme/app",
+                commit_sha=commit_sha,
+                session_id=call.session_id,
+                captured_at=at,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id="101",
+            )
+        )
+
+    def add_ci(commit_sha: str, result: CIResult, run_id: str) -> None:
+        store.store_ci_outcome(
+            CIOutcome(
+                outcome_id=f"ci-{run_id}",
+                org_id="testorg",
+                provider=CIProvider.GITHUB_ACTIONS,
+                repo="acme/app",
+                commit_sha=commit_sha,
+                branch="main",
+                run_id=run_id,
+                result=result,
+                captured_at=at,
+                repository_provider="github",
+                repository_host="github.com",
+                repository_id="101",
+            )
+        )
+
+    # Disjoint models: model-a has 2 commits (1 pass, 1 fail), model-b has 1 commit (pass).
+    add_call("a1", "model-a", commits[0][0][1], shas[0])
+    add_call("a2", "model-a", commits[1][0][1], shas[1])
+    add_call("b1", "model-b", commits[2][0][1], shas[2])
+    add_ci(shas[0], CIResult.PASSED, "run-a1")
+    add_ci(shas[1], CIResult.FAILED, "run-a2")
+    add_ci(shas[2], CIResult.PASSED, "run-b1")
+    # Repeated calls on one commit for model-rep.
+    add_call("rep1", "model-rep", commits[3][0][1], shas[3])
+    add_call("rep2", "model-rep", commits[3][1][1], shas[3])
+    add_ci(shas[3], CIResult.PASSED, "run-rep")
+    # Shared commit between model-s1 and model-s2.
+    add_call("s1", "model-s1", commits[4][0][1], shas[4])
+    add_call("s2", "model-s2", commits[4][1][1], shas[4])
+    add_ci(shas[4], CIResult.FAILED, "run-shared")
+
+    def get_report(model_a: str, model_b: str) -> dict:
+        response = client.get(
+            "/v1/reports/model-outcomes",
+            params=_params() | {"model_a": model_a, "model_b": model_b},
+            headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["schema_version"] == 2
+        for row in body["report"]["rows"]:
+            _ROW_VALIDATOR.validate(row)
+        _COMPARISON_VALIDATOR.validate(body["report"]["comparison"])
+        return body["report"]
+
+    # 1. Valid disjoint comparison with non-null p-value and Wald interval.
+    disjoint = get_report("model-a", "model-b")["comparison"]
+    assert disjoint["ci_commits"] == {
+        "commits_a": 2,
+        "commits_b": 1,
+        "shared_commits": 0,
+    }
+    ci = disjoint["ci_pass_rate"]
+    assert ci["insufficient_data"] is False
+    assert ci["insufficient_reason"] is None
+    assert ci["p_value"] is not None
+    assert ci["z_stat"] is not None
+    assert ci["ci_low"] is not None and ci["ci_high"] is not None
+    assert -1.0 <= ci["ci_low"] <= ci["difference"] <= ci["ci_high"] <= 1.0
+    assert disjoint["ci_pass_rate_paired"]["insufficient_reason"] == "no_shared_commits"
+
+    # 2. Repeated calls on one commit withhold row & comparison Attribution inference only.
+    rep_report = get_report("model-rep", "model-b")
+    rep_row = next(r for r in rep_report["rows"] if r["model"] == "model-rep")
+    assert rep_row["attribution_rate_ci"] is None
+    assert rep_row["attribution_rate_ci_unavailable_reason"] == "repeated_commit_calls"
+    rep_cmp = rep_report["comparison"]
+    assert rep_cmp["attribution_rate"]["insufficient_reason"] == "repeated_commit_calls"
+    assert rep_cmp["attribution_rate"]["p_value"] is None
+    assert rep_cmp["ci_pass_rate"]["insufficient_reason"] == "zero_standard_error"
+
+    # 3. Shared commit declines independent tests and populates paired comparison.
+    shared = get_report("model-s1", "model-s2")["comparison"]
+    assert (
+        shared["attributed_commits"]
+        == shared["ci_commits"]
+        == {
+            "commits_a": 1,
+            "commits_b": 1,
+            "shared_commits": 1,
+        }
+    )
+    assert shared["ci_pass_rate"]["insufficient_reason"] == "shared_commits"
+    assert shared["attribution_rate"]["insufficient_reason"] == "shared_commits"
+    assert shared["ci_pass_rate_paired"]["matched_commits"] == 1
+    assert shared["ci_pass_rate_paired"]["insufficient_reason"] == "no_discordant_pairs"
 
 
 @pytest.mark.parametrize(
@@ -253,39 +469,57 @@ def test_model_report_route_keeps_uncommitted_direct_accept(
 
 
 @pytest.mark.parametrize(
-    "params",
+    ("params", "field"),
     [
-        {},
-        {
-            "cohort_start": "2026-08-07T12:00:00",
-            "cohort_end": "2026-09-06T12:00:00Z",
-            "as_of": "2026-09-06T12:00:00Z",
-        },
-        {
-            "cohort_start": "2026-09-06T12:00:00Z",
-            "cohort_end": "2026-09-06T12:00:00Z",
-            "as_of": "2026-09-06T12:00:00Z",
-        },
-        {
-            "cohort_start": "2026-08-01T12:00:00Z",
-            "cohort_end": "2026-09-06T12:00:00Z",
-            "as_of": "2026-09-06T12:00:00Z",
-        },
-        {
-            "cohort_start": "2026-08-07T12:00:00Z",
-            "cohort_end": "2026-09-06T12:00:00Z",
-            "as_of": "2026-09-05T12:00:00Z",
-        },
+        ({}, None),
+        (
+            {
+                "cohort_start": "2026-08-07T12:00:00",
+                "cohort_end": "2026-09-06T12:00:00Z",
+                "as_of": "2026-09-06T12:00:00Z",
+            },
+            "cohort_start",
+        ),
+        (
+            {
+                "cohort_start": "2026-09-06T12:00:00Z",
+                "cohort_end": "2026-09-06T12:00:00Z",
+                "as_of": "2026-09-06T12:00:00Z",
+            },
+            "cohort_start",
+        ),
+        (
+            {
+                "cohort_start": "2026-08-01T12:00:00Z",
+                "cohort_end": "2026-09-06T12:00:00Z",
+                "as_of": "2026-09-06T12:00:00Z",
+            },
+            "cohort_end",
+        ),
+        (
+            {
+                "cohort_start": "2026-08-07T12:00:00Z",
+                "cohort_end": "2026-09-06T12:00:00Z",
+                "as_of": "2026-09-05T12:00:00Z",
+            },
+            "as_of",
+        ),
     ],
 )
-def test_report_scope_rejects_absent_naive_or_invalid_bounds(client, params) -> None:
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/reports/model-outcomes", "/v1/reports/accepted-work-lifecycle"],
+)
+def test_report_scope_rejects_absent_naive_or_invalid_bounds(
+    client, path, params, field
+) -> None:
     response = client.get(
-        "/v1/reports/model-outcomes",
+        path,
         params=params,
         headers={"Authorization": "Bearer test-operator-token-3a7e-2f6c"},
     )
 
-    _assert_report_validation_error(client, response)
+    _assert_report_validation_error(client, response, path=path, field=field)
 
 
 def test_report_scope_accepts_exactly_31_days(client, monkeypatch, tmp_path) -> None:
@@ -404,7 +638,7 @@ def test_model_report_preserves_policy_and_writes_no_state(
     row = response.json()["report"]["rows"][0]
     assert row["model"] == "claude-sonnet-5"
     assert row["provenance"] == {
-        "policy_version": "6",
+        "policy_version": "7",
         "commit_verdict": {"mode": "unanimous_only", "policy_version": "1"},
         "quarantine_revision": 0,
         "policy_digest": None,

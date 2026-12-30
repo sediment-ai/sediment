@@ -80,6 +80,7 @@ commits to make a test possible. Check `insufficient_reason`.
 If one rate is zero and the other is one, the pooled test still has a
 p-value. The Wald interval has zero width, so the report withholds it
 and sets `interval_unavailable_reason` to `zero_standard_error`.
+Reported Wald bounds clip to `[-1, 1]`.
 
 In Python, pass the complete `ModelOutcomeReportResult` to
 `compare_report_models`. Rebuilding it from serialized rows loses commit
@@ -101,7 +102,9 @@ more often. Compare work where each model has its own commits.
 `alpha` is 0.05. `bonferroni_alpha` is 0.025 for two metrics. CI pass rate
 supports either the independent or the paired test, so the family stays at
 two. `small_n` marks fewer than 30 observations in either sample, or fewer
-than 30 matched commits. Treat those results as exploratory.
+than 30 matched commits. For paired tests, ties count toward `matched_commits`,
+while test power depends only on discordant commits (`successes_a_only` plus
+`successes_b_only`). Treat small or low-discordance results as exploratory.
 
 These checks only see dependence through commits. Calls in one Session or
 from one developer can still be related.
@@ -197,9 +200,10 @@ before drawing conclusions. Attribution alone can't establish causation.
 Request [model outcomes](../reference/api.md#get-v1reportsmodel-outcomes)
 or [accepted work](../reference/api.md#get-v1reportsaccepted-work-lifecycle).
 To add the same `comparison` object to model outcomes, pass both `model_a`
-and `model_b`. Responses use `schema_version` 2 and follow the
-[ModelOutcomeReport](../reference/schema.md#modeloutcomereport) and
-[ModelComparison](../reference/schema.md#modelcomparison) schemas.
+and `model_b`. Model-outcome responses use `schema_version` 2; `report.rows`
+entries follow [ModelOutcomeReport](../reference/schema.md#modeloutcomereport)
+and `report.comparison` follows [ModelComparison](../reference/schema.md#modelcomparison).
+Accepted-work lifecycle responses stay at `schema_version` 1.
 
 The cohort includes the start and excludes the end. Evidence through the
 cutoff can still resolve earlier outcomes.

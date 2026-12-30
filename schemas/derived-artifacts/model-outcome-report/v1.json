@@ -7,6 +7,7 @@
   "properties": {
     "model": {
       "type": "string",
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$",
       "description": "Captured model name."
     },
     "since_days": {
@@ -22,16 +23,20 @@
     },
     "completions": {
       "type": "integer",
+      "minimum": 0,
       "description": "Inference calls in the window. This is the Attribution rate denominator."
     },
     "attributed_inference_calls": {
       "type": "integer",
+      "minimum": 0,
       "description": "Distinct calls attributed to at least one commit."
     },
     "attribution_rate": {
       "anyOf": [
         {
-          "type": "number"
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         {
           "type": "null"
@@ -45,10 +50,14 @@
           "type": "array",
           "prefixItems": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             }
           ],
           "minItems": 2,
@@ -62,16 +71,20 @@
     },
     "ci_linked": {
       "type": "integer",
+      "minimum": 0,
       "description": "Unique repository-qualified commits with a Session observation and a resolved CI verdict. This is the CI pass rate denominator."
     },
     "ci_passed": {
       "type": "integer",
+      "minimum": 0,
       "description": "Commits in `ci_linked` whose resolved verdict passed."
     },
     "ci_pass_rate": {
       "anyOf": [
         {
-          "type": "number"
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         {
           "type": "null"
@@ -85,10 +98,14 @@
           "type": "array",
           "prefixItems": [
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             },
             {
-              "type": "number"
+              "type": "number",
+              "maximum": 1.0,
+              "minimum": 0.0
             }
           ],
           "minItems": 2,
@@ -102,16 +119,20 @@
     },
     "explicit_accepts": {
       "type": "integer",
+      "minimum": 0,
       "description": "Distinct human-explicit applied decisions."
     },
     "explicit_rejects": {
       "type": "integer",
+      "minimum": 0,
       "description": "Distinct explicit decisions that were not applied."
     },
     "mean_similarity": {
       "anyOf": [
         {
-          "type": "number"
+          "type": "number",
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         {
           "type": "null"
@@ -121,7 +142,7 @@
     },
     "provenance": {
       "$ref": "#/$defs/CIProvenance",
-      "description": "CI Policy versions and Quarantine revision behind the row."
+      "description": "Report and CI Policy versions and Quarantine revision behind the row."
     },
     "grain": {
       "const": "commit",
@@ -130,6 +151,7 @@
     },
     "attributed_commits": {
       "type": "integer",
+      "minimum": 0,
       "description": "Unique repository-qualified commits behind the attributed calls."
     },
     "attribution_rate_ci_unavailable_reason": {
@@ -151,40 +173,46 @@
     "ci_failures_by_workflow": {
       "type": "object",
       "additionalProperties": {
-        "type": "integer"
+        "type": "integer",
+        "minimum": 0
       },
       "description": "Failed workflow lineages by workflow name."
     },
     "explicit_rejects_by_agent_harness": {
       "type": "object",
       "additionalProperties": {
-        "type": "integer"
+        "type": "integer",
+        "minimum": 0
       },
       "description": "Explicit rejects by agent harness."
     },
     "fates": {
       "type": "object",
       "additionalProperties": {
-        "type": "integer"
+        "type": "integer",
+        "minimum": 0
       },
       "description": "Edit observations by Fate."
     },
     "explicit_accept_fates": {
       "type": "object",
       "additionalProperties": {
-        "type": "integer"
+        "type": "integer",
+        "minimum": 0
       },
       "description": "Edit observations by Fate, for explicitly accepted calls."
     },
     "fates_with_external_changes": {
       "type": "object",
       "additionalProperties": {
-        "type": "integer"
+        "type": "integer",
+        "minimum": 0
       },
       "description": "Edit observations by Fate, where lines changed outside the captured edits."
     },
     "session_commit_unobserved": {
       "type": "integer",
+      "minimum": 0,
       "description": "Attributed Session-to-commit edges without a Session observation."
     },
     "session_commit_observation_ids": {

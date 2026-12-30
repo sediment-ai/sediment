@@ -8,17 +8,19 @@
   `sediment report model --json` and `GET /v1/reports/model-outcomes`, a rate
   and its interval are `null` without trials, and `mean_similarity` is `null`
   without attributed work. The HTTP envelope for model outcomes uses
-  `schema_version` 2. Accepted-work lifecycle stays at 1.
-  `wilson_score_interval` returns `None` for zero trials (#616).
+  `schema_version` 2 and `OutcomeReportPolicy` advances to v7. Accepted-work
+  lifecycle stays at `schema_version` 1. `wilson_score_interval` returns `None`
+  for zero trials (#616).
 - Withhold the p-value and interval from a model comparison when the models
   share commits, or when several attributed calls land on one commit. Sample
   sizes and measured rates remain, and `insufficient_reason` says why. An
-  interval that would have zero width is also `null`. `compare_models` requires
+  interval that would have zero width is also `null`, and Wald intervals for
+  proportion differences clip to `[-1, 1]`. `compare_models` requires
   consistent commit evidence for both models. A model's Attribution interval
   is unavailable when calls share a commit or repository qualification fails.
   Equal all-pass or all-fail populations have no z-test. Comparisons preserve
   small normal-tail probabilities, validate canonical model names and return
-  structured HTTP 422 errors for invalid selectors (#616).
+  structured HTTP 422 errors for invalid selectors and report bounds (#616).
 - Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.

@@ -59,6 +59,7 @@ def test_median_difference_is_order_invariant_and_seeded() -> None:
 def test_median_difference_flags_insufficient_data_and_rejects_bad_input() -> None:
     result = bootstrap_median_difference([5], [1, 2, 3])
     assert result.insufficient_data is True
+    assert result.insufficient_reason == "fewer_than_two_values"
     assert (result.median_a, result.median_b) == (5, 2)
     assert (result.difference, result.ci_low, result.ci_high) == (None, None, None)
     assert bootstrap_median_difference([], []).median_a is None

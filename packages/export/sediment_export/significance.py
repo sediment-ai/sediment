@@ -21,8 +21,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from statistics import NormalDist
+from typing import Annotated, Literal
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 from sediment_core import ModelName
 from sediment_derive.repository_identity import CommitKey
 
@@ -31,8 +32,14 @@ from .outcome_report import (
     ModelCommitEvidence,
     ModelOutcomeReport,
     ModelOutcomeReportResult,
+    NonNegativeInt,
+    UnitRate,
     row_for_model,
 )
+
+PositiveInt = Annotated[int, Field(ge=1)]
+OpenUnitFloat = Annotated[float, Field(gt=0.0, lt=1.0)]
+SignedUnitRate = Annotated[float, Field(ge=-1.0, le=1.0)]
 
 _MODEL_NAME = TypeAdapter(ModelName)
 _STANDARD_NORMAL = NormalDist()
@@ -56,6 +63,20 @@ class InsufficientReason(StrEnum):
     FEWER_THAN_TWO_VALUES = "fewer_than_two_values"
 
 
+ProportionInsufficientReason = Literal[
+    InsufficientReason.NO_TRIALS,
+    InsufficientReason.ZERO_STANDARD_ERROR,
+    InsufficientReason.COMMIT_IDENTITY_UNRESOLVED,
+    InsufficientReason.SHARED_COMMITS,
+    InsufficientReason.REPEATED_COMMIT_CALLS,
+]
+PairedInsufficientReason = Literal[
+    InsufficientReason.NO_SHARED_COMMITS,
+    InsufficientReason.NO_DISCORDANT_PAIRS,
+]
+BootstrapInsufficientReason = Literal[InsufficientReason.FEWER_THAN_TWO_VALUES]
+
+
 @dataclass(frozen=True)
 class ProportionComparison:
     """One metric's two-proportion z-test between model A and model B.
@@ -63,36 +84,37 @@ class ProportionComparison:
     ``insufficient_reason`` is set exactly when ``insufficient_data`` is true.
     Measured proportions survive a declined test. Opposite boundaries
     have a pooled test but no Wald interval. Equal boundaries have neither.
-    ``interval_unavailable_reason`` covers both cases.
+    ``interval_unavailable_reason`` covers both cases. Wald bounds are clipped
+    to ``[-1.0, 1.0]``.
     """
 
-    proportion_a: float | None
-    proportion_b: float | None
-    difference: float | None
+    proportion_a: UnitRate | None
+    proportion_b: UnitRate | None
+    difference: SignedUnitRate | None
     cohens_h: float | None
-    ci_low: float | None
-    ci_high: float | None
+    ci_low: SignedUnitRate | None
+    ci_high: SignedUnitRate | None
     z_stat: float | None
-    p_value: float | None
-    alpha: float
-    bonferroni_alpha: float
+    p_value: UnitRate | None
+    alpha: OpenUnitFloat
+    bonferroni_alpha: OpenUnitFloat
     significant_at_alpha: bool
     significant_after_bonferroni: bool
-    n_a: int
-    n_b: int
+    n_a: NonNegativeInt
+    n_b: NonNegativeInt
     insufficient_data: bool
     small_n: bool
-    insufficient_reason: InsufficientReason | None = None
-    interval_unavailable_reason: InsufficientReason | None = None
+    insufficient_reason: ProportionInsufficientReason | None = None
+    interval_unavailable_reason: ProportionInsufficientReason | None = None
 
 
 @dataclass(frozen=True)
 class CommitOverlap:
     """Unique repository-qualified commits per model, and those in both."""
 
-    commits_a: int
-    commits_b: int
-    shared_commits: int
+    commits_a: NonNegativeInt
+    commits_b: NonNegativeInt
+    shared_commits: NonNegativeInt
 
 
 @dataclass(frozen=True)
@@ -105,24 +127,24 @@ class PairedCommitComparison:
     """
 
     grain: CIGrain
-    matched_commits: int
-    excluded_a_only: int
-    excluded_b_only: int
-    successes_both: int
-    successes_a_only: int
-    successes_b_only: int
-    successes_neither: int
-    proportion_a: float | None
-    proportion_b: float | None
-    difference: float | None
-    p_value: float | None
-    alpha: float
-    bonferroni_alpha: float
+    matched_commits: NonNegativeInt
+    excluded_a_only: NonNegativeInt
+    excluded_b_only: NonNegativeInt
+    successes_both: NonNegativeInt
+    successes_a_only: NonNegativeInt
+    successes_b_only: NonNegativeInt
+    successes_neither: NonNegativeInt
+    proportion_a: UnitRate | None
+    proportion_b: UnitRate | None
+    difference: SignedUnitRate | None
+    p_value: UnitRate | None
+    alpha: OpenUnitFloat
+    bonferroni_alpha: OpenUnitFloat
     significant_at_alpha: bool
     significant_after_bonferroni: bool
     small_n: bool
     insufficient_data: bool
-    insufficient_reason: InsufficientReason | None
+    insufficient_reason: PairedInsufficientReason | None
 
 
 @dataclass(frozen=True)
@@ -134,11 +156,11 @@ class ModelComparison:
     family therefore stays at two.
     """
 
-    model_a: str
-    model_b: str
-    alpha: float
-    bonferroni_alpha: float
-    comparison_family_size: int
+    model_a: ModelName
+    model_b: ModelName
+    alpha: OpenUnitFloat
+    bonferroni_alpha: OpenUnitFloat
+    comparison_family_size: PositiveInt
     attributed_commits: CommitOverlap
     ci_commits: CommitOverlap
     ci_pass_rate: ProportionComparison
@@ -150,26 +172,54 @@ class ModelComparison:
 class MedianDifference:
     """Fixed-seed bootstrap interval for ``median(b) - median(a)``."""
 
-    n_a: int
-    n_b: int
+    n_a: NonNegativeInt
+    n_b: NonNegativeInt
     median_a: float | None
     median_b: float | None
     difference: float | None
     ci_low: float | None
     ci_high: float | None
-    confidence: float
+    confidence: OpenUnitFloat
     bootstrap_iterations: int
     seed: int
     small_n: bool
     insufficient_data: bool
-    insufficient_reason: InsufficientReason | None = None
+    insufficient_reason: BootstrapInsufficientReason | None = None
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_open_unit(value: object, name: str) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value < 1
+    ):
+        raise ValueError(f"{name} must be between 0 and 1")
+
+
+def _validate_positive_int(value: object, name: str, *, minimum: int = 1) -> None:
+    if not _is_int(value) or value < minimum:
+        if minimum == 1:
+            raise ValueError(f"{name} must be positive")
+        raise ValueError(f"{name} must be at least {minimum}")
 
 
 def cohens_h(proportion_a: float, proportion_b: float) -> float:
     """Cohen's h standardized effect size for two proportions."""
-    if not 0 <= proportion_a <= 1:
+    if (
+        isinstance(proportion_a, bool)
+        or not isinstance(proportion_a, (int, float))
+        or not 0 <= proportion_a <= 1
+    ):
         raise ValueError("proportion_a must be between 0 and 1")
-    if not 0 <= proportion_b <= 1:
+    if (
+        isinstance(proportion_b, bool)
+        or not isinstance(proportion_b, (int, float))
+        or not 0 <= proportion_b <= 1
+    ):
         raise ValueError("proportion_b must be between 0 and 1")
     return 2 * math.asin(math.sqrt(proportion_a)) - 2 * math.asin(
         math.sqrt(proportion_b)
@@ -187,14 +237,19 @@ def two_proportion_z_test(
     comparison_family_size: int = 1,
     small_n_threshold: int = SMALL_N_THRESHOLD,
 ) -> ProportionComparison:
-    """Run a two-proportion z-test with pooled SE for p and unpooled SE for CI."""
-    if not 0 < alpha < 1:
-        raise ValueError("alpha must be between 0 and 1")
-    if not 0 < confidence < 1:
-        raise ValueError("confidence must be between 0 and 1")
-    if comparison_family_size <= 0:
-        raise ValueError("comparison_family_size must be positive")
-    if not 0 <= successes_a <= n_a or not 0 <= successes_b <= n_b:
+    """Run a two-proportion z-test with pooled SE for p and clipped unpooled Wald CI."""
+    _validate_open_unit(alpha, "alpha")
+    _validate_open_unit(confidence, "confidence")
+    _validate_positive_int(comparison_family_size, "comparison_family_size")
+    _validate_positive_int(small_n_threshold, "small_n_threshold")
+    if (
+        not _is_int(successes_a)
+        or not _is_int(n_a)
+        or not _is_int(successes_b)
+        or not _is_int(n_b)
+        or not 0 <= successes_a <= n_a
+        or not 0 <= successes_b <= n_b
+    ):
         raise ValueError("successes must be between 0 and the sample size")
     bonferroni_alpha = alpha / comparison_family_size
 
@@ -229,14 +284,14 @@ def two_proportion_z_test(
     p_value = math.erfc(abs(z_stat) / math.sqrt(2)) if z_stat is not None else None
 
     se_unpooled = math.sqrt(p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b)
-    z_crit = _STANDARD_NORMAL.inv_cdf(1 - (1 - confidence) / 2)
+    z_crit = -_STANDARD_NORMAL.inv_cdf((1 - confidence) / 2)
     return ProportionComparison(
         proportion_a=p_a,
         proportion_b=p_b,
         difference=difference,
         cohens_h=cohens_h(p_a, p_b),
-        ci_low=difference - z_crit * se_unpooled if se_unpooled else None,
-        ci_high=difference + z_crit * se_unpooled if se_unpooled else None,
+        ci_low=max(-1.0, difference - z_crit * se_unpooled) if se_unpooled else None,
+        ci_high=min(1.0, difference + z_crit * se_unpooled) if se_unpooled else None,
         z_stat=z_stat,
         p_value=p_value,
         alpha=alpha,
@@ -271,10 +326,15 @@ def paired_commit_comparison(
     observation per commit is the only accepted input, so repeated calls cannot
     add pairs.
     """
-    if not 0 < alpha < 1:
-        raise ValueError("alpha must be between 0 and 1")
-    if comparison_family_size <= 0:
-        raise ValueError("comparison_family_size must be positive")
+    _validate_open_unit(alpha, "alpha")
+    _validate_positive_int(comparison_family_size, "comparison_family_size")
+    _validate_positive_int(small_n_threshold, "small_n_threshold")
+    for mapping in (observations_a, observations_b):
+        for key, verdict in mapping.items():
+            if not isinstance(key, CommitKey):
+                raise ValueError("observations must be keyed by CommitKey")
+            if type(verdict) is not bool:
+                raise ValueError("observation verdicts must be bool")
     bonferroni_alpha = alpha / comparison_family_size
     matched = observations_a.keys() & observations_b.keys()
     n = len(matched)
@@ -282,7 +342,7 @@ def paired_commit_comparison(
     a_only = sum(observations_a[key] and not observations_b[key] for key in matched)
     b_only = sum(observations_b[key] and not observations_a[key] for key in matched)
 
-    reason = None
+    reason: PairedInsufficientReason | None = None
     p_value = None
     if not n:
         reason = InsufficientReason.NO_SHARED_COMMITS
@@ -314,6 +374,8 @@ def paired_commit_comparison(
 
 
 def _exact_mcnemar_p(b: int, c: int) -> float:
+    if b == c:
+        return 1.0
     discordant = b + c
     # Exact integers: 2**discordant overflows a float at large counts.
     term = tail = 1
@@ -334,7 +396,7 @@ def _commit_overlap(
 
 
 def _decline(
-    comparison: ProportionComparison, reason: InsufficientReason | None
+    comparison: ProportionComparison, reason: ProportionInsufficientReason | None
 ) -> ProportionComparison:
     """Withhold inference and keep the measured population."""
     if reason is None or comparison.insufficient_reason is InsufficientReason.NO_TRIALS:
@@ -357,7 +419,7 @@ def _attribution_dependence(
     evidence_a: ModelCommitEvidence,
     evidence_b: ModelCommitEvidence,
     overlap: CommitOverlap,
-) -> InsufficientReason | None:
+) -> ProportionInsufficientReason | None:
     """Name the first commit relationship that makes calls dependent."""
     if evidence_a.unresolved_call_ids or evidence_b.unresolved_call_ids:
         return InsufficientReason.COMMIT_IDENTITY_UNRESOLVED
@@ -418,6 +480,9 @@ def compare_models(
     comparison_family_size: int = COMPARE_TEST_FAMILY_SIZE,
 ) -> ModelComparison:
     """Compare two model report rows on CI pass rate and Attribution rate."""
+    _validate_open_unit(alpha, "alpha")
+    _validate_open_unit(confidence, "confidence")
+    _validate_positive_int(comparison_family_size, "comparison_family_size")
     model_a, model_b = comparison_model_names(report_a.model, report_b.model)
     evidence_a.validate_for(report_a)
     evidence_b.validate_for(report_b)
@@ -478,10 +543,9 @@ def bootstrap_median_difference(
     seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> MedianDifference:
     """Estimate ``median(b) - median(a)`` with a fixed-seed bootstrap interval."""
-    if not 0 < confidence < 1:
-        raise ValueError("confidence must be between 0 and 1")
-    if bootstrap_iterations < 2:
-        raise ValueError("bootstrap_iterations must be at least 2")
+    _validate_open_unit(confidence, "confidence")
+    _validate_positive_int(small_n_threshold, "small_n_threshold")
+    _validate_positive_int(bootstrap_iterations, "bootstrap_iterations", minimum=2)
     a = sorted(float(value) for value in values_a)
     b = sorted(float(value) for value in values_b)
     if not all(math.isfinite(value) for value in (*a, *b)):
