@@ -104,7 +104,7 @@ def _attributed_completion(
     decisions: list[DeveloperDecision] = (),
     retention: float | None = None,
     ci_outcomes: list[CIOutcome] = (),
-    attribution_source: AttributionSource = AttributionSource.GIT_NOTES,
+    attribution_source: AttributionSource = AttributionSource.SESSION_COMMIT_OBSERVATION,
     similarity_score: float = 1.0,
 ) -> AttributedCompletion:
     return AttributedCompletion(
@@ -466,7 +466,7 @@ def test_jaccard_attribution_discounts_by_similarity_score() -> None:
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
         decisions=[_decision(accepted=True, explicit=True)],
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         similarity_score=0.5,
     )
     assert resolve_confidence(t, policy) == pytest.approx(
@@ -478,7 +478,7 @@ def test_notes_attribution_is_never_discounted_by_similarity_score() -> None:
     policy = LabelConfidencePolicy()
     t = _attributed_completion(
         decisions=[_decision(accepted=True, explicit=True)],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         similarity_score=0.1,  # deliberately low; NOTES ignores it
     )
     assert resolve_confidence(t, policy) == pytest.approx(
@@ -540,13 +540,13 @@ def test_no_signal_breakdown_is_none_same_as_resolve_confidence() -> None:
         ),
         lambda: _attributed_completion(
             decisions=[_decision(accepted=True, explicit=True)],
-            attribution_source=AttributionSource.JACCARD,
+            attribution_source=AttributionSource.TOKEN_SIMILARITY,
             similarity_score=0.5,
         ),
         lambda: _attributed_completion(
             decisions=[_decision(accepted=True, explicit=True)],
             ci_outcomes=[_ci(CIResult.PASSED)],
-            attribution_source=AttributionSource.JACCARD,
+            attribution_source=AttributionSource.TOKEN_SIMILARITY,
             similarity_score=0.4,
         ),
     ],
@@ -577,7 +577,7 @@ def test_breakdown_reports_the_ladder_branch_taken() -> None:
     t = _attributed_completion(
         decisions=[_decision(accepted=True, explicit=False)],
         ci_outcomes=[_ci(CIResult.FAILED)],
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         similarity_score=0.5,
     )
     breakdown = resolve_confidence_breakdown(t, policy)
@@ -593,7 +593,7 @@ def test_breakdown_reports_the_ladder_branch_taken() -> None:
 def test_breakdown_similarity_discount_is_neutral_for_notes() -> None:
     t = _attributed_completion(
         decisions=[_decision(accepted=True, explicit=True)],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         similarity_score=0.1,
     )
     breakdown = resolve_confidence_breakdown(t)

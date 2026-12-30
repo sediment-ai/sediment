@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Notes/jaccard precision-recall against the sim ground-truth manifest.
+"""Notes/token_similarity precision-recall against the sim ground-truth manifest.
 
 Runs the scenarios (``scenarios.py``) into a workdir, derives
 attributions over the resulting facts and mirrors, and scores the derivation
-against the manifest's labeled rows — notes and jaccard separately at the
-default 0.7 threshold, plus a jaccard threshold sweep. Exits nonzero when a
+against the manifest's labeled rows — notes and token_similarity separately at the
+default 0.7 threshold, plus a token_similarity threshold sweep. Exits nonzero when a
 default-threshold metric drops below its pinned floor.
 
 Two scoring axes, matching the manifest's two labels:
 
 - Behavior axis (default policy vs ``expected_attribution``): the pipeline
   regression pin. The manifest records what the pipeline is EXPECTED to do —
-  including attributing the retyped-after-reject bait via jaccard — so the
+  including attributing the retyped-after-reject bait via token_similarity — so the
   honest value here is 1.0/1.0 and any deviation is a behavior change worth
   a red build (a tokenizer tweak that flips the 30% gradient row, say).
-- Ground-truth axis (``true_link``): how well jaccard finds REAL links on
+- Ground-truth axis (``true_link``): how well token_similarity finds REAL links on
   unstamped commits, scored at the default threshold and swept across
   thresholds. The bait is a false positive at EVERY threshold and the
   hand-edit gradient rows are true links the 0.7 threshold misses — so this
@@ -67,7 +67,7 @@ scenarios = _load_sibling("scenarios")
 # Pinned floors — honest run minus a margin of about one manifest row.
 # Update deliberately, together with the manifest, never to green a red run.
 # Honest values over the full Groups 1-6 catalog: behavior axis notes
-# 1.0/1.0 (6 rows) and jaccard 1.0/1.0 (16 rows — the bait's jaccard match
+# 1.0/1.0 (6 rows) and token_similarity 1.0/1.0 (16 rows — the bait's token_similarity match
 # is EXPECTED behavior); ground-truth axis at 0.7: P=0.9375 (tp=15, fp=1 —
 # the bait, a designed FP at every threshold), R=0.8824 (fn=2: the 30%/60%
 # hand-edit rows sit below the 0.7 threshold by design). The margins are
@@ -76,12 +76,12 @@ scenarios = _load_sibling("scenarios")
 # surfaces the rlvr buggy-vs-fix weak matches — visible in the table, not
 # floor-gated: the default-threshold floors are the contract.)
 FLOORS = {
-    ("git_notes", "precision"): 0.99,
-    ("git_notes", "recall"): 0.99,
-    ("jaccard", "precision"): 0.99,
-    ("jaccard", "recall"): 0.99,
-    ("jaccard_truth", "precision"): 0.90,
-    ("jaccard_truth", "recall"): 0.85,
+    ("session_commit_observation", "precision"): 0.99,
+    ("session_commit_observation", "recall"): 0.99,
+    ("token_similarity", "precision"): 0.99,
+    ("token_similarity", "recall"): 0.99,
+    ("token_similarity_truth", "precision"): 0.90,
+    ("token_similarity_truth", "recall"): 0.85,
 }
 SWEEP_THRESHOLDS = tuple(round(0.1 * i, 1) for i in range(1, 10))
 
@@ -122,7 +122,7 @@ def _score(predicted: set[_Key], expected: set[_Key]) -> Metrics:
 
 def compute_report(run) -> dict[str, Any]:
     """Score one scenario run: per-source metrics at the default policy plus
-    the jaccard sweep. ``run`` is a ``scenarios.SimRun`` (duck-typed)."""
+    the token_similarity sweep. ``run`` is a ``scenarios.SimRun`` (duck-typed)."""
     mirrors = MirrorManager(run.mirror_path)
     engine = create_postgres_engine(run.database_url)
     try:
@@ -137,16 +137,17 @@ def compute_report(run) -> dict[str, Any]:
                     if row["expected_attribution"] == source
                 },
             )
-            for source in ("git_notes", "jaccard")
+            for source in ("session_commit_observation", "token_similarity")
         }
 
-        # Sweep axis: jaccard predictions vs TRUE links on unstamped commits
-        # (notes-stamped rows are never jaccard's to find — the note
-        # supersedes before jaccard is consulted).
+        # Sweep axis: token_similarity predictions vs TRUE links on unstamped commits
+        # (notes-stamped rows are never token_similarity's to find — the note
+        # supersedes before token_similarity is consulted).
         sweep_truth = {
             _row_key(row)
             for row in run.rows
-            if row["true_link"] and row["expected_attribution"] != "git_notes"
+            if row["true_link"]
+            and row["expected_attribution"] != "session_commit_observation"
         }
         sweep = {}
         for threshold in SWEEP_THRESHOLDS:
@@ -155,27 +156,29 @@ def compute_report(run) -> dict[str, Any]:
             # the same attributions twice is pure cost.
             attributions = (
                 default
-                if threshold == AttributionPolicy().jaccard.min_similarity
+                if threshold == AttributionPolicy().token_similarity.min_similarity
                 else derive_attributions(
                     store,
                     mirrors,
                     scenarios.ORG,
                     AttributionPolicy(
-                        jaccard=SimilarityPolicy(
+                        token_similarity=SimilarityPolicy(
                             min_similarity=threshold,
                             lookback_window_minutes=(
-                                AttributionPolicy().jaccard.lookback_window_minutes
+                                AttributionPolicy().token_similarity.lookback_window_minutes
                             ),
                         )
                     ),
                 )
             )
-            sweep[threshold] = _score(_predicted(attributions, "jaccard"), sweep_truth)
+            sweep[threshold] = _score(
+                _predicted(attributions, "token_similarity"), sweep_truth
+            )
     finally:
         engine.dispose()
 
     # The ground-truth axis at the default threshold IS the sweep's 0.7 point.
-    gated = {**by_source, "jaccard_truth": sweep[0.7]}
+    gated = {**by_source, "token_similarity_truth": sweep[0.7]}
     failures = [
         (source, metric, floor, getattr(gated[source], metric))
         for (source, metric), floor in FLOORS.items()
@@ -191,7 +194,9 @@ def print_report(report: dict[str, Any]) -> None:
             f"  {source:<8} precision={m.precision:.4f} recall={m.recall:.4f} "
             f"(tp={m.tp} fp={m.fp} fn={m.fn})"
         )
-    print("ground-truth axis — jaccard sweep vs true_link (unstamped commits):")
+    print(
+        "ground-truth axis — token_similarity sweep vs true_link (unstamped commits):"
+    )
     for threshold, m in sorted(report["sweep"].items()):
         print(
             f"  t={threshold:.1f}  precision={m.precision:.4f} "

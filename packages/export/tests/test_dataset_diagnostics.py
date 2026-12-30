@@ -259,7 +259,7 @@ def test_dpo_diagnostics_use_recipe_owner_and_preserve_historical_strata():
         metadata=replace(
             historical.metadata,
             recipe_version=DPO_RECIPE_VERSION,
-            schema_id="https://sediment.so/schemas/training-rows/dpo-pair/v4.json",
+            schema_id="https://sediment.so/schemas/training-rows/dpo-pair/v5.json",
             schema_version=4,
         ),
     )

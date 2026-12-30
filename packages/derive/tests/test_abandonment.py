@@ -118,7 +118,7 @@ def _attribution(session_id: str, inference_call_id: str) -> Attribution:
         inference_call_id=inference_call_id,
         session_id=session_id,
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
     )
 

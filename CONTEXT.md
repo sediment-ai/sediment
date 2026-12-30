@@ -164,10 +164,11 @@ An internal boundary where callers can substitute an implementation. _Avoid:_ "h
 A qualified runner, such as the Agent harness or simulation harness. _Avoid:_ bare "harness", and "the sediment harness" for the agent docs layer — say "agent docs layer".
 
 ### Attribution
-A derived association between an Inference call and a commit. _Avoid:_ "correlation", "match record", "link", `score`, "Tier 0"/"Tier 1".
+An inferred association between an Inference call and a changed file in a repository-qualified commit. _Avoid:_ "correlation", "match record", "link", `score`, "Tier 0"/"Tier 1".
 
 ### Attribution source (`attribution_source`)
-The wire value `git_notes` denotes captured Session-to-commit observations. `jaccard` denotes token overlap. _Avoid:_ `notes`, "tier", "match type".
+`session_commit_observation` narrows candidates to observed Sessions. `token_similarity` uses the fallback window. Both infer the call-to-file edge. Keep the scorer version in `inference_method` and the supporting Fact IDs in `session_commit_observation_ids`.
+Agent-plausible commits require eligible call activity from a Session tied to the organization and repository lifetime within the reporting window.
 
 ### Merge retention (`MergeRetention`)
 A diagnostic measure of attributed additions that survive at final head and merge. _Avoid:_ "correctness score"; using it as training eligibility.

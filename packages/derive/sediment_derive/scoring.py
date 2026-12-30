@@ -17,7 +17,8 @@ from .similarity import jaccard_tokens
 class Scorer(Protocol):
     """Scores pre-tokenized completion text against pre-tokenized diff text."""
 
-    version: str
+    @property
+    def version(self) -> str: ...
 
     def score(self, completion_tokens: set[str], diff_tokens: set[str]) -> float:
         """Return a 0.0-1.0 similarity score for two token sets."""

@@ -57,11 +57,15 @@ Skips and exclusions cover the evaluated Sessions and their dependencies.
 ### Set Derivation policy
 
 `sediment derive` already reserves about 10% of Sessions for evaluation.
-To change the fraction or disable the split (`0`), save a private
+To select Python and TypeScript files and disable the split, save a private
 `derivation-policy.toml` and pass `--policy ./derivation-policy.toml`.
 
 ```toml
-schema_version = 1
+schema_version = 2
+
+[attribution]
+extensions = [".py", ".ts"]
+exclude_patterns = ["vendor/", ".min.js"]
 
 [split]
 eval_fraction = 0.0
@@ -81,7 +85,7 @@ and exclusions before comparing rows.
 3. Inspect representative Attributed completions and Rollouts privately.
    Treat separate Segments as breaks in continuity.
 
-Use bundle v11. Rebuild older bundles from Facts. Attributed completions
+Use bundle v12. Rebuild older bundles from Facts. Attributed completions
 and Rollouts carry `disputed_ci_outcome_ids`. A surviving receipt listed
 there shares a workflow with a disputed run. Keep the marker on replay so
 that the commit cannot supply a verified training label.
@@ -142,8 +146,8 @@ evaluates up to three candidate pairs per bucket, including declines.
 
 ### Migrate retained DPO exports
 
-Consumer profiles v2 require recipe v2 and canonical DPO schema v4.
-Re-export recipe v1 or schema v3 rows from source evidence.
+Consumer profiles v2 require recipe v2 and canonical DPO schema v5.
+Re-export older rows from source evidence.
 Keep originals for audit.
 
 ## Recovery

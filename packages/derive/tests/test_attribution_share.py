@@ -138,12 +138,14 @@ def test_grain_is_commit_not_file_notes_only_full_share(
     assert row.org_id == ORG
     assert row.repo == REPO
     assert row.agent_plausible_commits == 1
-    assert row.git_notes_attributed == 1
-    assert row.jaccard_attributed == 0
+    assert row.session_commit_observation_attributed == 1
+    assert row.token_similarity_attributed == 0
     assert row.unattributed == 0
-    assert row.git_notes_share == 1.0
-    assert row.git_notes_share_ci == wilson_score_interval(1, 1)
-    assert row.provenance == Provenance(policy_version="2", quarantine_revision=0)
+    assert row.session_commit_observation_share == 1.0
+    assert row.session_commit_observation_share_ci == wilson_score_interval(1, 1)
+    assert row.provenance.policy_version == "3"
+    assert row.provenance.quarantine_revision == 0
+    assert len(row.provenance.policy_digest) == 64
 
     assert derive_attribution_share(store, mirrors, ORG) == result
 
@@ -175,43 +177,46 @@ def test_supplied_note_snapshot_controls_attribution_and_plausibility(
 
     assert len(result) == 1
     assert result[0].agent_plausible_commits == 1
-    assert result[0].git_notes_attributed == 1
+    assert result[0].session_commit_observation_attributed == 1
 
 
-def test_unnoted_jaccard_match_classified_jaccard(
-    tmp_path: Path, postgres_store
-) -> None:
+def test_unrelated_sessions_and_reused_slug_cannot_admit_commit(
+    tmp_path, postgres_store
+):
     work = make_work_repo(tmp_path)
-    (work / "math_utils.py").write_text(MATH)
-    head = commit_all(work, "add math")  # no note
+    (work / "code.py").write_text(MATH)
+    head = commit_all(work, "add math")
     store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
-    store.store_inference_call(
-        _inference_call(
-            "sess-1", MATH, observed_at=push.captured_at - timedelta(minutes=5)
+    at = push.captured_at - timedelta(minutes=5)
+    store.store_inference_call(_inference_call("other", MATH, observed_at=at))
+    _observe(store, push.model_copy(update={"repository_id": "202"}), head, "other")
+    assert derive_attribution_share(store, mirrors, ORG) == []
+    store.store_inference_call(_inference_call("same", MATH, observed_at=at))
+    _observe(store, push, head, "same")
+    end = push.captured_at + timedelta(minutes=1)
+    assert (
+        derive_attribution_share(
+            store, mirrors, ORG, window=(at + timedelta(seconds=1), end)
         )
+        == []
     )
-
-    result = derive_attribution_share(store, mirrors, ORG)
-    assert len(result) == 1
-    row = result[0]
+    [row] = derive_attribution_share(
+        store, mirrors, ORG, window=(at, end), candidate_limit=1
+    )
+    assert row.repository_identity == IDENTITY
     assert row.agent_plausible_commits == 1
-    assert row.jaccard_attributed == 1
-    assert row.git_notes_attributed == 0
-    assert row.unattributed == 0
+    assert row.window_start == at and row.window_end == end
 
 
 def test_agent_plausible_commit_without_any_match_is_unattributed(
     tmp_path: Path,
     postgres_store,
 ) -> None:
-    # The commit is agent-plausible (a completion falls inside the org-wide
-    # window) but nothing attributes on any file -- the literal outage
-    # signature derive_attributions itself never surfaces (it emits rows only
-    # for matches).
     work = make_work_repo(tmp_path)
     (work / "math_utils.py").write_text(MATH)
-    head = commit_all(work, "add math")  # no note
+    head = commit_all(work, "add math")
     store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, None, head)
+    _observe(store, push, head, "sess-unrelated")
     store.store_inference_call(
         _inference_call(
             "sess-unrelated",
@@ -224,10 +229,10 @@ def test_agent_plausible_commit_without_any_match_is_unattributed(
     assert len(result) == 1
     row = result[0]
     assert row.agent_plausible_commits == 1
-    assert row.git_notes_attributed == 0
-    assert row.jaccard_attributed == 0
+    assert row.session_commit_observation_attributed == 0
+    assert row.token_similarity_attributed == 0
     assert row.unattributed == 1
-    assert row.git_notes_share == 0.0
+    assert row.session_commit_observation_share == 0.0
 
 
 def test_zero_agent_activity_repo_excluded_entirely(
@@ -265,11 +270,13 @@ def test_determinism_shuffled_insertion_order(
     second = _inference_call(
         "sess-2", UNRELATED_PROSE, observed_at=captured
     ).model_copy(update={"inference_call_id": "zzz-second"})
+    _observe(store_a, push, head, "sess-1")
     store_a.store_inference_call(first)
     store_a.store_inference_call(second)
 
     _, store_b = postgres_store_factory()
     store_b.store_push(push)
+    _observe(store_b, push, head, "sess-1")
     store_b.store_inference_call(second)
     store_b.store_inference_call(first)
 
@@ -278,7 +285,7 @@ def test_determinism_shuffled_insertion_order(
     assert result_a == result_b
 
 
-def test_read_attribution_candidates_called_once_across_repos(
+def test_report_share_candidates_called_once_across_repos(
     tmp_path: Path, postgres_store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # derive_attribution_share builds the candidate set once
@@ -309,6 +316,7 @@ def test_read_attribution_candidates_called_once_across_repos(
         )
         mirrors.ensure(push)
         store.store_push(push)
+        _observe(store, push, head, f"sess-{name}")
         store.store_inference_call(
             _inference_call(
                 f"sess-{name}",
@@ -321,14 +329,14 @@ def test_read_attribution_candidates_called_once_across_repos(
     # The public Derivation reads every repository inside one shared snapshot.
     from sediment_core.store import _FactSnapshot
 
-    original = _FactSnapshot.read_attribution_candidates
+    original = _FactSnapshot.report_share_candidates
 
     def counting(*args: object, **kwargs: object) -> list[object]:
         nonlocal calls
         calls += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(_FactSnapshot, "read_attribution_candidates", counting)
+    monkeypatch.setattr(_FactSnapshot, "report_share_candidates", counting)
 
     result = derive_attribution_share(store, mirrors, ORG)
 
@@ -383,6 +391,7 @@ def test_window_days_excludes_pushes_outside_the_report_window(
     store = postgres_store
     store.store_push(old_push)
     store.store_push(new_push)
+    _observe(store, new_push, new_head, "sess-new")
     store.store_inference_call(
         _inference_call(
             "sess-old", MATH, observed_at=old_push.captured_at - timedelta(minutes=5)
@@ -401,16 +410,16 @@ def test_window_days_excludes_pushes_outside_the_report_window(
     assert row.window_end == new_push.captured_at
     assert row.window_start == new_push.captured_at - timedelta(days=1)
     assert row.agent_plausible_commits == 1
-    assert row.jaccard_attributed == 1
+    assert row.session_commit_observation_attributed == 1
 
 
 def _row(
     *,
     agent_plausible_commits: int,
-    git_notes_attributed: int,
-    jaccard_attributed: int,
-    git_notes_share: float,
-    git_notes_share_ci: tuple[float, float],
+    session_commit_observation_attributed: int,
+    token_similarity_attributed: int,
+    session_commit_observation_share: float,
+    session_commit_observation_share_ci: tuple[float, float],
     repo: str = REPO,
     repository_identity: RepositoryIdentity | None = None,
 ) -> RepoAttributionShare:
@@ -435,13 +444,13 @@ def _row(
         window_start=now - timedelta(days=7),
         window_end=now,
         agent_plausible_commits=agent_plausible_commits,
-        git_notes_attributed=git_notes_attributed,
-        jaccard_attributed=jaccard_attributed,
+        session_commit_observation_attributed=session_commit_observation_attributed,
+        token_similarity_attributed=token_similarity_attributed,
         unattributed=agent_plausible_commits
-        - git_notes_attributed
-        - jaccard_attributed,
-        git_notes_share=git_notes_share,
-        git_notes_share_ci=git_notes_share_ci,
+        - session_commit_observation_attributed
+        - token_similarity_attributed,
+        session_commit_observation_share=session_commit_observation_share,
+        session_commit_observation_share_ci=session_commit_observation_share_ci,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
     )
 
@@ -450,19 +459,19 @@ def test_notes_only_repo_full_share_both_windows_no_alert() -> None:
     current = [
         _row(
             agent_plausible_commits=5,
-            git_notes_attributed=5,
-            jaccard_attributed=0,
-            git_notes_share=1.0,
-            git_notes_share_ci=(0.6, 1.0),
+            session_commit_observation_attributed=5,
+            token_similarity_attributed=0,
+            session_commit_observation_share=1.0,
+            session_commit_observation_share_ci=(0.6, 1.0),
         )
     ]
     baseline = [
         _row(
             agent_plausible_commits=5,
-            git_notes_attributed=5,
-            jaccard_attributed=0,
-            git_notes_share=1.0,
-            git_notes_share_ci=(0.6, 1.0),
+            session_commit_observation_attributed=5,
+            token_similarity_attributed=0,
+            session_commit_observation_share=1.0,
+            session_commit_observation_share_ci=(0.6, 1.0),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
@@ -476,10 +485,10 @@ def test_zero_share_nonzero_activity_fires_without_sample_gate() -> None:
     current = [
         _row(
             agent_plausible_commits=1,
-            git_notes_attributed=0,
-            jaccard_attributed=0,
-            git_notes_share=0.0,
-            git_notes_share_ci=(0.0, 0.0),
+            session_commit_observation_attributed=0,
+            token_similarity_attributed=0,
+            session_commit_observation_share=0.0,
+            session_commit_observation_share_ci=(0.0, 0.0),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=10_000)
@@ -491,15 +500,15 @@ def test_zero_share_nonzero_activity_fires_without_sample_gate() -> None:
 
 
 def test_zero_notes_share_with_jaccard_activity_fires_without_sample_gate() -> None:
-    # The client-side stamper can stop while jaccard keeps attributing commits.
+    # The client-side stamper can stop while token_similarity keeps attributing commits.
     # This notes-dark state must alert without a baseline or sample-size gate.
     current = [
         _row(
             agent_plausible_commits=1,
-            git_notes_attributed=0,
-            jaccard_attributed=1,
-            git_notes_share=0.0,
-            git_notes_share_ci=(0.0, 0.0),
+            session_commit_observation_attributed=0,
+            token_similarity_attributed=1,
+            session_commit_observation_share=0.0,
+            session_commit_observation_share_ci=(0.0, 0.0),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=10_000)
@@ -515,19 +524,19 @@ def test_sustained_decline_gated_by_overlapping_wilson_ci() -> None:
     current = [
         _row(
             agent_plausible_commits=3,
-            git_notes_attributed=1,
-            jaccard_attributed=2,
-            git_notes_share=0.333,
-            git_notes_share_ci=(0.06, 0.79),
+            session_commit_observation_attributed=1,
+            token_similarity_attributed=2,
+            session_commit_observation_share=0.333,
+            session_commit_observation_share_ci=(0.06, 0.79),
         )
     ]
     baseline = [
         _row(
             agent_plausible_commits=3,
-            git_notes_attributed=2,
-            jaccard_attributed=1,
-            git_notes_share=0.667,
-            git_notes_share_ci=(0.21, 0.94),
+            session_commit_observation_attributed=2,
+            token_similarity_attributed=1,
+            session_commit_observation_share=0.667,
+            session_commit_observation_share_ci=(0.21, 0.94),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
@@ -539,19 +548,19 @@ def test_sustained_decline_fires_once_ci_gap_opens() -> None:
     current = [
         _row(
             agent_plausible_commits=10,
-            git_notes_attributed=1,
-            jaccard_attributed=9,
-            git_notes_share=0.1,
-            git_notes_share_ci=(0.02, 0.4),
+            session_commit_observation_attributed=1,
+            token_similarity_attributed=9,
+            session_commit_observation_share=0.1,
+            session_commit_observation_share_ci=(0.02, 0.4),
         )
     ]
     baseline = [
         _row(
             agent_plausible_commits=10,
-            git_notes_attributed=9,
-            jaccard_attributed=1,
-            git_notes_share=0.9,
-            git_notes_share_ci=(0.6, 0.98),
+            session_commit_observation_attributed=9,
+            token_similarity_attributed=1,
+            session_commit_observation_share=0.9,
+            session_commit_observation_share_ci=(0.6, 0.98),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
@@ -569,19 +578,19 @@ def test_sustained_decline_gated_by_min_cases_despite_ci_gap() -> None:
     current = [
         _row(
             agent_plausible_commits=10,
-            git_notes_attributed=1,
-            jaccard_attributed=9,
-            git_notes_share=0.1,
-            git_notes_share_ci=(0.02, 0.4),
+            session_commit_observation_attributed=1,
+            token_similarity_attributed=9,
+            session_commit_observation_share=0.1,
+            session_commit_observation_share_ci=(0.02, 0.4),
         )
     ]
     baseline = [
         _row(
             agent_plausible_commits=10,
-            git_notes_attributed=9,
-            jaccard_attributed=1,
-            git_notes_share=0.9,
-            git_notes_share_ci=(0.6, 0.98),
+            session_commit_observation_attributed=9,
+            token_similarity_attributed=1,
+            session_commit_observation_share=0.9,
+            session_commit_observation_share_ci=(0.6, 0.98),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=11)
@@ -593,10 +602,10 @@ def test_no_baseline_row_skips_decline_check() -> None:
     current = [
         _row(
             agent_plausible_commits=4,
-            git_notes_attributed=1,
-            jaccard_attributed=3,
-            git_notes_share=0.25,
-            git_notes_share_ci=(0.05, 0.7),
+            session_commit_observation_attributed=1,
+            token_similarity_attributed=3,
+            session_commit_observation_share=0.25,
+            session_commit_observation_share_ci=(0.05, 0.7),
         )
     ]
     policy = AttributionSharePolicy(min_cases_for_decline_verdict=1)
@@ -613,11 +622,10 @@ def test_zero_activity_repo_never_reaches_alert_check() -> None:
 
 
 @pytest.mark.parametrize("with_notes", [True, False])
-def test_mirror_absent_explicit_boundary_enforces_limits_without_hydrating(
+def test_absent_mirror_excludes_unqualified_calls_before_limits(
     tmp_path: Path, postgres_store, monkeypatch: pytest.MonkeyPatch, with_notes: bool
 ) -> None:
     from sediment_core import store as store_module
-    from sediment_core.store import OperationalReportLimitExceeded
     from sediment_derive import attribution_share, read_repository_context
     from sediment_derive.attribution_share import derive_attribution_share_result
 
@@ -654,64 +662,19 @@ def test_mirror_absent_explicit_boundary_enforces_limits_without_hydrating(
     with postgres_store.read_snapshot() as snapshot:
         context = read_repository_context(snapshot, ORG, as_of=now)
 
-        # Over-limit population raises OperationalReportLimitExceeded.
-        with pytest.raises(OperationalReportLimitExceeded):
-            derive_attribution_share_result(
-                snapshot,
-                mirrors,
-                ORG,
-                pushes=[push],
-                candidate_limit=1,
-                note_session_ids_by_commit=note_map,
-                repository_context=context,
-                as_of=now,
-            )
-
-        # Exact-limit and under-limit populations succeed with mirror_absent skip.
-        for limit in (2, 3):
-            res = derive_attribution_share_result(
-                snapshot,
-                mirrors,
-                ORG,
-                pushes=[push],
-                candidate_limit=limit,
-                note_session_ids_by_commit=note_map,
-                repository_context=context,
-                as_of=now,
-            )
-            assert res.rows == []
-            assert res.skipped == {"mirror_absent": 1}
-
-        # Total projection byte budget raises OperationalReportLimitExceeded.
         monkeypatch.setattr(store_module, "INFERENCE_PROJECTION_BYTES_LIMIT", 10)
-        with pytest.raises(OperationalReportLimitExceeded):
-            derive_attribution_share_result(
-                snapshot,
-                mirrors,
-                ORG,
-                pushes=[push],
-                candidate_limit=10,
-                note_session_ids_by_commit=note_map,
-                repository_context=context,
-                as_of=now,
-            )
-
-        # Per-row byte budget raises OperationalReportLimitExceeded.
-        monkeypatch.setattr(
-            store_module, "INFERENCE_PROJECTION_BYTES_LIMIT", 10_000_000
+        result = derive_attribution_share_result(
+            snapshot,
+            mirrors,
+            ORG,
+            pushes=[push],
+            candidate_limit=1,
+            note_session_ids_by_commit=note_map,
+            repository_context=context,
+            as_of=now,
         )
-        monkeypatch.setattr(store_module, "INFERENCE_CALL_ROW_BYTES_LIMIT", 10)
-        with pytest.raises(OperationalReportLimitExceeded):
-            derive_attribution_share_result(
-                snapshot,
-                mirrors,
-                ORG,
-                pushes=[push],
-                candidate_limit=10,
-                note_session_ids_by_commit=note_map,
-                repository_context=context,
-                as_of=now,
-            )
+        assert result.rows == []
+        assert result.skipped == {"mirror_absent": 1}
 
 
 def test_mirror_absent_explicit_boundary_preserves_note_binding_skips(

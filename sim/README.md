@@ -16,7 +16,7 @@ generates the synthetic repo (simcorp-billing: near-duplicate modules, a
 renamed subtree, a vendored directory, five red→green executable pairs —
 same bytes, same SHAs, every run). Each scenario appends the expected
 outcome to a ground-truth manifest and asserts exact counts.
-`precision_report.py` scores notes/jaccard Attribution precision and
+`precision_report.py` scores notes/token_similarity Attribution precision and
 recall against that manifest and exits nonzero below the pinned floors.
 This suite runs in CI in a few minutes.
 

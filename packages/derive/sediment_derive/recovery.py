@@ -21,7 +21,7 @@ gate, split into kept (``<=`` cap) and dropped (``>`` cap). Oversized diffs
 are skipped and logged, never silently dropped.
 
 **Enrichment.** Each pair's ``failed_inference_call_ids`` are the inference calls
-``derive_attributions`` (notes or jaccard) attaches to the *failed* commit,
+``derive_attributions`` (notes or token_similarity) attaches to the *failed* commit,
 and its ``fixed_inference_call_ids`` the inference calls attached to the *fixed*
 commit — the prompt/response context around the mistake and around its fix,
 when any exists. Both come from the same org-wide attribution map, computed
@@ -111,7 +111,7 @@ class RecoveryPolicy:
     """The tunable recovery-pairing semantics. ``policy_version`` stamps
     every sample's provenance; bump it when tuning any knob so derived
     datasets stay distinguishable. ``attribution`` drives the completion-id
-    enrichment step (the same derivation `rollout.py` reuses for jaccard
+    enrichment step (the same derivation `rollout.py` reuses for token_similarity
     commit binding)."""
 
     max_recovery_diff_lines: int = DEFAULT_MAX_RECOVERY_DIFF_LINES

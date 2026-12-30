@@ -480,9 +480,13 @@ def test_share_candidate_windows_are_inclusive_and_disjoint(postgres_store):
     with postgres_store.read_snapshot() as snapshot:
         calls = snapshot.report_share_candidates(
             ORG,
-            [(START, START), (later, later)],
-            [(START - timedelta(days=2), START), (later, later)],
-            {"named"},
+            [
+                ("other", START, START),
+                ("other", later, later),
+                ("named", START - timedelta(days=2), START),
+                ("named", later, later),
+                ("late", START, START),
+            ],
             3,
             captured_through=later,
         )

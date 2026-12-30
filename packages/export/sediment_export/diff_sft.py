@@ -124,7 +124,7 @@ class DiffSFTMetadata:
     repository_identity: RepositoryIdentity
     attribution_sources: tuple[AttributionSource, ...] = ()
     schema_id: Literal[DIFF_SFT_SAMPLE_SCHEMA_ID] = DIFF_SFT_SAMPLE_SCHEMA_ID
-    schema_version: Literal[4] = DIFF_SFT_SAMPLE_SCHEMA_VERSION
+    schema_version: Literal[5] = DIFF_SFT_SAMPLE_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)

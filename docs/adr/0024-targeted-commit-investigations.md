@@ -34,8 +34,19 @@ snapshot. It selects the earliest eligible Push, ordered by capture time and
 Fact ID, whose capped commit list contains the target in each qualified
 repository. Ownership doesn't depend on whether that Push produces a match.
 SQL uses `C` collation for Fact IDs to match Python's tie-break in every locale.
-The commit cap, range fallbacks, similarity thresholds, and tie-breaking rules
-retain their meanings.
+Read coverage and ordered `push_commits` under the parent Push's tenant,
+`repository_pk`, Push ID, receipt cutoff and Quarantine visibility. Neither
+a reused slug nor an invisible parent supplies membership. A branch creation
+or force push admits only the head. A complete list below GitHub's 2,048
+entry ceiling can establish absence. At the ceiling, or for partial or
+unknown coverage, use the pinned local Mirror. Never fetch objects.
+
+Keep the newest commits up to the Policy cap. Ask Git for one extra result
+to detect truncation. Count `push_membership_unknown` when the range cannot
+be resolved because of the cap, missing history, a missing Mirror or the
+execution budget. A later receipt cannot claim a possibly earlier member.
+A proof that earlier heads strictly precede the target can exclude them.
+Keep known heads eligible even if other members remain unknown.
 
 The reader admits organization-wide candidates within that owner's Jaccard
 window. The longer Git-note window admits only Sessions named by eligible
@@ -77,7 +88,7 @@ explicit cap and refuses overflow instead of truncating proof.
 
 All reads share organization, inclusive historical bounds, Quarantine, and one
 read-only repeatable-read snapshot. This decision adds no stored state or schema
-migration and changes no Fact, policy, training recipe, or response shape.
+migration. [ADR 0009](0009-canonical-attribution-contract.md) defines the new Policy and wire vocabulary.
 
 ## Consequences
 
@@ -97,8 +108,7 @@ owner still takes precedence over a direct-head owner in the same batch.
 A miss can inspect the whole eligible Push population. Mixed or divergent
 batches retain per-Push Git work, so worst-case discovery remains linear in
 Push history. The batch changes neither captured membership nor policy caps.
-Push metadata doesn't record complete commit membership, so an exact head index
-cannot prove that an earlier Push omitted a capped non-head commit. Request
+A head lookup alone cannot exclude earlier incomplete ranges. Request
 deadlines and resource refusals remain necessary.
 
 Measurements must include the complete commit request, Python memory, repository

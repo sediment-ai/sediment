@@ -92,7 +92,7 @@ def _trajectory(*, reward=True, prefix=""):
         if reward
         else [],
         terminal_outcomes=outcomes,
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         split="train",
         provenance=Provenance(policy_version="4", quarantine_revision=0),
     )

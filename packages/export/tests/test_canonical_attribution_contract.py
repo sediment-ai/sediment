@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 
 import pytest
+from sediment_derive import AttributionPolicy
 import sediment_derive
 import sediment_export
 
@@ -46,26 +47,29 @@ def test_public_python_contract_exposes_only_attribution_vocabulary() -> None:
     assert importlib.util.find_spec("sediment_export.labeled_completions") is None
 
 
-def test_default_policy_serializes_as_canonical_schema_version_one() -> None:
+def test_default_policy_serializes_as_canonical_schema_version_two() -> None:
     policy = DerivationPolicy()
 
     assert policy.to_dict() == {
-        "schema_version": 1,
+        "schema_version": 2,
         "attribution": {
             "post_push_grace_period_minutes": 10,
+            "extensions": AttributionPolicy().extensions,
+            "exclude_patterns": AttributionPolicy().exclude_patterns,
+            "scorer_version": "jaccard-v1",
             "max_commits_per_push": 20,
-            "git_notes": {
+            "session_commit_observation": {
                 "min_similarity": 0.3,
                 "lookback_window_minutes": 10080,
             },
-            "jaccard": {
+            "token_similarity": {
                 "min_similarity": 0.7,
                 "lookback_window_minutes": 60,
             },
         },
         "split": {"eval_fraction": 0.1},
     }
-    assert policy.schema_version == 1
+    assert policy.schema_version == 2
     assert policy.eval_fraction == 0.1
 
 
@@ -73,17 +77,17 @@ def test_policy_loader_accepts_only_the_canonical_vocabulary(tmp_path) -> None:
     canonical = tmp_path / "canonical.toml"
     canonical.write_text(
         """\
-schema_version = 1
+schema_version = 2
 
 [attribution]
 post_push_grace_period_minutes = 10
 max_commits_per_push = 20
 
-[attribution.git_notes]
+[attribution.session_commit_observation]
 min_similarity = 0.3
 lookback_window_minutes = 10080
 
-[attribution.jaccard]
+[attribution.token_similarity]
 min_similarity = 0.7
 lookback_window_minutes = 60
 
@@ -102,14 +106,14 @@ eval_fraction = 0.1
     "text",
     [
         "[attribution]\nmax_commits_per_push = 20\n",
-        "schema_version = 2\n[attribution]\nmax_commits_per_push = 20\n",
-        "schema_version = 1\n[attribution]\nsimilarity_threshold = 0.7\n",
+        "schema_version = 3\n[attribution]\nmax_commits_per_push = 20\n",
+        "schema_version = 2\n[attribution]\nsimilarity_threshold = 0.7\n",
         (
-            "schema_version = 1\n"
+            "schema_version = 2\n"
             "[attribution]\nmax_commits_per_push = 20\n"
             "[attribution]\nsimilarity_threshold = 0.7\n"
         ),
-        "schema_version = 1\n[attribution]\nsurprise = true\n",
+        "schema_version = 2\n[attribution]\nsurprise = true\n",
     ],
 )
 def test_policy_loader_rejects_noncanonical_contracts(tmp_path, text: str) -> None:

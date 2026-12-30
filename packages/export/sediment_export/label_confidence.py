@@ -432,7 +432,7 @@ def resolve_confidence_breakdown(
     # JACCARD is a similarity guess; NOTES is a deterministic session
     # stamp and needs no discount.
     similarity_discount = 1.0
-    if attributed_completion.attribution_source == AttributionSource.JACCARD:
+    if attributed_completion.attribution_source == AttributionSource.TOKEN_SIMILARITY:
         similarity_discount = attributed_completion.similarity_score
 
     confidence = decision_factor * ci_factor * ci_reliability * similarity_discount

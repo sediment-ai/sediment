@@ -44,7 +44,11 @@ from sediment_core import (
     SessionCommitObservation,
     TextPart,
 )
-from sediment_derive import MirrorManager, derive_attribution_share
+from sediment_derive import (
+    MirrorManager,
+    derive_attribution_share,
+    read_repository_context,
+)
 from sediment_derive.attribution_share import (
     AttributionShareAlertKind,
     AttributionSharePolicy,
@@ -52,7 +56,6 @@ from sediment_derive.attribution_share import (
 )
 from sediment_derive.attribution_share import (
     attribution_share_baseline,
-    read_repository_context,
 )
 
 ORG = "acme-corp"
@@ -60,7 +63,7 @@ REPO = "acme-corp/backend-service"
 
 # Identical content for every fixture commit. A single matching completion in
 # a push's window attributes every file in that push (notes for the noted
-# commit, jaccard for the rest), so the share is set by the noted/unnoted
+# commit, token_similarity for the rest), so the share is set by the noted/unnoted
 # split, not by content shape.
 HELPERS = "def total(values):\n    return sum(values) if values else 0\n"
 
@@ -226,7 +229,7 @@ def test_sparse_push_gap_yields_no_baseline_and_no_decline(
             {
                 "n": 10,
                 "prefix": "burst",
-                "noted_indices": {0},  # 1 noted + 9 jaccard -> share 0.1
+                "noted_indices": {0},  # 1 noted + 9 token_similarity -> share 0.1
                 "note_session": "burst-sess",
                 "captured_at": burst_at,
             },
@@ -242,9 +245,9 @@ def test_sparse_push_gap_yields_no_baseline_and_no_decline(
     assert current_row.window_end == burst_at
     assert current_row.window_start == burst_at - timedelta(days=WINDOW_DAYS)
     assert current_row.agent_plausible_commits == 10
-    assert current_row.git_notes_attributed == 1
-    assert current_row.jaccard_attributed == 9
-    assert current_row.git_notes_share == 0.1
+    assert current_row.session_commit_observation_attributed == 1
+    assert current_row.token_similarity_attributed == 9
+    assert current_row.session_commit_observation_share == 0.1
 
     # The contiguous baseline window [window_start - 28d, window_start)
     # genuinely contains no pushes -- it is the pause -- so attribution_share_baseline
@@ -337,8 +340,8 @@ def test_baseline_bounds_are_contiguous_and_decline_still_fires(
     assert baseline_row.window_end == current_row.window_start
     assert baseline_row.window_start == expected_baseline_start
     assert baseline_row.agent_plausible_commits == 10
-    assert baseline_row.git_notes_attributed == 10
-    assert baseline_row.git_notes_share == 1.0
+    assert baseline_row.session_commit_observation_attributed == 10
+    assert baseline_row.session_commit_observation_share == 1.0
 
     alerts = check_attribution_share_alerts(current, baseline, policy)
     assert len(alerts) == 1
@@ -422,7 +425,7 @@ def test_baseline_selection_excludes_pushes_outside_contiguous_range(
     # Only the in-range push's 4 commits -- the stale Jan 1 push is excluded
     # by the lower bound (the buggy selection would have counted 8).
     assert baseline_row.agent_plausible_commits == 4
-    assert baseline_row.git_notes_attributed == 4
+    assert baseline_row.session_commit_observation_attributed == 4
 
 
 def test_main_json_sparse_gap_emits_no_alerts(

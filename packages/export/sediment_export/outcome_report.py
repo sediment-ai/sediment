@@ -875,6 +875,7 @@ def derive_model_report_attribution_share(
     candidate_limit: int | None = None,
     note_session_ids_by_commit: dict[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
+    window: tuple[datetime, datetime] | None = None,
     load_baseline: Callable[
         [set[RepositoryKey], datetime, datetime],
         tuple[list[Push], dict[CommitKey, frozenset[str]], RepositoryContext],
@@ -900,6 +901,7 @@ def derive_model_report_attribution_share(
                 since_days,
                 now=now,
                 pushes=snapshot.read_pushes(org_id, captured_through=now),
+                window=window,
                 candidate_limit=candidate_limit,
                 note_session_ids_by_commit=note_session_ids_by_commit,
                 repository_context=context,
@@ -926,8 +928,8 @@ def derive_model_report_attribution_share(
         baseline_start = None
         cutoff = None
     else:
-        cutoff = now - timedelta(days=since_days)
-        current_pushes = [push for push in pushes if push.captured_at >= cutoff]
+        cutoff, end = window or (now - timedelta(days=since_days), now)
+        current_pushes = [push for push in pushes if cutoff <= push.captured_at < end]
         window_days = since_days
         baseline_start = cutoff - timedelta(days=policy.baseline_window_days)
         baseline_pushes = [
@@ -941,32 +943,12 @@ def derive_model_report_attribution_share(
         org_id,
         policy,
         pushes=current_pushes,
+        window=(cutoff, end) if cutoff is not None else None,
         candidate_limit=candidate_limit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=now,
     )
-    if cutoff is None:
-        bounds: dict[RepositoryKey, tuple[datetime, datetime]] = {}
-        for push in current_pushes:
-            key = key_of(push)
-            if key is None:
-                continue
-            first, last = bounds.get(key, (push.captured_at, push.captured_at))
-            bounds[key] = (
-                min(first, push.captured_at),
-                max(last, push.captured_at),
-            )
-        current = [
-            replace(
-                row,
-                window_start=bounds[declared_repository_key(row)][0],
-                window_end=bounds[declared_repository_key(row)][1],
-            )
-            for row in current
-        ]
-    else:
-        current = [replace(row, window_start=cutoff, window_end=now) for row in current]
     if not current or cutoff is None or baseline_start is None:
         return current, check_attribution_share_alerts(current, [], policy)
 
@@ -983,14 +965,12 @@ def derive_model_report_attribution_share(
         org_id,
         replace(policy, window_days=policy.baseline_window_days),
         pushes=[push for push in baseline_pushes if key_of(push) in current_repos],
+        window=(baseline_start, cutoff),
         candidate_limit=candidate_limit,
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=now,
     )
-    baseline = [
-        replace(row, window_start=baseline_start, window_end=cutoff) for row in baseline
-    ]
     return current, check_attribution_share_alerts(current, baseline, policy)
 
 
@@ -1303,7 +1283,9 @@ def _assemble_model_report(
         scoring = share.attribution
         seen_notes: set[str] = set()
 
-        def load_notes(pushes: list[Push]) -> dict[CommitKey, frozenset[str]]:
+        def load_notes(
+            pushes: list[Push], bounds: tuple[datetime, datetime] | None
+        ) -> dict[CommitKey, frozenset[str]]:
             nonlocal repository_context
             share_bindings = evidence.share_bindings
             share_commits: dict[CommitKey, set[tuple[datetime, datetime]]] = (
@@ -1317,10 +1299,17 @@ def _assemble_model_report(
                 if mirror is not None:
                     window = (
                         push.captured_at
-                        - timedelta(minutes=scoring.git_notes.lookback_window_minutes),
+                        - timedelta(
+                            minutes=scoring.session_commit_observation.lookback_window_minutes
+                        ),
                         push.captured_at
                         + timedelta(minutes=scoring.post_push_grace_period_minutes),
                     )
+                    if bounds is not None:
+                        window = (
+                            max(window[0], bounds[0]),
+                            min(window[1], bounds[1] - timedelta(microseconds=1)),
+                        )
                     for sha in mirror.list_push_commits(
                         push, scoring.max_commits_per_push
                     ):
@@ -1373,14 +1362,21 @@ def _assemble_model_report(
                 raise OperationalReportLimitExceeded("Push cohort exceeds limit")
             repository_context = evidence.sources.include(extra)
             baseline = existing + extra
-            notes = load_notes(baseline)
+            notes = load_notes(baseline, (start, end))
             return baseline, notes, repository_context
 
         current_pushes = cohort.share_pushes
         if scope:
-            cutoff = now - timedelta(days=scope.cohort_days)
-            current_pushes = [p for p in current_pushes if p.captured_at >= cutoff]
-        share_note_session_ids_by_commit = load_notes(current_pushes)
+            current_pushes = [
+                p
+                for p in current_pushes
+                if scope.observed_between[0]
+                <= p.captured_at
+                < scope.observed_between[1]
+            ]
+        share_note_session_ids_by_commit = load_notes(
+            current_pushes, scope.observed_between if scope else None
+        )
         attribution = derive_attribution_result(
             snapshot,
             mirrors,
@@ -1448,6 +1444,7 @@ def _assemble_model_report(
             now=now,
             pushes=current_pushes,
             load_baseline=load_baseline if scope else None,
+            window=scope.observed_between if scope else None,
             candidate_limit=evidence.supporting_fact_limit,
             note_session_ids_by_commit=share_note_session_ids_by_commit,
             repository_context=repository_context,

@@ -57,6 +57,7 @@ from sediment_core.store import (
     ReportInferenceCall,
     _FactSnapshot,
 )
+from sediment_derive.provenance import policy_hash
 from sediment_derive.survival_scoring import RETENTION_SCORER_VERSION
 from sediment_derive import (
     AbandonmentPolicy,
@@ -114,7 +115,7 @@ _ARTIFACT_FILES = {
     "repository_identities": "repository_identities.jsonl",
     "repository_renames": "repository_renames.jsonl",
 }
-_BUNDLE_SCHEMA_VERSION = 11
+_BUNDLE_SCHEMA_VERSION = 12
 _IDENTITY_POPULATION = "complete-sessions-v1"
 _IDENTITY_LIMIT = 50_000
 # An untrusted bundle may not make a reader build an unbounded context.
@@ -266,8 +267,11 @@ class BundleAttributionPolicy:
 
     post_push_grace_period_minutes: NonNegativeInt
     max_commits_per_push: PositiveInt
-    git_notes: BundleSimilarityPolicy
-    jaccard: BundleSimilarityPolicy
+    extensions: tuple[str, ...]
+    exclude_patterns: tuple[str, ...]
+    scorer_version: str
+    session_commit_observation: BundleSimilarityPolicy
+    token_similarity: BundleSimilarityPolicy
 
 
 @dataclass(frozen=True)
@@ -281,7 +285,7 @@ class BundleSplitPolicy:
 class BundlePolicy:
     """Every resolved derivation policy value serialized in a manifest."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     attribution: BundleAttributionPolicy
     split: BundleSplitPolicy
 
@@ -302,7 +306,7 @@ class BundleImplementationVersions:
 class BundleManifest:
     """The deterministic top-level contract in ``manifest.json``."""
 
-    bundle_schema_version: Literal[11]
+    bundle_schema_version: Literal[12]
     record_encoding: Literal["sediment-record-json-v1"]
     identity_population: Literal["complete-sessions-v1"]
     repository_population: Literal["scoped-repository-witnesses-v1"]
@@ -381,12 +385,12 @@ _RECORD_ADAPTERS: dict[str, tuple[TypeAdapter[object], str]] = {
 class DerivationPolicy:
     """The fully resolved policy shared by both canonical artifacts."""
 
-    schema_version: int = 1
+    schema_version: int = 2
     attribution: AttributionPolicy = field(default_factory=AttributionPolicy)
     eval_fraction: float = 0.1
 
     def __post_init__(self) -> None:
-        if type(self.schema_version) is not int or self.schema_version != 1:
+        if type(self.schema_version) is not int or self.schema_version != 2:
             raise ValueError(
                 f"unsupported derivation policy schema_version {self.schema_version}"
             )
@@ -402,14 +406,7 @@ class DerivationPolicy:
     @property
     def digest(self) -> str:
         """Return the stable SHA-256 digest of every resolved policy value."""
-        encoded = json.dumps(
-            self.to_dict(),
-            ensure_ascii=True,
-            allow_nan=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode()
-        return hashlib.sha256(encoded).hexdigest()
+        return policy_hash(self.to_dict())
 
     def to_dict(self) -> dict[str, object]:
         """Return the manifest-ready resolved policy."""
@@ -622,9 +619,11 @@ def _training_attribution_inputs(
     """Keep earlier Push owners, but score only windows able to select a Session call."""
     if not calls:
         return [], set(), []
-    jaccard = timedelta(minutes=policy.jaccard.lookback_window_minutes)
-    notes = timedelta(minutes=policy.git_notes.lookback_window_minutes)
-    lookback = max(jaccard, notes)
+    token_similarity = timedelta(
+        minutes=policy.token_similarity.lookback_window_minutes
+    )
+    notes = timedelta(minutes=policy.session_commit_observation.lookback_window_minutes)
+    lookback = max(token_similarity, notes)
     grace = timedelta(minutes=policy.post_push_grace_period_minutes)
     times = [call.observed_at for call in calls]
     pushes = snapshot.read_training_pushes(
@@ -642,9 +641,9 @@ def _training_attribution_inputs(
     push_times = [p.captured_at for p in relevant]
     candidates = snapshot.read_training_candidates(
         org_id,
-        _merged_windows(push_times, jaccard, grace),
+        _merged_windows(push_times, token_similarity, grace),
         note_windows=_merged_windows(push_times, notes, grace)
-        if notes > jaccard
+        if notes > token_similarity
         else None,
     )
     return (
@@ -1572,12 +1571,19 @@ _FILE_METADATA_CLASSES: dict[str, type[BundleFileMetadata]] = {
 def _bundle_policy(policy: DerivationPolicy) -> BundlePolicy:
     attr = policy.attribution
     return BundlePolicy(
-        schema_version=1,
+        schema_version=2,
         attribution=BundleAttributionPolicy(
             post_push_grace_period_minutes=attr.post_push_grace_period_minutes,
             max_commits_per_push=attr.max_commits_per_push,
-            git_notes=_project_fields(attr.git_notes, BundleSimilarityPolicy),
-            jaccard=_project_fields(attr.jaccard, BundleSimilarityPolicy),
+            extensions=attr.extensions,
+            exclude_patterns=attr.exclude_patterns,
+            scorer_version=attr.scorer_version,
+            session_commit_observation=_project_fields(
+                attr.session_commit_observation, BundleSimilarityPolicy
+            ),
+            token_similarity=_project_fields(
+                attr.token_similarity, BundleSimilarityPolicy
+            ),
         ),
         split=BundleSplitPolicy(eval_fraction=policy.eval_fraction),
     )
@@ -1585,14 +1591,23 @@ def _bundle_policy(policy: DerivationPolicy) -> BundlePolicy:
 
 def _derivation_policy_from_manifest(policy: BundlePolicy) -> DerivationPolicy:
     attr = policy.attribution
+    if attr.scorer_version != AttributionPolicy().scorer_version:
+        raise BundleValidationError("unsupported Attribution scorer_version")
     try:
         return DerivationPolicy(
             schema_version=policy.schema_version,
             attribution=AttributionPolicy(
                 post_push_grace_period_minutes=attr.post_push_grace_period_minutes,
                 max_commits_per_push=attr.max_commits_per_push,
-                git_notes=_project_fields(attr.git_notes, SimilarityPolicy),
-                jaccard=_project_fields(attr.jaccard, SimilarityPolicy),
+                extensions=attr.extensions,
+                exclude_patterns=attr.exclude_patterns,
+                scorer_version=attr.scorer_version,
+                session_commit_observation=_project_fields(
+                    attr.session_commit_observation, SimilarityPolicy
+                ),
+                token_similarity=_project_fields(
+                    attr.token_similarity, SimilarityPolicy
+                ),
             ),
             eval_fraction=policy.split.eval_fraction,
         )
@@ -2203,7 +2218,7 @@ def load_derivation_policy(path: Path) -> DerivationPolicy:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"cannot load derivation policy {path}: {exc}") from exc
     if type(data.get("schema_version")) is not int:
-        raise ValueError("derivation policy requires schema_version = 1")
+        raise ValueError("derivation policy requires schema_version = 2")
     try:
         policy = _POLICY_ADAPTER.validate_python(
             _policy_defaults(DerivationPolicy().to_dict(), data), extra="forbid"

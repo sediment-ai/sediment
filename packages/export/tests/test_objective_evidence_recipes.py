@@ -132,7 +132,7 @@ def _attributed(
         commit_sha=SHA,
         file_path="parser.py",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=decisions or [],
         ci_outcomes=outcomes or [],
         provenance=Provenance(policy_version="3", quarantine_revision=0),

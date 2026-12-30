@@ -59,17 +59,17 @@ over HTTP. Even a read-only tool can leave a marker. The observation links
 a Session to a commit without proving which call contributed code.
 
 To estimate that contribution for each file in a Push, Sediment compares
-nonblank additions with model text and strings in tool arguments. It
+added and deleted tokens with model text and strings in tool arguments. It
 excludes reasoning and tool results. Each method has its own Policy
 threshold and time window.
 
-1. Try calls from observed Sessions (`git_notes` in reports).
+1. Try calls from observed Sessions (`session_commit_observation` in reports).
 2. If none qualify, compare tokens across the organization's calls
-   (`jaccard`). Similarity discounts Confidence for these matches.
+   (`token_similarity`). Similarity discounts Confidence for these matches.
 3. Keep at most one match per repository, commit and path. If neither
    method finds a qualifying call, leave the file unattributed.
 
-Rebases can separate commits from observations. If `git_notes` coverage
+Rebases can separate commits from observations. If `session_commit_observation` coverage
 falls, check hooks and delivery. Similarity alone can't establish that a
 Session reached a commit.
 

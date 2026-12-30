@@ -258,7 +258,7 @@ def build_abandonment_summary(
 @dataclass(frozen=True)
 class AttributedCompletionPolicy:
     """The tunable attributed-completion-assembly semantics. ``attribution`` drives the
-    underlying attribution derivation (notes/jaccard commit binding) —
+    underlying attribution derivation (notes/token_similarity commit binding) —
     reused, not reforked. ``policy_version`` stamps every attributed_completion's
     provenance; bump it when tuning any knob so derived datasets stay
     distinguishable."""

@@ -182,13 +182,13 @@ def test_target_matches_full_history_and_reads_only_target_diff(
     ]
     assert len(expected) == 1
     diff_reads = []
-    original = RepoMirror.fetch_commit_diff
+    original = RepoMirror.commit_changes
 
-    def recording_diff(self, repo, sha):
+    def recording_diff(self, sha):
         diff_reads.append(sha)
-        return original(self, repo, sha)
+        return original(self, sha)
 
-    monkeypatch.setattr(RepoMirror, "fetch_commit_diff", recording_diff)
+    monkeypatch.setattr(RepoMirror, "commit_changes", recording_diff)
     actual = attribution.derive_commit_attributions(
         postgres_store,
         mirrors,
@@ -330,7 +330,7 @@ def test_head_fallback_ownership(tmp_path, postgres_store, mode):
 
 
 @pytest.mark.parametrize("early_match", [False, True])
-def test_failed_batch_proof_preserves_non_head_owner_before_direct_head(
+def test_unknown_earlier_range_blocks_both_later_owners(
     tmp_path, postgres_store, early_match, caplog
 ):
     mirrors, first, second, target = _history(tmp_path, postgres_store)
@@ -365,9 +365,11 @@ def test_failed_batch_proof_preserves_non_head_owner_before_direct_head(
     rows = _target_and_oracle(
         postgres_store, mirrors, target, boundary=later.captured_at
     )
-    assert [row.source_push_id for row in rows] == (
-        [owner.push_id] if early_match else []
+    assert rows == []
+    result = attribution.derive_attribution_result(
+        postgres_store, mirrors, ORG, as_of=later.captured_at
     )
+    assert result.skipped["push_membership_unknown"] == 1
     assert "commit_owner_prefilter_unavailable" in caplog.text
 
 

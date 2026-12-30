@@ -114,7 +114,7 @@ def _bundle() -> DerivedBundle:
         commit_sha=SHA,
         file_path="math.py",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=[],
         ci_outcomes=[],
         provenance=Provenance(
@@ -151,7 +151,7 @@ def _bundle() -> DerivedBundle:
                 repository_identity=SERVICE_IDENTITY,
             ),
         ],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         terminal_outcomes=[],
         provenance=Provenance(
             policy_version="7",
@@ -191,8 +191,12 @@ def _tree_bytes(path: Path) -> dict[str, bytes]:
 def test_integer_similarity_numbers_roundtrip_without_coercion(tmp_path: Path) -> None:
     policy = DerivationPolicy(
         attribution=AttributionPolicy(
-            git_notes=SimilarityPolicy(min_similarity=1, lookback_window_minutes=10080),
-            jaccard=SimilarityPolicy(min_similarity=1, lookback_window_minutes=60),
+            session_commit_observation=SimilarityPolicy(
+                min_similarity=1, lookback_window_minutes=10080
+            ),
+            token_similarity=SimilarityPolicy(
+                min_similarity=1, lookback_window_minutes=60
+            ),
         )
     )
     base = _bundle()
@@ -220,8 +224,10 @@ def test_integer_similarity_numbers_roundtrip_without_coercion(tmp_path: Path) -
     assert 'similarity_score\\":1,' in completion
     assert 'similarity_score\\":1.0' not in completion
     loaded = read_derived_bundle(destination)
-    assert type(loaded.policy.attribution.git_notes.min_similarity) is int
-    assert loaded.policy.attribution.git_notes.min_similarity == 1
+    assert (
+        type(loaded.policy.attribution.session_commit_observation.min_similarity) is int
+    )
+    assert loaded.policy.attribution.session_commit_observation.min_similarity == 1
     assert type(loaded.attributed_completions[0].similarity_score) is int
     again = tmp_path / "again"
     write_derived_bundle(loaded, again)
@@ -254,7 +260,7 @@ def test_bundle_round_trip_has_fixed_layout_and_deterministic_bytes(
         == 2
     )
     manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["bundle_schema_version"] == 11
+    assert manifest["bundle_schema_version"] == 12
     assert manifest["policy_digest"] == bundle.policy.digest
     assert manifest["counts"] == {
         "inference_calls": 1,
@@ -653,7 +659,7 @@ def test_envelopes_and_fragmentation_are_explicit(tmp_path: Path) -> None:
     destination = tmp_path / "v2"
     write_derived_bundle(bundle, destination)
     manifest = json.loads((destination / "manifest.json").read_bytes())
-    assert manifest["bundle_schema_version"] == 11
+    assert manifest["bundle_schema_version"] == 12
     assert manifest["identity_population"] == "complete-sessions-v1"
     assert manifest["record_encoding"] == "sediment-record-json-v1"
     assert manifest["fragmented"] == bundle.fragmented

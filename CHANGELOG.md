@@ -4,6 +4,18 @@
 
 ### Breaking changes
 
+- Rebuild bundle v12 from Facts and use Derivation policy TOML v2 (#603).
+  Attribution Policy v4 scores added and deleted tokens and includes file
+  selectors and the scorer version in the digest. Replace `git_notes` with
+  `session_commit_observation` and `jaccard` with `token_similarity` in
+  policies, report fields and exported sources. Both infer file matches.
+  Re-export DPO v5, SFT v4, diff-SFT v5, Recovery v6, RLVR tasks v8 and
+  RLVR rollouts v11. Historical schemas remain available.
+- Attribution share Policy v3 counts only Sessions tied to the selected
+  repository lifetime and reporting window. An earlier unresolved Push
+  blocks conflicting ownership and counts as `push_membership_unknown`.
+  This change needs no database migration.
+
 - Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.

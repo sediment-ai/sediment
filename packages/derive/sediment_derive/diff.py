@@ -86,6 +86,9 @@ class DiffSection:
     file_path: str
     added_lines: str
     patch: str
+    deleted_lines: str = ""
+    status: str | None = None
+    old_path: str | None = None
 
 
 @dataclass
@@ -179,11 +182,12 @@ def _section_path(header: str, old: str | None, new: str | None) -> str:
     return candidates[0]
 
 
-def _hunk_additions(lines: list[str]) -> str:
+def _hunk_changes(lines: list[str]) -> tuple[str, str]:
     old_remaining = new_remaining = 0
     old_end = new_end = 1
     previous_body = False
     added = []
+    deleted = []
     for line in lines:
         text = line.removesuffix("\n")
         if text == "\\ No newline at end of file":
@@ -219,6 +223,7 @@ def _hunk_additions(lines: list[str]) -> str:
             added.append(text[1:])
         elif text[0] == "-":
             old_remaining -= 1
+            deleted.append(text[1:])
         elif text[0] == " ":
             old_remaining -= 1
             new_remaining -= 1
@@ -229,7 +234,7 @@ def _hunk_additions(lines: list[str]) -> str:
         previous_body = True
     if old_remaining or new_remaining:
         raise _InvalidSection()
-    return "\n".join(added)
+    return "\n".join(added), "\n".join(deleted)
 
 
 def _parse_section(patch: str) -> DiffSection:
@@ -284,12 +289,11 @@ def _parse_section(patch: str) -> DiffSection:
     )
     if headers and headers["old"] is None and headers["new"] is None:
         raise _InvalidSection()
-    return DiffSection(path, _hunk_additions(lines[body_at:]), patch)
+    added, deleted = _hunk_changes(lines[body_at:])
+    return DiffSection(path, added, patch, deleted)
 
 
-def parse_diff_sections(raw_diff: str) -> DiffParseResult:
-    """Parse the mirror's Git dialect, discarding invalid sections as a whole."""
-    result = DiffParseResult()
+def _patches(raw_diff: str) -> list[str]:
     sections: list[str] = []
     current: list[str] = []
     # StringIO splits only on LF; splitlines also splits authored control text.
@@ -300,7 +304,64 @@ def parse_diff_sections(raw_diff: str) -> DiffParseResult:
         current.append(line)
     if current:
         sections.append("".join(current))
-    for index, patch in enumerate(sections):
+    return sections
+
+
+def parse_raw_diff(raw: str) -> DiffParseResult:
+    """Pair diff-tree -z records with patches emitted by the same invocation."""
+    result = DiffParseResult()
+    if not raw:
+        return result
+    metadata, separator, body = raw.partition("\0\0")
+    patches = _patches(body)
+    fields = iter(metadata.split("\0"))
+    records = []
+    try:
+        if not separator:
+            raise _InvalidSection()
+        for header in fields:
+            old_mode, new_mode, _, _, status = header.removeprefix(":").split()
+            old = next(fields)
+            new = next(fields) if status.startswith(("R", "C")) else old
+            records.append((old_mode, new_mode, status[0], old, new))
+        if len(records) != len(patches):
+            raise _InvalidSection()
+    except (StopIteration, ValueError, IndexError):
+        result.skipped["malformed_diff_section"] += 1
+        return result
+    for (old_mode, new_mode, kind, old, new), patch in zip(
+        records, patches, strict=True
+    ):
+        if (
+            kind not in {"A", "M", "D", "R"}
+            or any(
+                mode not in {"000000", "100644", "100755"}
+                for mode in (old_mode, new_mode)
+            )
+            or any(0xDC80 <= ord(ch) <= 0xDCFF for ch in old + new)
+        ):
+            result.skipped["unsupported_diff_section"] += 1
+            continue
+        lines = list(StringIO(patch))
+        start = next((i for i, line in enumerate(lines) if line.startswith("@@")), None)
+        if start is None:
+            result.skipped["unsupported_diff_section"] += 1
+            continue
+        try:
+            added, deleted = _hunk_changes(lines[start:])
+        except ValueError:
+            result.skipped["malformed_diff_section"] += 1
+            continue
+        result.sections.append(
+            DiffSection(new, added, patch, deleted, kind, None if kind == "A" else old)
+        )
+    return result
+
+
+def parse_diff_sections(raw_diff: str) -> DiffParseResult:
+    """Parse the mirror's Git dialect, discarding invalid sections as a whole."""
+    result = DiffParseResult()
+    for index, patch in enumerate(_patches(raw_diff)):
         if not patch.strip():
             continue
         try:

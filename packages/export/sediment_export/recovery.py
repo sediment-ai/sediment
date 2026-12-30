@@ -17,7 +17,7 @@ never a fabricated field on the derive-owned dataclass.
 
 **Split key: the attributed inference calls' sessions on BOTH sides, eval
 wins.** A recovery pair's ``failed_inference_call_ids`` are the inference calls
-notes/jaccard attribution attaches to the *failed* commit, and its
+notes/token_similarity attribution attaches to the *failed* commit, and its
 ``fixed_inference_call_ids`` the inference calls attached to the *fixed* commit
 (best-effort — ``recovery.py``'s own module docstring: absence is a fine,
 expected outcome). The fix is as much session evidence as the mistake: a
@@ -141,7 +141,7 @@ class RecoveryRow:
     failed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     fixed_attribution_evidence: tuple[RecoveryAttributionEvidence, ...] = ()
     schema_id: Literal[RECOVERY_ROW_SCHEMA_ID] = RECOVERY_ROW_SCHEMA_ID
-    schema_version: Literal[5] = RECOVERY_ROW_SCHEMA_VERSION
+    schema_version: Literal[6] = RECOVERY_ROW_SCHEMA_VERSION
 
 
 @dataclass

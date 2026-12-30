@@ -84,7 +84,7 @@ def _population(store):
         inference_call_id="call",
         file_path="file.py",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         repository_identity=repository_identity_of(push),
         source_push_id=push.push_id,

@@ -153,7 +153,7 @@ def _attribution(
         inference_call_id=f"inference-{suffix}",
         session_id=f"session-{suffix}",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id=source_push_id,
     )
@@ -365,7 +365,7 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
         inference_call_id="inference-1",
         session_id="session-1",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -378,7 +378,7 @@ def test_merge_retention_scores_source_text_at_head_and_merge(
         inference_call_id="inference-2",
         session_id="session-2",
         similarity_score=1.0,
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -492,7 +492,7 @@ def test_merge_retention_uses_exact_ci_membership_when_ancestry_does_not_speak(
         inference_call_id="inference-ci",
         session_id="session-ci",
         similarity_score=1.0,
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -587,7 +587,7 @@ def test_merge_retention_joins_merge_reported_after_the_as_of_boundary(
         inference_call_id="inference-late-report",
         session_id="session-late-report",
         similarity_score=1.0,
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -915,7 +915,7 @@ def test_merge_retention_drops_ambiguous_pull_request_membership(
         inference_call_id="inference-ambiguous",
         session_id="session-ambiguous",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -1015,7 +1015,7 @@ def test_merge_retention_excludes_source_commit_already_in_later_pr_base(
         inference_call_id="inference-sequential",
         session_id="session-sequential",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )
@@ -1102,7 +1102,7 @@ def test_merge_retention_drops_ci_candidate_when_other_membership_is_unresolved(
         inference_call_id="inference-unresolved",
         session_id="session-unresolved",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         source_push_id="push-1",
     )

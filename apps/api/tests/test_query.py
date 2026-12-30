@@ -217,7 +217,7 @@ def test_query_commit_attributed(client: TestClient, seeded_attribution: str) ->
     assert comp["model_provider"] is None
     assert comp["model"] == "claude-sonnet-5"
     assert comp["user_id"] == "agent:derive"
-    assert comp["attribution_source"] == "git_notes"
+    assert comp["attribution_source"] == "session_commit_observation"
     assert entry["decisions"] == 1
     assert isinstance(entry["ci_outcomes"], list)
 
@@ -1804,7 +1804,10 @@ def test_commit_query_historical_notes_come_from_captured_observations(
     assert response.status_code == 200
     body = response.json()
     assert body["attributed"] is False
-    assert body["repos"][0]["inference_calls"][0]["attribution_source"] == "jaccard"
+    assert (
+        body["repos"][0]["inference_calls"][0]["attribution_source"]
+        == "token_similarity"
+    )
 
     mirror = MirrorManager(settings.mirror_path).open_repository(
         RepositoryKey(ORG, RepositoryIdentity("github", "github.com", "101"))

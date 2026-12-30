@@ -146,7 +146,7 @@ class SFTMetadata:
     attribution_source: AttributionSource | None = None
     session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[SFT_SAMPLE_SCHEMA_ID] = SFT_SAMPLE_SCHEMA_ID
-    schema_version: Literal[3] = SFT_SAMPLE_SCHEMA_VERSION
+    schema_version: Literal[4] = SFT_SAMPLE_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)

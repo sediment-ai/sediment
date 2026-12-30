@@ -163,11 +163,11 @@
       "output_path": "schemas/derived-artifacts/accepted-work-lifecycle/v6.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/attribution/v3.json",
-      "schema_version": 3,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/attribution/v4.json",
+      "schema_version": 4,
       "python_type": "sediment_derive.attribution.Attribution",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/attribution/v3.json"
+      "output_path": "schemas/derived-artifacts/attribution/v4.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/edit-retention/v2.json",
@@ -177,18 +177,18 @@
       "output_path": "schemas/derived-artifacts/edit-retention/v2.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/attributed-completion/v10.json",
-      "schema_version": 10,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/attributed-completion/v11.json",
+      "schema_version": 11,
       "python_type": "sediment_export.attributed_completions.AttributedCompletion",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/attributed-completion/v10.json"
+      "output_path": "schemas/derived-artifacts/attributed-completion/v11.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/rollout/v10.json",
-      "schema_version": 10,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/rollout/v11.json",
+      "schema_version": 11,
       "python_type": "sediment_derive.rollout.Rollout",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/rollout/v10.json"
+      "output_path": "schemas/derived-artifacts/rollout/v11.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/commit-ref/v3.json",
@@ -240,18 +240,18 @@
       "output_path": "schemas/derived-artifacts/ci-provenance/v1.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/recovery-attribution-evidence/v1.json",
-      "schema_version": 1,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/recovery-attribution-evidence/v2.json",
+      "schema_version": 2,
       "python_type": "sediment_derive.recovery.RecoveryAttributionEvidence",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/recovery-attribution-evidence/v1.json"
+      "output_path": "schemas/derived-artifacts/recovery-attribution-evidence/v2.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/recovery-sample/v5.json",
-      "schema_version": 5,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/recovery-sample/v6.json",
+      "schema_version": 6,
       "python_type": "sediment_derive.recovery.RecoverySample",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/recovery-sample/v5.json"
+      "output_path": "schemas/derived-artifacts/recovery-sample/v6.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/accepted-session-outcome/v3.json",
@@ -275,18 +275,18 @@
       "output_path": "schemas/derived-artifacts/fate/v4.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/merge-membership-outcome/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/merge-membership-outcome/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_derive.merge_retention.MergeMembershipOutcome",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/merge-membership-outcome/v4.json"
+      "output_path": "schemas/derived-artifacts/merge-membership-outcome/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-artifacts/merge-retention/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/derived-artifacts/merge-retention/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_derive.merge_retention.MergeRetention",
       "artifact_family": "derived-artifacts",
-      "output_path": "schemas/derived-artifacts/merge-retention/v4.json"
+      "output_path": "schemas/derived-artifacts/merge-retention/v5.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-artifacts/compute-arm/v1.json",
@@ -359,18 +359,18 @@
       "output_path": "schemas/trainer-messages/tool-message/v1.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/dpo-pair/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/training-rows/dpo-pair/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_export.dpo.DPOPair",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/dpo-pair/v4.json"
+      "output_path": "schemas/training-rows/dpo-pair/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/dpo-metadata/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/training-rows/dpo-metadata/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_export.dpo.DPOMetadata",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/dpo-metadata/v4.json"
+      "output_path": "schemas/training-rows/dpo-metadata/v5.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/training-rows/dpo-provenance/v1.json",
@@ -380,32 +380,32 @@
       "output_path": "schemas/training-rows/dpo-provenance/v1.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/sft-sample/v3.json",
-      "schema_version": 3,
+      "schema_id": "https://sediment.so/schemas/training-rows/sft-sample/v4.json",
+      "schema_version": 4,
       "python_type": "sediment_export.sft.SFTSample",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/sft-sample/v3.json"
+      "output_path": "schemas/training-rows/sft-sample/v4.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/sft-metadata/v3.json",
-      "schema_version": 3,
+      "schema_id": "https://sediment.so/schemas/training-rows/sft-metadata/v4.json",
+      "schema_version": 4,
       "python_type": "sediment_export.sft.SFTMetadata",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/sft-metadata/v3.json"
+      "output_path": "schemas/training-rows/sft-metadata/v4.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/diff-sft-sample/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/training-rows/diff-sft-sample/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_export.diff_sft.DiffSFTSample",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/diff-sft-sample/v4.json"
+      "output_path": "schemas/training-rows/diff-sft-sample/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/diff-sft-metadata/v4.json",
-      "schema_version": 4,
+      "schema_id": "https://sediment.so/schemas/training-rows/diff-sft-metadata/v5.json",
+      "schema_version": 5,
       "python_type": "sediment_export.diff_sft.DiffSFTMetadata",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/diff-sft-metadata/v4.json"
+      "output_path": "schemas/training-rows/diff-sft-metadata/v5.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/training-rows/diff-sft-source-ids/v2.json",
@@ -415,11 +415,11 @@
       "output_path": "schemas/training-rows/diff-sft-source-ids/v2.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/recovery-row/v5.json",
-      "schema_version": 5,
+      "schema_id": "https://sediment.so/schemas/training-rows/recovery-row/v6.json",
+      "schema_version": 6,
       "python_type": "sediment_export.recovery.RecoveryRow",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/recovery-row/v5.json"
+      "output_path": "schemas/training-rows/recovery-row/v6.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/training-rows/verification/v1.json",
@@ -464,53 +464,53 @@
       "output_path": "schemas/training-rows/nemo-gym-response/v5.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/sediment-rlvr-task/v7.json",
-      "schema_version": 7,
+      "schema_id": "https://sediment.so/schemas/training-rows/sediment-rlvr-task/v8.json",
+      "schema_version": 8,
       "python_type": "sediment_export.rlvr.SedimentTaskRow",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/sediment-rlvr-task/v7.json"
+      "output_path": "schemas/training-rows/sediment-rlvr-task/v8.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v10.json",
-      "schema_version": 10,
+      "schema_id": "https://sediment.so/schemas/training-rows/sediment-rlvr-rollout/v11.json",
+      "schema_version": 11,
       "python_type": "sediment_export.rlvr.SedimentRolloutRow",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/sediment-rlvr-rollout/v10.json"
+      "output_path": "schemas/training-rows/sediment-rlvr-rollout/v11.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/swe-bench-task/v7.json",
-      "schema_version": 7,
+      "schema_id": "https://sediment.so/schemas/training-rows/swe-bench-task/v8.json",
+      "schema_version": 8,
       "python_type": "sediment_export.rlvr.SWEBenchTaskRow",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/swe-bench-task/v7.json"
+      "output_path": "schemas/training-rows/swe-bench-task/v8.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/swe-bench-metadata/v7.json",
-      "schema_version": 7,
+      "schema_id": "https://sediment.so/schemas/training-rows/swe-bench-metadata/v8.json",
+      "schema_version": 8,
       "python_type": "sediment_export.rlvr.SWEBenchMetadata",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/swe-bench-metadata/v7.json"
+      "output_path": "schemas/training-rows/swe-bench-metadata/v8.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/nemo-gym-rollout/v10.json",
-      "schema_version": 10,
+      "schema_id": "https://sediment.so/schemas/training-rows/nemo-gym-rollout/v11.json",
+      "schema_version": 11,
       "python_type": "sediment_export.rlvr.NemoGymRolloutRow",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/nemo-gym-rollout/v10.json"
+      "output_path": "schemas/training-rows/nemo-gym-rollout/v11.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/training-rows/nemo-gym-metadata/v10.json",
-      "schema_version": 10,
+      "schema_id": "https://sediment.so/schemas/training-rows/nemo-gym-metadata/v11.json",
+      "schema_version": 11,
       "python_type": "sediment_export.rlvr.NemoGymMetadata",
       "artifact_family": "training-rows",
-      "output_path": "schemas/training-rows/nemo-gym-metadata/v10.json"
+      "output_path": "schemas/training-rows/nemo-gym-metadata/v11.json"
     },
     {
-      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v11.json",
-      "schema_version": 11,
+      "schema_id": "https://sediment.so/schemas/derived-bundle/manifest/v12.json",
+      "schema_version": 12,
       "python_type": "sediment_export.derived_bundle.BundleManifest",
       "artifact_family": "derived-bundle",
-      "output_path": "schemas/derived-bundle/manifest/v11.json"
+      "output_path": "schemas/derived-bundle/manifest/v12.json"
     },
     {
       "schema_id": "https://sediment.so/schemas/derived-bundle/inference-call-identity/v3.json",

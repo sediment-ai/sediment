@@ -139,7 +139,7 @@ class Rollout:
 class RolloutPolicy:
     """The tunable rollout semantics. ``policy_version`` stamps every rollout's
     provenance; bump it when tuning any knob so derived datasets stay
-    distinguishable. ``attribution`` drives the jaccard commit-binding fallback
+    distinguishable. ``attribution`` drives the token_similarity commit-binding fallback
     (the same derivation, filtered to the session)."""
 
     attribution: AttributionPolicy = field(default_factory=AttributionPolicy)
@@ -357,7 +357,7 @@ def _derive_rollout_result(
     # Jaccard: session -> {commit_sha: repo}, from attributions for the
     # session's completions. Computed only when some session lacks a notes
     # binding — the attribution walk diffs commits, so skip it entirely when
-    # notes cover everything (notes supersede jaccard per session).
+    # notes cover everything (notes supersede token_similarity per session).
     jaccard_commits: dict[str, set[CommitRef]] = defaultdict(set)
     if any(not notes_commits.get(sid) for sid in session_ids):
         if attribution_result is None:
@@ -413,10 +413,10 @@ def _derive_rollout_result(
         result.fragmented.update(fragmented)
         notes_map = notes_commits.get(session_id) or set()
         if notes_map:
-            source = AttributionSource.GIT_NOTES
+            source = AttributionSource.SESSION_COMMIT_OBSERVATION
             commit_refs = notes_map
         else:
-            source = AttributionSource.JACCARD  # the fallback (may be empty)
+            source = AttributionSource.TOKEN_SIMILARITY  # the fallback (may be empty)
             commit_refs = jaccard_commits.get(session_id, set())
         commits = _order_commits(
             mirrors, org_id, commit_refs, repository_context=repository_context

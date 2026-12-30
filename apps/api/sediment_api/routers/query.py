@@ -1560,6 +1560,7 @@ def _resolve_commit_attributions(
             commit: frozenset(sessions) for commit, sessions in note_sessions.items()
         },
         repository_key=selected_key,
+        skipped=skipped,
     ):
         resolution = context.resolve_reference(
             item.org_id,
@@ -1598,8 +1599,16 @@ def _build_commit_repo_entry(
         by_inference_call_id,
         [(cid, sid, source) for cid, (_, sid, source) in sorted(best.items())],
     )
+    support = {
+        item.inference_call_id: item for item in matching.get(repository_key, ())
+    }
     for call in calls:
+        item = support[call["inference_call_id"]]
         call["relationship"] = "inferred_call_to_file"
+        call["inference_method"] = item.inference_method
+        call["session_commit_observation_ids"] = list(
+            item.session_commit_observation_ids
+        )
     observed_sessions = [
         {
             "session_id": session_id,
@@ -1776,7 +1785,7 @@ def _build_inference_calls(
     facts. ``session_id`` and ``attribution_source`` come from the attribution, not
     the fact row. The session_id on the fact is
     the session that produced the inference call (ADR 0002), and attribution
-    names the attribution source (`git_notes` or `jaccard`)."""
+    names the attribution source (`session_commit_observation` or `token_similarity`)."""
     result: list[dict[str, object]] = []
     for inference_call_id, session_id, attribution_source in entries:
         call = by_inference_call_id.get(inference_call_id)

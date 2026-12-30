@@ -21,7 +21,7 @@ Each scenario appends rows to the ground-truth manifest (JSONL, one row per
 completion). Two labeled axes per row:
 
 - ``expected_attribution`` — what the pipeline is expected to produce at the
-  DEFAULT policy ("git_notes" / "jaccard" / null). The per-scenario asserts pin
+  DEFAULT policy ("session_commit_observation" / "token_similarity" / null). The per-scenario asserts pin
   this; ``precision_report.py`` scores the default-threshold derivation
   against it.
 - ``true_link`` — whether the completion GENUINELY belongs to
@@ -461,7 +461,7 @@ def advance_replication_cursor(watermark: int, applied_rows: int) -> int:
 def _cap_module(total_lines: int) -> str:
     """A module of exactly ``total_lines`` lines (trailing newline, so a
     new-file diff shows exactly that many added lines) whose tokens are
-    unique to its own size — never a jaccard candidate for anything."""
+    unique to its own size — never a token_similarity candidate for anything."""
     return (
         "\n".join(f"CAP{total_lines}_LINE_{i:03d} = {i}" for i in range(total_lines))
         + "\n"
@@ -1197,14 +1197,14 @@ def scenario_cross_prompt_control(world: SimWorld) -> None:
     assert match.file_path == "app/billing/reminders.py"
     assert match.inference_call_id == a
     assert match.session_id == "sess-sim-xpc-a"
-    assert match.attribution_source == AttributionSource.GIT_NOTES
+    assert match.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
 
     world.expect(
         "cross_prompt_control",
         a,
         commit=after,
         file="app/billing/reminders.py",
-        attribution="git_notes",
+        attribution="session_commit_observation",
         true_link=True,
         note="session A stamped; B active concurrently with a similar prompt",
     )
@@ -1247,7 +1247,7 @@ def scenario_hand_edit_gradient(world: SimWorld) -> None:
         "app/billing/late_fees.py",
         sha10,
     )
-    assert match.attribution_source == AttributionSource.JACCARD
+    assert match.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert match.similarity_score >= 0.9  # near-verbatim application
 
     world.expect(
@@ -1255,7 +1255,7 @@ def scenario_hand_edit_gradient(world: SimWorld) -> None:
         g10,
         commit=sha10,
         file="app/billing/late_fees.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=True,
         note="~10% hand-edited; attributes at the default 0.7 threshold",
     )
@@ -1284,10 +1284,10 @@ def scenario_false_positive_bait(world: SimWorld) -> None:
 
     At the attribution layer an applied completion and a retyped one are
     indistinguishable — the commit content IS the completion content — so
-    the pipeline attributes it via jaccard (asserted here, so a behavior
+    the pipeline attributes it via token_similarity (asserted here, so a behavior
     change is caught). Ground truth still labels it a NON-link: the reject
     decision is the recorded fact reward policy uses, and the manifest row
-    charges this match against jaccard precision (the pinned floor accounts
+    charges this match against token_similarity precision (the pinned floor accounts
     for it — measuring discrimination, not just recall)."""
     session = "sess-sim-bait"
     bait = world.fire_gateway(
@@ -1311,7 +1311,7 @@ def scenario_false_positive_bait(world: SimWorld) -> None:
     assert len(attributions) == 1, attributions
     match = attributions[0]
     assert match.inference_call_id == bait
-    assert match.attribution_source == AttributionSource.JACCARD
+    assert match.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert match.similarity_score >= 0.9  # retyped code is near-identical
 
     world.expect(
@@ -1319,10 +1319,10 @@ def scenario_false_positive_bait(world: SimWorld) -> None:
         bait,
         commit=after,
         file="app/billing/credit_memo.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=False,
         note=(
-            "rejected then retyped by hand: pipeline attributes via jaccard "
+            "rejected then retyped by hand: pipeline attributes via token_similarity "
             "(asserted), ground truth counts it a false positive"
         ),
     )
@@ -1387,13 +1387,13 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
     match = attributions[0]
     assert match.commit_sha == rebased_sha
     assert match.inference_call_id == rebase_completion
-    assert match.attribution_source == AttributionSource.JACCARD
+    assert match.attribution_source == AttributionSource.TOKEN_SIMILARITY
     world.expect(
         "rebase_survival",
         rebase_completion,
         commit=rebased_sha,
         file="app/billing/collections.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=True,
         note="rebased SHA falls back to Jaccard after SHA rewrite",
     )
@@ -1423,15 +1423,15 @@ def scenario_rebase_squash_survival(world: SimWorld) -> None:
     match = attributions[0]
     assert match.commit_sha == squash_sha
     assert match.inference_call_id == squash_completion
-    assert match.attribution_source == AttributionSource.JACCARD
+    assert match.attribution_source == AttributionSource.TOKEN_SIMILARITY
     world.expect(
         "squash_survival",
         squash_completion,
         commit=squash_sha,
         file="app/billing/settlements.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=True,
-        note="squash-merge falls back to jaccard attribution after commit rewrite",
+        note="squash-merge falls back to token_similarity attribution after commit rewrite",
     )
 
 
@@ -1541,7 +1541,7 @@ def scenario_ci_lineage_recovery(world: SimWorld) -> None:
         (".github/workflows/lint.yml", c2, c4),
     }, pairs
     # Enrichment: the failed commit is c2, which attributes to the statement-run
-    # completion (jaccard, applied verbatim).
+    # completion (token_similarity, applied verbatim).
     assert all(p.failed_inference_call_ids == [recov] for p in result.pairs)
     assert not result.skipped
     assert sorted(result.kept_diff_line_counts) == [1, 2]
@@ -1556,7 +1556,7 @@ def scenario_ci_lineage_recovery(world: SimWorld) -> None:
         recov,
         commit=c2,
         file="app/billing/statement_runs.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=True,
         note="The completion at the failed commit enriches both Recovery pairs.",
     )
@@ -1754,7 +1754,7 @@ def scenario_confidence_resolution(world: SimWorld) -> None:
             inference_call_id,
             commit=sha,
             file=file,
-            attribution="git_notes",
+            attribution="session_commit_observation",
             true_link=True,
             reward_min=reward_min,
             note=note,
@@ -1877,7 +1877,7 @@ def scenario_dpo_retry_loop(world: SimWorld) -> None:
             inference_call_id,
             commit=sha,
             file=file,
-            attribution="jaccard",
+            attribution="token_similarity",
             true_link=True,
             note=note,
         )
@@ -1970,7 +1970,7 @@ def scenario_split_and_bulk(world: SimWorld) -> None:
             inference_call_id,
             commit=sha,
             file=file,
-            attribution="jaccard",
+            attribution="token_similarity",
             true_link=True,
             note=note,
         )
@@ -2271,7 +2271,7 @@ def scenario_out_of_order_webhooks(world: SimWorld) -> None:
             inference_call_id,
             commit=sha,
             file=file,
-            attribution="jaccard",
+            attribution="token_similarity",
             true_link=True,
             note=note,
         )
@@ -2341,7 +2341,7 @@ def scenario_quarantine_shift(world: SimWorld) -> None:
         q1,
         commit=k1,
         file="app/billing/disputes.py",
-        attribution="jaccard",
+        attribution="token_similarity",
         true_link=True,
         reward_min=0.66,
         note="quarantined and released mid-run; ends visible",
@@ -2387,7 +2387,7 @@ def scenario_clock_skew(world: SimWorld) -> None:
             inference_call_id,
             commit=sha,
             file=file,
-            attribution="jaccard",
+            attribution="token_similarity",
             true_link=True,
             note=note,
         )
@@ -2490,7 +2490,7 @@ def scenario_rlvr_round_trip(world: SimWorld) -> None:
     assert task["reward_source"] == "resolved_ci_pass"
     assert task["verifier_results"][0]["result"] == "passed"
     assert task["ci_resolution"]["verdict"] == "passed"
-    assert task["attribution_source"] == "git_notes"
+    assert task["attribution_source"] == "session_commit_observation"
     assert "round_to_nickel" in task["reference_patch"]
 
     # THE round-trip, from nothing but the exported row and the mirror.
@@ -2521,7 +2521,7 @@ def scenario_rlvr_round_trip(world: SimWorld) -> None:
         fix,
         commit=r2,
         file="app/billing/rounding.py",
-        attribution="git_notes",
+        attribution="session_commit_observation",
         true_link=True,
         note="exported task's gold patch; round-trip verified red→green",
     )

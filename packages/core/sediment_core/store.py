@@ -51,8 +51,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import (
     ARRAY,
     JSON,
-    TSTZMULTIRANGE,
-    Range,
     aggregate_order_by,
     array,
     distinct_on,
@@ -839,6 +837,8 @@ class PushSummary:
     repository_host: ForgeHost
     repository_id: ProviderRepositoryId
     ref: NonEmptyId | None = None  # Only delivery navigation needs the ref.
+    commit_coverage: str = "unknown"
+    commit_shas: tuple[CommitSha, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1646,7 +1646,7 @@ class _FactReadMixin:
             if captured_through.utcoffset() is None:
                 raise ValueError("captured_through must be timezone-aware")
             statement = (
-                _select_push_summary()
+                _select_push_summary(membership=True)
                 .where(
                     *_fact_conditions(org_id, FactTable.PUSHES, False),
                     pushes.c.captured_at <= captured_through,
@@ -3648,43 +3648,38 @@ class _FactSnapshot(_FactReadMixin):
     def report_share_candidates(
         self,
         org_id: OrgId,
-        activity: list[tuple[datetime, datetime]],
-        note_activity: list[tuple[datetime, datetime]],
-        sessions: set[str],
+        windows: list[tuple[str, datetime, datetime]],
         limit: int | None,
         *,
-        captured_through: datetime,
-        check_only: bool = False,
+        captured_through: datetime | None,
     ) -> list[ReportInferenceCall]:
-        """Apply inclusive scoring windows and Session eligibility before byte and row limits."""
+        """Apply qualified Session intervals before charging payload budgets."""
         _validate_bounded_fact_read(captured_through, limit, "Attribution candidate")
+        if not windows:
+            return []
         c = inference_calls.c
-
-        def within(spans):
-            lower = min(lo for lo, _ in spans)
-            upper = max(hi for _, hi in spans)
-            # Keep an indexable time bound and exclude gaps between Pushes.
-            condition = c.observed_at.between(lower, upper)
-            if len(spans) == 1:
-                return condition
-            ranges = [Range(lo, hi, bounds="[]") for lo, hi in spans]
-            return and_(
-                condition,
-                c.observed_at.bool_op("<@")(literal(ranges, type_=TSTZMULTIRANGE)),
+        sessions, starts, ends = zip(*windows, strict=True)
+        bounds = select(
+            func.unnest(literal(list(sessions), type_=ARRAY(c.session_id.type))).label(
+                "sid"
+            ),
+            func.unnest(literal(list(starts), type_=ARRAY(c.observed_at.type))).label(
+                "lo"
+            ),
+            func.unnest(literal(list(ends), type_=ARRAY(c.observed_at.type))).label(
+                "hi"
+            ),
+        ).subquery()
+        population = and_(
+            c.observed_at.between(min(starts), max(ends)),
+            select(literal(1))
+            .select_from(bounds)
+            .where(
+                c.session_id == bounds.c.sid,
+                c.observed_at.between(bounds.c.lo, bounds.c.hi),
             )
-
-        population = within(activity)
-        if sessions:
-            population = or_(
-                population,
-                and_(
-                    within(note_activity),
-                    c.session_id
-                    == func.any(
-                        literal(sorted(sessions), type_=ARRAY(c.session_id.type))
-                    ),
-                ),
-            )
+            .exists(),
+        )
         return _read_report_calls(
             self._connection,
             (
@@ -3695,7 +3690,6 @@ class _FactSnapshot(_FactReadMixin):
             ),
             limit,
             "Attribution candidate cohort",
-            check_only=check_only,
         )
 
     def report_missing_pushes(
@@ -5232,19 +5226,26 @@ def _session_dossier_timeline(
     return timeline
 
 
-def _select_push_summary(*, include_ref: bool = False):
+def _select_push_summary(*, include_ref: bool = False, membership: bool = False):
     return select(
         *(
-            pushes.c[name]
+            pushes.c.commit_shas[1:2048].label("commit_shas")
+            if name == "commit_shas"
+            else pushes.c[name]
             for name in PushSummary.__dataclass_fields__
-            if include_ref or name != "ref"
+            if (include_ref or name != "ref")
+            and (membership or name not in {"commit_coverage", "commit_shas"})
         )
     )
 
 
 def _push_summary(row: Mapping) -> PushSummary:
     return PushSummary(
-        **{**row, "repository_provider": ForgeProvider(row["repository_provider"])}
+        **{
+            **row,
+            "repository_provider": ForgeProvider(row["repository_provider"]),
+            "commit_shas": tuple(row.get("commit_shas", ())),
+        }
     )
 
 

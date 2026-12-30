@@ -241,11 +241,11 @@ def test_recovery_preserves_symmetric_inferred_enrichment_and_counts_gaps():
     failed = RecoveryAttributionEvidence(
         "failed",
         "failed-session",
-        (AttributionSource.JACCARD,),
+        (AttributionSource.TOKEN_SIMILARITY,),
         ("failed-observation",),
     )
     fixed = RecoveryAttributionEvidence(
-        "fixed", "fixed-session", (AttributionSource.GIT_NOTES,), ()
+        "fixed", "fixed-session", (AttributionSource.SESSION_COMMIT_OBSERVATION,), ()
     )
     sample = replace(
         _sample(
