@@ -1299,12 +1299,14 @@ def _assemble_model_report(
                 if resolved.key is None:
                     continue
                 mirror = mirrors.open_repository(resolved.key)
-                membership = (
-                    mirror.push_range(push, scoring.max_commits_per_push)
-                    if mirror is not None
-                    else indexed_range(push, scoring.max_commits_per_push)
-                )
-                if membership is not None:
+                if mirror is None:
+                    indexed = indexed_range(push, scoring.max_commits_per_push)
+                    commits = list(indexed.commits) if indexed else []
+                else:
+                    commits = mirror.list_push_commits(
+                        push, scoring.max_commits_per_push
+                    )
+                if commits:
                     window = (
                         push.captured_at
                         - timedelta(
@@ -1318,7 +1320,7 @@ def _assemble_model_report(
                             max(window[0], bounds[0]),
                             min(window[1], bounds[1] - timedelta(microseconds=1)),
                         )
-                    for sha in membership.commits:
+                    for sha in commits:
                         share_commits[CommitKey(resolved.key, sha)].add(window)
             if evidence.sources is not None and share_commits:
                 notes = snapshot.report_share_notes(
