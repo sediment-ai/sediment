@@ -50,8 +50,8 @@ ORG = "acme-corp"
 REPO = "acme-corp/backend-service"
 IDENTITY = RepositoryIdentity(ForgeProvider.GITHUB, "github.com", "101")
 
-# Shares 6 of CART's 9 token types (jaccard 0.6): above the notes floor
-# (0.3), below the org-wide jaccard threshold (0.7) — the "weaker but noted"
+# Shares 6 of CART's 9 token types (token_similarity 0.6): above the notes floor
+# (0.3), below the org-wide token_similarity threshold (0.7) — the "weaker but noted"
 # candidate.
 CART_PARTIAL = "class ShoppingCart:\n    def add_item(self, item):\n        pass\n"
 
@@ -144,12 +144,12 @@ def test_observed_commit_correlates_deterministically(
     first = derive_attributions(store, mirrors, ORG)
     assert len(first) == 1
     c = first[0]
-    assert c.attribution_source == AttributionSource.GIT_NOTES
+    assert c.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
     assert (c.repo, c.commit_sha, c.file_path) == (REPO, head, "math_utils.py")
     assert c.session_id == "sess-noted"
     assert c.inference_call_id == fib.inference_call_id
     assert c.similarity_score == 1.0
-    assert c.provenance.policy_version == "3"
+    assert c.provenance.policy_version == "4"
     assert c.provenance.quarantine_revision == 0
 
     assert derive_attributions(store, mirrors, ORG) == first
@@ -166,10 +166,10 @@ def test_unstamped_commit_falls_back_to_jaccard(tmp_path: Path, postgres_store) 
     result = derive_attributions(store, mirrors, ORG)
     assert len(result) == 1
     c = result[0]
-    assert c.attribution_source == AttributionSource.JACCARD
+    assert c.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert c.inference_call_id == fib.inference_call_id
     assert c.session_id == "sess-1"  # the completion's real session (ADR 0002)
-    assert c.similarity_score >= AttributionPolicy().jaccard.min_similarity
+    assert c.similarity_score >= AttributionPolicy().token_similarity.min_similarity
 
 
 def test_structured_tool_call_correlates_without_persisted_scoring_text(
@@ -209,7 +209,9 @@ def test_structured_tool_call_correlates_without_persisted_scoring_text(
     assert len(first) == 1
     assert first[0].inference_call_id == call.inference_call_id
     assert first[0].session_id == call.session_id
-    assert first[0].similarity_score >= AttributionPolicy().jaccard.min_similarity
+    assert (
+        first[0].similarity_score >= AttributionPolicy().token_similarity.min_similarity
+    )
     assert derive_attributions(store, mirrors, ORG) == first
 
 
@@ -251,7 +253,7 @@ def test_observations_supersede_jaccard_for_same_commit_file(
     result = derive_attributions(store, mirrors, ORG)
     assert len(result) == 1
     c = result[0]
-    assert c.attribution_source == AttributionSource.GIT_NOTES
+    assert c.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
     assert c.session_id == "sess-noted"
     assert c.inference_call_id == noted.inference_call_id
     assert c.similarity_score == pytest.approx(0.6)
@@ -280,7 +282,9 @@ def test_explicit_observation_map_overrides_stored_observations(
 
     assert len(result.attributions) == 1
     attribution = result.attributions[0]
-    assert attribution.attribution_source == AttributionSource.GIT_NOTES
+    assert (
+        attribution.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
+    )
     assert attribution.session_id == "sess-earlier"
     assert attribution.inference_call_id == earlier.inference_call_id
 
@@ -310,7 +314,7 @@ def test_git_notes_in_mirror_are_ignored_without_observation_fact(
 
     result = derive_attributions(store, mirrors, ORG)
     assert [(c.attribution_source, c.session_id) for c in result] == [
-        (AttributionSource.JACCARD, "sess-other")
+        (AttributionSource.TOKEN_SIMILARITY, "sess-other")
     ]
 
 
@@ -325,7 +329,9 @@ def test_multiple_session_commit_observations_union_for_commit(
     store.store_inference_call(_inference_call("sess-noted", FIB))
 
     result = derive_attributions(store, mirrors, ORG)
-    assert [c.attribution_source for c in result] == [AttributionSource.GIT_NOTES]
+    assert [c.attribution_source for c in result] == [
+        AttributionSource.SESSION_COMMIT_OBSERVATION
+    ]
     assert result[0].session_id == "sess-noted"
 
 
@@ -346,14 +352,14 @@ def test_rederivation_changed_policy_same_facts_consistent_results(
     store.store_inference_call(_inference_call("sess-2", CART))  # 0.6 vs CART_PARTIAL
 
     strict = AttributionPolicy(
-        jaccard=SimilarityPolicy(
+        token_similarity=SimilarityPolicy(
             min_similarity=0.7,
             lookback_window_minutes=60,
         ),
         policy_version="strict",
     )
     loose = AttributionPolicy(
-        jaccard=SimilarityPolicy(
+        token_similarity=SimilarityPolicy(
             min_similarity=0.5,
             lookback_window_minutes=60,
         ),
@@ -371,7 +377,7 @@ def test_rederivation_changed_policy_same_facts_consistent_results(
     # threshold and carries that policy's version in its provenance.
     for result, policy in ((strict_result, strict), (loose_result, loose)):
         for c in result:
-            assert c.similarity_score >= policy.jaccard.min_similarity
+            assert c.similarity_score >= policy.token_similarity.min_similarity
             assert c.provenance.policy_version == policy.policy_version
     # And each policy is reproducible: same facts, same policy, same output.
     assert derive_attributions(store, mirrors, ORG, strict) == strict_result
@@ -399,7 +405,7 @@ def test_quarantined_completion_never_correlates(
         fib.inference_call_id,
         reason="leaked ingest token",
     )
-    # Neither notes attribution (its session is noted) nor the jaccard
+    # Neither notes attribution (its session is noted) nor the token_similarity
     # fallback may see it now.
     assert derive_attributions(store, mirrors, ORG) == []
 
@@ -641,7 +647,9 @@ def test_inference_call_observed_just_after_push_still_correlates(
     store.store_inference_call(late)
 
     result = derive_attributions(store, mirrors, ORG)
-    assert [c.attribution_source for c in result] == [AttributionSource.GIT_NOTES]
+    assert [c.attribution_source for c in result] == [
+        AttributionSource.SESSION_COMMIT_OBSERVATION
+    ]
 
     too_late = AttributionPolicy(post_push_grace_period_minutes=1)
     assert derive_attributions(store, mirrors, ORG, too_late) == []
@@ -657,7 +665,9 @@ def test_non_utf8_diff_never_crashes_the_derivation(
     store.store_inference_call(_inference_call("sess-1", "x = 1  # caf\n"))
 
     result = derive_attributions(store, mirrors, ORG)
-    assert [c.attribution_source for c in result] == [AttributionSource.JACCARD]
+    assert [c.attribution_source for c in result] == [
+        AttributionSource.TOKEN_SIMILARITY
+    ]
     assert result[0].file_path == "legacy.py"
 
 
@@ -706,6 +716,36 @@ def test_attribution_uses_quoted_file_additions_and_counts_section_loss_once(
         for row in result.attributions
     ] == [(path, call.inference_call_id, 1.0)]
     assert result.skipped == {"no_match": 1, "unsupported_diff_section": 1}
-    assert result.attributions[0].provenance.policy_version == "3"
+    assert result.attributions[0].provenance.policy_version == "4"
     assert derive_attribution_result(first_store, mirrors, ORG) == result
     assert derive_attribution_result(shuffled_store, mirrors, ORG) == result
+
+
+def test_deletion_scores_under_explicit_selection_and_scorer(tmp_path, postgres_store):
+    from sediment_derive.scoring import JaccardScorer
+
+    work = make_work_repo(tmp_path)
+    path = 'a "special"\tfile.zz'
+    (work / path).write_text(FIB)
+    base = commit_all(work, "before deletion")
+    (work / path).unlink()
+    head = commit_all(work, "remove code")
+    store, mirrors, push = _mirror_and_store(tmp_path, postgres_store, work, base, head)
+    store.store_inference_call(_inference_call("writer", FIB))
+    _observe(store, push, head, "writer")
+    assert derive_attribution_result(store, mirrors, ORG).skipped == {
+        "file_not_selected": 1
+    }
+    policy = AttributionPolicy(extensions=(".zz",))
+    [row] = derive_attributions(store, mirrors, ORG, policy)
+    [observation] = store.read_session_commit_observations(ORG)
+    assert row.file_path == path
+    assert row.similarity_score == 1
+    assert row.session_commit_observation_ids == (observation.observation_id,)
+    assert row.attribution_source.value == "session_commit_observation"
+    assert row.inference_method == JaccardScorer().version
+    scorer = JaccardScorer(version="experiment")
+    [changed] = derive_attributions(store, mirrors, ORG, policy, scorer=scorer)
+    assert changed.provenance.policy_digest != row.provenance.policy_digest
+    assert changed.inference_method == scorer.version
+    assert policy.digest() != AttributionPolicy().digest()

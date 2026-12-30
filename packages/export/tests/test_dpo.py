@@ -146,7 +146,7 @@ def _attributed_completion(
         commit_sha=commit_sha,
         file_path=file_path,
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=list(decisions),
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
@@ -216,9 +216,13 @@ def test_ci_pass_pairs_against_ci_fail_for_the_same_prompt_and_model() -> None:
     assert pair.metadata.org_id == ORG
     assert pair.metadata.ci_reliability == pytest.approx(1.0)
 
-    assert out.rows[0].metadata.chosen_attribution_source == AttributionSource.GIT_NOTES
     assert (
-        out.rows[0].metadata.rejected_attribution_source == AttributionSource.GIT_NOTES
+        out.rows[0].metadata.chosen_attribution_source
+        == AttributionSource.SESSION_COMMIT_OBSERVATION
+    )
+    assert (
+        out.rows[0].metadata.rejected_attribution_source
+        == AttributionSource.SESSION_COMMIT_OBSERVATION
     )
     assert out.rows[0].metadata.chosen_session_commit_observation_ids == ()
     assert out.rows[0].metadata.rejected_session_commit_observation_ids == ()
@@ -799,8 +803,8 @@ def test_dpo_row_contains_trl_completions_and_metadata_only() -> None:
                 },
             },
             "split": "train",
-            "schema_id": ("https://sediment.so/schemas/training-rows/dpo-pair/v4.json"),
-            "schema_version": 4,
+            "schema_id": ("https://sediment.so/schemas/training-rows/dpo-pair/v5.json"),
+            "schema_version": 5,
             "chosen_repository_identity": {
                 "provider": "github",
                 "host": "github.com",
@@ -811,8 +815,8 @@ def test_dpo_row_contains_trl_completions_and_metadata_only() -> None:
                 "host": "github.com",
                 "repository_id": "101",
             },
-            "chosen_attribution_source": "git_notes",
-            "rejected_attribution_source": "git_notes",
+            "chosen_attribution_source": "session_commit_observation",
+            "rejected_attribution_source": "session_commit_observation",
             "chosen_session_commit_observation_ids": (),
             "rejected_session_commit_observation_ids": (),
         },
@@ -865,7 +869,7 @@ def test_dpo_v2_keeps_both_selected_members_source_metadata(recipe):
             decisions=[_decision(accepted=True)],
             ci_outcomes=[_ci(CIResult.PASSED)],
         ),
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         session_commit_observations=(fact,),
     )
     rejected = _attributed_completion(
@@ -880,8 +884,11 @@ def test_dpo_v2_keeps_both_selected_members_source_metadata(recipe):
     )
     [row] = result.rows
     assert row.metadata.recipe_version == 2
-    assert row.metadata.chosen_attribution_source == AttributionSource.JACCARD
-    assert row.metadata.rejected_attribution_source == AttributionSource.GIT_NOTES
+    assert row.metadata.chosen_attribution_source == AttributionSource.TOKEN_SIMILARITY
+    assert (
+        row.metadata.rejected_attribution_source
+        == AttributionSource.SESSION_COMMIT_OBSERVATION
+    )
     assert row.metadata.chosen_session_commit_observation_ids == ("chosen-observation",)
     assert row.metadata.rejected_session_commit_observation_ids == ()
     assert "session_commit_unobserved" not in result.skipped
@@ -1088,10 +1095,10 @@ def test_distinct_responses_preserve_exact_payload_and_versioned_evidence(recipe
     assert row.rejected == [{"role": "assistant", "content": "def fib(n): return 0"}]
     assert row.metadata.recipe_id == recipe
     assert row.metadata.recipe_version == 2
-    assert row.metadata.schema_version == 4
+    assert row.metadata.schema_version == 5
     assert (
         row.metadata.schema_id
-        == "https://sediment.so/schemas/training-rows/dpo-pair/v4.json"
+        == "https://sediment.so/schemas/training-rows/dpo-pair/v5.json"
     )
     assert row.metadata.chosen_completion_id == "chosen"
     assert row.metadata.rejected_completion_id == "rejected"

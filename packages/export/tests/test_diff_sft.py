@@ -230,7 +230,7 @@ def _attributed_completion(
     decisions: list[DeveloperDecision] = (),
     ci_outcomes: list[CIOutcome] = (),
     similarity_score: float = 1.0,
-    attribution_source: AttributionSource = AttributionSource.GIT_NOTES,
+    attribution_source: AttributionSource = AttributionSource.SESSION_COMMIT_OBSERVATION,
     split: str = "train",
 ) -> AttributedCompletion:
     return AttributedCompletion(
@@ -320,7 +320,7 @@ def test_multi_file_group_becomes_one_sample_with_confidence_as_the_min(
         file_path="cart.py",
         decisions=[_decision(accepted=True, explicit=False)],
         ci_outcomes=[_ci(CIResult.PASSED, sha=head)],
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         similarity_score=0.5,
     )
 
@@ -398,8 +398,8 @@ def test_multi_file_group_becomes_one_sample_with_confidence_as_the_min(
     assert forward_path.read_bytes() == shuffled_path.read_bytes()
 
     assert out.rows[0].metadata.attribution_sources == (
-        AttributionSource.GIT_NOTES,
-        AttributionSource.JACCARD,
+        AttributionSource.SESSION_COMMIT_OBSERVATION,
+        AttributionSource.TOKEN_SIMILARITY,
     )
     assert out.rows[0].metadata.source_ids.session_commit_observation_ids == (
         "selected-source",

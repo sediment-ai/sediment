@@ -352,10 +352,10 @@ def test_pinned_dpo_successors_publish_v2_evidence_and_refuse_historical_rows(
         {"role": "assistant", "content": "def fib(n): return 0"}
     ]
     assert evidence["metadata"]["recipe_version"] == 2
-    assert evidence["metadata"]["schema_version"] == 4
+    assert evidence["metadata"]["schema_version"] == 5
     assert (
         evidence["canonical_schema"]
-        == "https://sediment.so/schemas/training-rows/dpo-pair/v4.json"
+        == "https://sediment.so/schemas/training-rows/dpo-pair/v5.json"
     )
     historical = copy.deepcopy(canonical[0].body)
     historical["metadata"].update(

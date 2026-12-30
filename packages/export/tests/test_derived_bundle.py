@@ -171,7 +171,7 @@ def test_complete_bundle_defaults_to_every_user_in_the_organization(
     ]
     assert [row.session_id for row in bundle.rollouts] == [completion.session_id]
     assert bundle.inference_calls == (completion,)
-    assert bundle.policy.attribution.policy_version == "3"
+    assert bundle.policy.attribution.policy_version == "4"
     assert bundle.excluded == {}
     assert bundle.as_of == T0 + timedelta(minutes=10)
     assert (
@@ -497,8 +497,8 @@ def test_rich_ci_fact_round_trips_through_canonical_bundle_v6(
 
     assert bundle.attributed_completions[0].ci_outcomes == [outcome]
     assert bundle.rollouts[0].terminal_outcomes == [outcome]
-    assert manifest["bundle_schema_version"] == 11
-    assert manifest["implementation_versions"]["attribution"] == "3"
+    assert manifest["bundle_schema_version"] == 12
+    assert manifest["implementation_versions"]["attribution"] == "4"
     assert read_derived_bundle(destination) == bundle
 
 
@@ -749,7 +749,7 @@ def test_identified_bundle_retains_complete_population_and_exact_sources(
     destination = write_derived_bundle(bundle, tmp_path / "bundle")
     assert read_derived_bundle(destination) == bundle
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["bundle_schema_version"] == 11
+    assert manifest["bundle_schema_version"] == 12
     assert manifest["repository_population"] == "scoped-repository-witnesses-v1"
     assert manifest["implementation_versions"]["repository_identity"] == "3"
     assert set(manifest["files"]) == {

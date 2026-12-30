@@ -55,7 +55,7 @@ def test_confidence_selects_repository_identity_before_shared_sha():
         commit_sha="a" * 40,
         file_path="file.py",
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=[],
         ci_outcomes=[good, bad],
         provenance=Provenance("4", 0),

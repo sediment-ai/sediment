@@ -196,7 +196,7 @@ class DPOMetadata:
     chosen_session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     rejected_session_commit_observation_ids: tuple[NonEmptyId, ...] = ()
     schema_id: Literal[DPO_PAIR_SCHEMA_ID] = DPO_PAIR_SCHEMA_ID
-    schema_version: Literal[4] = DPO_PAIR_SCHEMA_VERSION
+    schema_version: Literal[5] = DPO_PAIR_SCHEMA_VERSION
 
 
 @dataclass(frozen=True)

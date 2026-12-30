@@ -32,8 +32,13 @@ from sediment_core import (
 )
 from sediment_cli import transcript
 from sediment_core.postgres_schema import push_commits, pushes
-from sediment_derive import MirrorManager
-from sediment_derive.attribution import AttributionSource
+from sediment_derive import MirrorManager, CommitKey
+from sediment_derive.attribution import (
+    AttributionSource,
+    AttributionPolicy,
+    derive_attribution_result,
+    derive_commit_attributions,
+)
 from sediment_derive.ci_resolution import (
     CIResolutionPolicy,
     CommitVerdictPolicy,
@@ -358,7 +363,7 @@ def test_qualified_sources_and_tenant_isolation(
     for row in source:
         assert row.org_id == "alpha"
         assert row.inference_call_id == "recursive"
-        assert row.attribution_source == AttributionSource.GIT_NOTES
+        assert row.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
         assert row.repository_identity.repository_id == "101"
         assert row.source_push_id == "both"
         assert [d.decision_id for d in row.decisions] == [
@@ -378,8 +383,8 @@ def test_qualified_sources_and_tenant_isolation(
         "alternative",
         "independent",
     )
-    assert declined.attribution_source == AttributionSource.JACCARD
-    assert accepted.attribution_source == AttributionSource.JACCARD
+    assert declined.attribution_source == AttributionSource.TOKEN_SIMILARITY
+    assert accepted.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert (declined.source_push_id, accepted.source_push_id) == ("both", "last")
     assert declined.ci_outcomes == [] and accepted.ci_outcomes == []
     assert (
@@ -400,7 +405,9 @@ def test_qualified_sources_and_tenant_isolation(
     [alpha_rollout] = alpha.rollouts
     assert alpha_rollout.org_id == "alpha"
     assert alpha_rollout.session_id == "one"
-    assert alpha_rollout.attribution_source == AttributionSource.GIT_NOTES
+    assert (
+        alpha_rollout.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
+    )
     assert [c.commit_sha for c in alpha_rollout.commits] == [ontology_history.source]
     assert [o.outcome_id for o in alpha_rollout.terminal_outcomes] == ["green"]
     assert [o.observation_id for o in alpha_rollout.session_commit_observations] == [
@@ -418,7 +425,7 @@ def test_qualified_sources_and_tenant_isolation(
     [beta_rollout] = beta.rollouts
     assert beta_rollout.org_id == "beta"
     assert beta_rollout.session_id == "two"
-    assert beta_rollout.attribution_source == AttributionSource.JACCARD
+    assert beta_rollout.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert [c.commit_sha for c in beta_rollout.commits] == [ontology_history.head]
     assert beta_rollout.terminal_outcomes == []
     assert beta_rollout.session_commit_observations == ()
@@ -726,9 +733,19 @@ def test_a_payload_cannot_choose_its_own_source(ontology_facts, postgres_store_f
 def test_an_incomplete_commit_list_withholds_no_evidence(
     ontology_facts, ontology_history, replay
 ):
-    """Coverage says what the forge listed; it never narrows the pushed range."""
+    """Match complete and incomplete GitHub lists to the same real Git history."""
     _, _, original = replay(ontology_facts)
     for coverage, commits, declared in (
+        (
+            PushCommitCoverage.COMPLETE,
+            [ontology_history.source, ontology_history.head],
+            2,
+        ),
+        (
+            PushCommitCoverage.UNKNOWN,
+            [f"{i:040x}" for i in range(1, 2048)] + [ontology_history.head],
+            None,
+        ),
         (PushCommitCoverage.PARTIAL, [ontology_history.head], 2),
         (PushCommitCoverage.UNKNOWN, [], None),
     ):
@@ -1417,3 +1434,106 @@ def test_workflow_recovery_survives_delayed_receipts(
         assert pair.recovery_diff == expected
         samples.append(pair)
     assert samples[0] == samples[1]
+
+
+def test_push_ownership_replay_declines_unresolved_earlier_membership(
+    ontology_facts, ontology_history, postgres_store, tmp_path
+):
+    from collections import Counter
+    from sediment_derive.mirror import git_timeout_budget
+
+    store = postgres_store
+    mirrors = MirrorManager(tmp_path / "mirrors")
+    target = ontology_history.source
+    facts = _replace(
+        ontology_facts,
+        Push,
+        "both",
+        commit_coverage=PushCommitCoverage.PARTIAL,
+        commit_shas=[ontology_history.head],
+        declared_commit_count=2,
+    )
+    early = next(
+        fact for fact in facts if isinstance(fact, Push) and fact.push_id == "both"
+    )
+    later = early.model_copy(
+        update=dict(
+            push_id="later",
+            ref="refs/heads/other",
+            after_sha=target,
+            commit_shas=[target],
+            declared_commit_count=1,
+            commit_coverage=PushCommitCoverage.COMPLETE,
+            captured_at=CUTOFF,
+        )
+    )
+    deliver(store, mirrors, [later, *facts])
+    context = read_repository_context(store, "alpha", as_of=CUTOFF)
+    key = context.resolve_fact(early).key
+
+    def investigate(manager, policy):
+        skipped = Counter()
+        rows = derive_commit_attributions(
+            store,
+            manager,
+            "alpha",
+            target,
+            policy,
+            repository_context=context,
+            note_session_ids_by_commit={CommitKey(key, target): frozenset({"one"})},
+            skipped=skipped,
+        )
+        return {row.source_push_id for row in rows}, skipped
+
+    policy = AttributionPolicy()
+    owners, skips = investigate(mirrors, policy)
+    assert owners == {"both"}
+    assert not skips["push_membership_unknown"]
+    for manager, settings in [
+        (mirrors, AttributionPolicy(max_commits_per_push=1)),
+        (MirrorManager(tmp_path / "absent"), policy),
+    ]:
+        owners, skips = investigate(manager, settings)
+        assert not owners
+        assert skips["push_membership_unknown"] == 1
+        result = derive_attribution_result(
+            store, manager, "alpha", settings, as_of=CUTOFF
+        )
+        assert result.skipped["push_membership_unknown"] == 1
+        assert all(row.commit_sha != target for row in result.attributions)
+    with git_timeout_budget(0):
+        result = derive_attribution_result(store, mirrors, "alpha", as_of=CUTOFF)
+        assert result.skipped["push_membership_unknown"] == 1
+        assert not result.attributions
+
+    def visible(at):
+        with store.read_snapshot() as snapshot:
+            streamed = list(
+                snapshot.iter_attribution_pushes(
+                    "alpha",
+                    repository_key=("github", "github.com", "101"),
+                    captured_through=at,
+                )
+            )
+            full = snapshot.read_pushes("alpha", captured_through=at)
+            assert [
+                (row.push_id, row.commit_coverage, row.commit_shas) for row in streamed
+            ] == [
+                (row.push_id, row.commit_coverage, tuple(row.commit_shas))
+                for row in full
+            ]
+            return [row.push_id for row in streamed]
+
+    assert visible(early.captured_at) == ["both"]
+    assert visible(CUTOFF) == ["both", "later"]
+    store.quarantine_fact(
+        "alpha", FactTable.PUSHES, "both", reason="hide earlier range"
+    )
+    assert visible(early.captured_at) == []
+    assert visible(CUTOFF) == ["later"]
+    context = read_repository_context(store, "alpha", as_of=CUTOFF)
+    assert investigate(mirrors, policy)[0] == {"later"}
+    store.release_fact("alpha", FactTable.PUSHES, "both", reason="restore range")
+    assert visible(CUTOFF) == ["both", "later"]
+    context = read_repository_context(store, "alpha", as_of=CUTOFF)
+    assert investigate(mirrors, policy)[0] == {"both"}

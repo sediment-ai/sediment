@@ -156,8 +156,8 @@ def _attribution_candidates(
     grace = timedelta(minutes=policy.post_push_grace_period_minutes)
     lookback = timedelta(
         minutes=max(
-            policy.jaccard.lookback_window_minutes,
-            policy.git_notes.lookback_window_minutes,
+            policy.token_similarity.lookback_window_minutes,
+            policy.session_commit_observation.lookback_window_minutes,
         )
     )
     candidates = []
@@ -248,8 +248,8 @@ def load_operational_cohort(
             bounds[1]
             + timedelta(
                 minutes=max(
-                    attribution_policy.git_notes.lookback_window_minutes,
-                    attribution_policy.jaccard.lookback_window_minutes,
+                    attribution_policy.session_commit_observation.lookback_window_minutes,
+                    attribution_policy.token_similarity.lookback_window_minutes,
                 )
             ),
         )

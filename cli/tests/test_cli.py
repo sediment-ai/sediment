@@ -1877,7 +1877,7 @@ def test_dpo_contrast_matches_direct_and_offline_bundle(
     assert row["rejected"] == [{"role": "assistant", "content": _FIB_RED}]
     assert row["metadata"]["recipe_id"] == recipe
     assert row["metadata"]["recipe_version"] == 2
-    assert row["metadata"]["schema_version"] == 4
+    assert row["metadata"]["schema_version"] == 5
     assert row["metadata"]["chosen_completion_id"] == "inference-a"
     assert row["metadata"]["rejected_completion_id"] == "inference-b"
     assert FactStore(cli_db).read_inference_calls("testorg") == before

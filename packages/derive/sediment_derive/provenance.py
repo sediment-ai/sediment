@@ -3,7 +3,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
+
+
+def policy_hash(values: object) -> str:
+    """Hash the complete resolved policy using deterministic JSON."""
+    return hashlib.sha256(
+        json.dumps(
+            values,
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
 
 
 @dataclass(frozen=True)

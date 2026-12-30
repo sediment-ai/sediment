@@ -121,7 +121,7 @@ def test_empty_fact_snapshot_produces_a_complete_zero_report(
         postgres_store, MirrorManager(tmp_path / "mirrors"), "acme"
     )
 
-    assert report.provenance.attribution.policy_version == "3"
+    assert report.provenance.attribution.policy_version == "4"
     assert report.provenance.merge_retention.policy_version == "3"
     assert report.accepted_work.accepted_calls == 0
     assert report.edit_retention.observations == 0
@@ -591,7 +591,7 @@ def test_generator_hand_computed_progression_attrition_strata_and_cursor(
             repo="acme/backend",
             source_commit_sha=commits[stage],
             source_file_path="file.py",
-            attribution_source=AttributionSource.JACCARD,
+            attribution_source=AttributionSource.TOKEN_SIMILARITY,
             attribution_similarity_score=1.0,
             provenance=Provenance("1", 0),
             status="joined",

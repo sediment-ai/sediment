@@ -11,8 +11,9 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from sediment_derive import AttributionPolicy
 from jsonschema import Draft202012Validator, FormatChecker
-from sediment_derive import AbandonmentPolicy, AttributionPolicy, RolloutPolicy
+from sediment_derive import AbandonmentPolicy, RolloutPolicy
 from sediment_derive.abandonment import AcceptedSessionOutcome
 from sediment_derive.merge_retention import MergeMembershipOutcome
 from sediment_derive.survival import Fate
@@ -152,9 +153,9 @@ def test_cursor_agent_harness_contracts_publish_v2_successors() -> None:
         (REPO_ROOT / "schemas" / family / slug / "v2.json").is_file()
         for family, slug in _CURSOR_V2_CONTRACTS
     )
-    assert contracts[("training-rows", "nemo-gym-metadata")].version == 10
-    assert contracts[("training-rows", "sediment-rlvr-task")].version == 7
-    assert contracts[("training-rows", "swe-bench-task")].version == 7
+    assert contracts[("training-rows", "nemo-gym-metadata")].version == 11
+    assert contracts[("training-rows", "sediment-rlvr-task")].version == 8
+    assert contracts[("training-rows", "swe-bench-task")].version == 8
 
 
 def test_cursor_v2_contracts_preserve_published_v1_schemas() -> None:
@@ -173,16 +174,16 @@ def test_observation_successors_embed_exact_training_row_identities() -> None:
     sediment_fields = SedimentRolloutRow.__dataclass_fields__
     nemo_fields = NemoGymMetadata.__dataclass_fields__
 
-    assert sediment_fields["schema_version"].default == 10
+    assert sediment_fields["schema_version"].default == 11
     assert sediment_fields["schema_id"].default.endswith(
-        "/training-rows/sediment-rlvr-rollout/v10.json"
+        "/training-rows/sediment-rlvr-rollout/v11.json"
     )
-    assert nemo_fields["schema_version"].default == 10
+    assert nemo_fields["schema_version"].default == 11
     assert nemo_fields["schema_id"].default.endswith(
-        "/training-rows/nemo-gym-rollout/v10.json"
+        "/training-rows/nemo-gym-rollout/v11.json"
     )
-    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 7
-    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 7
+    assert SedimentTaskRow.__dataclass_fields__["schema_version"].default == 8
+    assert SWEBenchMetadata.__dataclass_fields__["schema_version"].default == 8
 
 
 def test_committed_catalog_matches_the_code_owned_registry() -> None:
@@ -282,12 +283,12 @@ def _valid_dpo_row() -> dict:
             "confidence_margin": 1.0,
             "provenance": {"chosen": provenance, "rejected": provenance},
             "split": "train",
-            "schema_id": ("https://sediment.so/schemas/training-rows/dpo-pair/v4.json"),
-            "schema_version": 4,
+            "schema_id": ("https://sediment.so/schemas/training-rows/dpo-pair/v5.json"),
+            "schema_version": 5,
             "chosen_repository_identity": None,
             "rejected_repository_identity": None,
-            "chosen_attribution_source": "git_notes",
-            "rejected_attribution_source": "jaccard",
+            "chosen_attribution_source": "session_commit_observation",
+            "rejected_attribution_source": "token_similarity",
             "chosen_session_commit_observation_ids": [],
             "rejected_session_commit_observation_ids": [],
         },
@@ -366,7 +367,7 @@ def _valid_bundle_manifest() -> dict:
         }
 
     return {
-        "bundle_schema_version": 11,
+        "bundle_schema_version": 12,
         "repository_population": "scoped-repository-witnesses-v1",
         "record_encoding": "sediment-record-json-v1",
         "identity_population": "complete-sessions-v1",
@@ -374,15 +375,18 @@ def _valid_bundle_manifest() -> dict:
         "org_id": "acme",
         "scope": {"since": None, "until": None, "users": None},
         "policy": {
-            "schema_version": 1,
+            "schema_version": 2,
             "attribution": {
                 "post_push_grace_period_minutes": 10,
+                "extensions": list(AttributionPolicy().extensions),
+                "exclude_patterns": list(AttributionPolicy().exclude_patterns),
+                "scorer_version": "jaccard-v1",
                 "max_commits_per_push": 20,
-                "git_notes": {
+                "session_commit_observation": {
                     "min_similarity": 0.3,
                     "lookback_window_minutes": 10080,
                 },
-                "jaccard": {
+                "token_similarity": {
                     "min_similarity": 0.7,
                     "lookback_window_minutes": 60,
                 },
@@ -444,7 +448,7 @@ def test_bundle_manifest_schema_matches_the_closed_recursive_reader_contract() -
         (("scope", "users"), [""]),
         (("scope", "users"), ["  "]),
         (("policy",), {}),
-        (("policy", "schema_version"), 2),
+        (("policy", "schema_version"), 1),
         (("policy", "attribution", "max_commits_per_push"), 0),
         (("files",), {}),
         (("files", "rollouts", "path"), "wrong.jsonl"),
@@ -482,7 +486,7 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
     from sediment_export.outcome_report import OutcomeReportPolicy
 
     owners = {
-        AttributionPolicy: "3",
+        AttributionPolicy: "4",
         AttributedCompletionPolicy: "8",
         RolloutPolicy: "7",
         RecoveryPolicy: "6",
@@ -494,7 +498,7 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         CommitVerdictPolicy: "1",
         LabelConfidencePolicy: "6",
         FatePolicy: "4",
-        AttributionSharePolicy: "2",
+        AttributionSharePolicy: "3",
     }
     for owner, expected in owners.items():
         kwargs = (
@@ -514,7 +518,7 @@ def test_foundation_policy_owners_match_the_published_schema_closure() -> None:
         for name, value in get_type_hints(BundleImplementationVersions).items()
     } == {
         "abandonment": ("7",),
-        "attribution": ("3",),
+        "attribution": ("4",),
         "attributed_completion": ("8",),
         "edit_retention": ("3",),
         "rollout": ("7",),

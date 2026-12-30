@@ -876,7 +876,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
     postgres_store,
 ) -> None:
     # A stored push whose head is the failed commit + a completion whose text
-    # matches that commit's added lines: the jaccard attribution binds it, and
+    # matches that commit's added lines: the token_similarity attribution binds it, and
     # the pair's failed_inference_call_ids carry it. (A zero-``before`` push walks
     # head-only, so the push must name the failed commit as its head.)
     buggy = "def add(a, b):\n    return a - b\n"
@@ -916,7 +916,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_failed_commit(
 
     [evidence] = samples[0].failed_attribution_evidence
     assert evidence.inference_call_id == completion.inference_call_id
-    assert evidence.attribution_sources == (AttributionSource.JACCARD,)
+    assert evidence.attribution_sources == (AttributionSource.TOKEN_SIMILARITY,)
     assert evidence.session_commit_observation_ids == ()
     fact = SessionCommitObservation(
         observation_id="enrichment-observation",
@@ -946,7 +946,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
     # empty. The eval split reads both sides.
     buggy = "def add(a, b):\n    return a - b\n"
     fixed_src = "def add(a, b):\n    return a + b\n"
-    # The fixed commit adds one line; the jaccard bind scores the completion
+    # The fixed commit adds one line; the token_similarity bind scores the completion
     # against that line's tokens, so the completion text is the added line
     # itself (a snippet completion — the common case for a one-line fix).
     completion_text = "return a + b"
@@ -986,7 +986,7 @@ def test_enrichment_attaches_attributed_inference_calls_to_the_fixed_commit(
 
     [evidence] = samples[0].fixed_attribution_evidence
     assert evidence.inference_call_id == completion.inference_call_id
-    assert evidence.attribution_sources == (AttributionSource.JACCARD,)
+    assert evidence.attribution_sources == (AttributionSource.TOKEN_SIMILARITY,)
     assert evidence.session_commit_observation_ids == ()
     fact = SessionCommitObservation(
         observation_id="enrichment-observation",

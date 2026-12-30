@@ -87,7 +87,7 @@ def _row(call_id: str, head: float, merged: float, pr_number: int) -> MergeReten
         merge_file_path=f"{call_id}.py",
         head_retention_score=head,
         merge_retention_score=merged,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         attribution_similarity_score=1.0,
         provenance=provenance,
         repository_identity=IDENTITY,
@@ -172,7 +172,7 @@ def test_merge_retention_rows_write_canonical_schema_in_derivation_order(
 
     objects = [json.loads(line) for line in destination.read_text().splitlines()]
     schema_path = (
-        Path(__file__).parents[3] / "schemas/derived-artifacts/merge-retention/v4.json"
+        Path(__file__).parents[3] / "schemas/derived-artifacts/merge-retention/v5.json"
     )
     validator = Draft202012Validator(json.loads(schema_path.read_text()))
     assert [item["inference_call_id"] for item in objects] == ["b", "a"]
@@ -336,7 +336,7 @@ def test_generate_merge_retention_report_joins_explicit_acceptance(
             inference_call_id=f"inference-{suffix}",
             session_id=f"session-{suffix}",
             similarity_score=1.0,
-            attribution_source=AttributionSource.GIT_NOTES,
+            attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
             provenance=Provenance(policy_version="1", quarantine_revision=0),
             repository_identity=IDENTITY,
             source_push_id=source_push.push_id,

@@ -409,7 +409,7 @@ def test_json_output_reports_the_seeded_model(
     }
     assert len(payload["attribution_share"]) == 1
     assert payload["attribution_share"][0]["repo"] == REPO
-    assert payload["attribution_share"][0]["git_notes_share"] == 1.0
+    assert payload["attribution_share"][0]["session_commit_observation_share"] == 1.0
     assert payload["attribution_alerts"] == []
     assert row["fates"] == {}
     assert row["explicit_accept_fates"] == {}
@@ -422,7 +422,7 @@ def test_json_output_reports_the_seeded_model(
     }
 
 
-def test_json_output_carries_zero_share_alert_for_jaccard_only_repo(
+def test_unqualified_similarity_does_not_trigger_repo_alert(
     tmp_path, postgres_store_factory, capsys
 ) -> None:
     database_url, mirror_path, _ = _seed_jaccard_only_completion(
@@ -431,23 +431,10 @@ def test_json_output_carries_zero_share_alert_for_jaccard_only_repo(
         observed_at=datetime.now(UTC) - timedelta(minutes=2),
     )
 
-    report_started_at = datetime.now(UTC)
     assert _report(database_url, mirror_path, "--since-days", "30", "--json") == 0
-
     payload = json.loads(capsys.readouterr().out)
-    [share] = payload["attribution_share"]
-    assert share["repo"] == REPO
-    assert share["agent_plausible_commits"] == 1
-    assert share["git_notes_attributed"] == 0
-    assert share["jaccard_attributed"] == 1
-    window_start = datetime.fromisoformat(share["window_start"])
-    window_end = datetime.fromisoformat(share["window_end"])
-    assert report_started_at <= window_end <= datetime.now(UTC)
-    assert window_end - window_start == timedelta(days=30)
-    [alert] = payload["attribution_alerts"]
-    assert alert["repo"] == REPO
-    assert alert["kind"] == "zero_share_nonzero_activity"
-    assert alert["baseline"] is None
+    assert payload["attribution_share"] == []
+    assert payload["attribution_alerts"] == []
 
 
 def test_attribution_share_uses_the_model_report_window(
@@ -495,7 +482,7 @@ def test_table_output_prints_a_header_and_the_model_row(
     out = capsys.readouterr().out
     for field in (
         "attribution_share:",
-        "git_notes_share: 1.0",
+        "session_commit_observation_share: 1.0",
         "model: claude-sonnet-5",
         "attribution_rate: 1.0",
         "attribution_rate_ci:",

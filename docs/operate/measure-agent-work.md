@@ -83,7 +83,7 @@ only Sessions with an observed commit count as committed. The rest stay
 ## Check Attribution coverage
 
 Run `sediment report attribution-share --org acme --target-margin 0.1`.
-A drop in the share of `git_notes` matches can indicate missing [commit observations](../architecture.md#attribution).
+A drop in the share of `session_commit_observation` matches can indicate missing [commit observations](../architecture.md#attribution).
 Check hooks and delivery in the affected repository.
 
 ## Measure retention through merge
@@ -133,9 +133,12 @@ cutoff can still resolve earlier outcomes.
 - CI includes all visible attempts for relevant runs through the cutoff,
   even across commits and time windows. CI skip counts cover the organization.
 - Attribution scores eligible Pushes against organization calls in the
-  Jaccard window and linked Sessions in the longer `git_notes` window.
-  Both stop at the cutoff. Attribution share compares a separate window
-  ending there with the prior 28 days for the same repositories.
+  Jaccard window and linked Sessions in the longer `session_commit_observation` window.
+  Both stop at the cutoff. Attribution share requires a Session observed on
+  a selected commit in the same repository lifetime. The report applies
+  the requested cohort to Pushes and calls, then compares the preceding
+  28 days. A missing row can mean missing observations. Check
+  `push_membership_unknown` before interpreting declines.
 
 Historical reports rebuild repository evidence at the cutoff. If a report
 exceeds its limits, narrow the cohort and check the cutoff. A single Session,

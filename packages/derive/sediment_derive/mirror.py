@@ -26,6 +26,7 @@ import ipaddress
 import logging
 import math
 import os
+import selectors
 import shutil
 import signal
 import socket
@@ -49,6 +50,10 @@ from sediment_core import (
     normalize_commit_sha,
 )
 
+from sediment_core.models import PushCommitCoverage
+from sediment_core.store import PushSummary
+
+from .diff import DiffParseResult, parse_raw_diff
 from .repository_identity import (
     RepositoryContext,
     RepositoryIdentity,
@@ -316,6 +321,36 @@ def cancel_active_git_processes(stopping: threading.Event | None = None) -> None
         _signal_git_group(process, signal.SIGKILL)
 
 
+_MAX_DIFF_BYTES = 16 * 1024 * 1024
+
+
+def _bounded_diff(process: subprocess.Popen[str], timeout: float) -> tuple[str, str]:
+    """Read both pipes without newline translation or unbounded buffering."""
+    end = time.monotonic() + timeout
+    stdout, stderr = bytearray(), bytearray()
+    if process.stdout is None or process.stderr is None:
+        raise MirrorError("missing Git output pipes")
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ, stdout)
+        selector.register(process.stderr, selectors.EVENT_READ, stderr)
+        while selector.get_map():
+            ready = selector.select(max(0, end - time.monotonic()))
+            if not ready or time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            for key, _ in ready:
+                block = os.read(key.fd, 65536)
+                if not block:
+                    selector.unregister(key.fd)
+                elif len(stdout) + len(stderr) + len(block) > _MAX_DIFF_BYTES:
+                    raise MirrorError(
+                        "Git diff exceeds byte budget", kind="git_output_limit"
+                    )
+                else:
+                    key.data.extend(block)
+    process.wait(timeout=max(0, end - time.monotonic()))
+    return stdout.decode("utf-8", "surrogateescape"), stderr.decode("utf-8", "replace")
+
+
 def _run_git(
     cwd: Path | None,
     *args: str,
@@ -329,11 +364,18 @@ def _run_git(
     failure) are not ``MirrorError`` subclasses, so a caller's
     ``except MirrorError`` would miss them and they would surface as an
     uncaught 500 — map them in. Fail-soft paths (the notes reader) then
-    degrade to the jaccard fallback, while paths with no handler still
+    degrade to the token_similarity fallback, while paths with no handler still
     surface the failure, just as a ``MirrorError``.
     """
     _effective_git_timeout(args[0])
     env = _git_env()
+    if fetch_url is None and args[0] not in {"clone", "fetch"}:
+        env.update(
+            GIT_NO_LAZY_FETCH="1",
+            GIT_ALLOW_PROTOCOL="",
+            GIT_NO_REPLACE_OBJECTS="1",
+            LC_ALL="C",
+        )
     command = ["git"]
     if fetch_url is not None:
         env["SEDIMENT_FETCH_URL"] = fetch_url
@@ -372,7 +414,13 @@ def _run_git(
             _kill_git_group(process)
             raise
         try:
-            stdout, stderr = process.communicate(input=stdin_text, timeout=timeout)
+            if "--raw" in args and "-z" in args:
+                stdout, stderr = _bounded_diff(process, timeout)
+            else:
+                stdout, stderr = process.communicate(input=stdin_text, timeout=timeout)
+        except MirrorError:
+            _kill_git_group(process)
+            raise
         except subprocess.TimeoutExpired:
             _kill_git_group(process)
             raise MirrorError(
@@ -417,6 +465,27 @@ def _locked(lock_path: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@dataclass(frozen=True)
+class PushRange:
+    commits: tuple[str, ...]
+    unknown: bool = False
+
+
+def indexed_range(push: Push | PushSummary, limit: int) -> PushRange | None:
+    """Only a complete receipt can exclude an unlisted non-head commit."""
+    if push.forced or push.before_sha in (None, push.after_sha):
+        return PushRange((push.after_sha,))
+    if (
+        push.commit_coverage != PushCommitCoverage.COMPLETE
+        or len(push.commit_shas) >= 2048
+    ):
+        return None
+    commits = tuple(
+        sha for sha in dict.fromkeys(push.commit_shas) if sha != push.after_sha
+    ) + (push.after_sha,)
+    return PushRange(commits[-limit:], len(commits) > limit)
 
 
 @dataclass
@@ -526,6 +595,33 @@ class RepoMirror:
         ).splitlines()
         return dict(sorted(row.split("\0", 1) for row in rows if "\0" in row))
 
+    def commit_changes(self, commit_sha: str) -> DiffParseResult:
+        """Read exact raw paths and first-parent hunks from one Git diff."""
+        commit_sha = normalize_commit_sha(commit_sha)
+        shallow = self.path / "shallow"
+        if shallow.exists() and commit_sha in shallow.read_text().splitlines():
+            raise MirrorError("shallow commit has no reliable parent")
+        parent = self.parent_commit(commit_sha)
+        revisions = (parent, commit_sha) if parent else ("--root", commit_sha)
+        raw = _git(
+            self.path,
+            "diff-tree",
+            "--raw",
+            "-z",
+            "-r",
+            "-p",
+            "-M",
+            f"-l{_RENAME_DETECTION_LIMIT}",
+            "--no-commit-id",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-abbrev",
+            *revisions,
+            "--",
+        )
+        return parse_raw_diff(raw)
+
     def fetch_commit_diff(self, repo: str, commit_sha: str) -> str:
         """Unified diff for one commit, matching GitHub's ``.diff`` semantics:
         against the first parent (merges included), the empty tree for a root
@@ -547,30 +643,32 @@ class RepoMirror:
             return _git(self.path, *base, "--end-of-options", parent, commit_sha)
         return _git(self.path, *base, "--root", "--end-of-options", commit_sha)
 
-    def list_push_commits(self, push: Push, max_commits: int) -> list[str]:
-        """The commits of a push, oldest first, capped at ``max_commits``
-        (newest kept — the head is what attribution targets first).
-        Force-pushes, branch creations (no ``before``), and an unknown
-        ``before`` all degrade to head-only."""
-        if push.forced or push.before_sha is None:
-            return [push.after_sha]
+    def push_range(self, push: Push | PushSummary, max_commits: int) -> PushRange:
+        """Keep the newest commits and distinguish truncation from absence."""
+        limit = max(1, max_commits)
+        indexed = indexed_range(push, limit)
+        if indexed is not None:
+            return indexed
+        if (self.path / "shallow").exists():
+            return PushRange((push.after_sha,), True)
         try:
             revs = _git(
                 self.path,
                 "rev-list",
-                f"--max-count={max(1, max_commits)}",
+                f"--max-count={limit + 1}",
                 "--end-of-options",
                 f"{push.before_sha}..{push.after_sha}",
             ).split()
         except MirrorError:
-            logger.warning(
-                "push_range_unenumerable",
-                extra={"before": push.before_sha, "after": push.after_sha},
-            )
-            return [push.after_sha]
-        # Clamp: a 0/negative cap (config typo) must still keep the head —
-        # never silently attribute a stray subset or nothing.
-        return list(reversed(revs)) or [push.after_sha]
+            logger.warning("push_range_unenumerable")
+            return PushRange((push.after_sha,), True)
+        return PushRange(
+            tuple(reversed(revs[:limit])) or (push.after_sha,), len(revs) > limit
+        )
+
+    def list_push_commits(self, push: Push, max_commits: int) -> list[str]:
+        """Return known members for callers that do not assign ownership."""
+        return list(self.push_range(push, max_commits).commits)
 
     def heads_precede_commit(
         self, commit_sha: CommitSha, heads: Iterable[CommitSha]
@@ -582,6 +680,8 @@ class RepoMirror:
         heads = tuple(dict.fromkeys(heads))
         if not heads:
             return True
+        if (self.path / "shallow").exists():
+            return False
         try:
             remaining = _git(
                 self.path,
@@ -789,21 +889,25 @@ class MirrorManager:
     ) -> tuple[RepositoryKey, str, str]:
         repo = push.repo if fetch_repo is None else fetch_repo
         clone_url = push.clone_url if fetch_clone_url is None else fetch_clone_url
+        if repo is None:
+            raise MirrorPolicyError("repository_identity_absent")
         if repository_context is None:
-            if repo is None:
-                raise MirrorPolicyError("repository_identity_absent")
             if repo != push.repo:
                 raise MirrorPolicyError("repository_mirror_identity_unresolved")
             key = RepositoryKey(push.org_id, repository_identity_of(push))
         else:
             source = repository_context.resolve_fact(push)
             if source.key is None:
-                raise MirrorPolicyError(source.reason)
+                raise MirrorPolicyError(
+                    source.reason or "repository_identity_unresolved"
+                )
             target = repository_context.mirror_refresh_resolution(
                 FactTable.PUSHES, push.push_id, repo=repo
             )
             if target.key is None:
-                raise MirrorPolicyError(target.reason)
+                raise MirrorPolicyError(
+                    target.reason or "repository_identity_unresolved"
+                )
             key = target.key
         self._validate_clone_url(repo, clone_url)
         return key, repo, clone_url
@@ -860,6 +964,19 @@ class MirrorManager:
                 yield self
             finally:
                 del self._read_snapshot_state.held
+
+    def snapshot_covers(self, keys: Iterable[RepositoryKey]) -> bool:
+        """Check whether this thread already holds all requested repository locks."""
+        held = getattr(self._read_snapshot_state, "held", None)
+        return bool(
+            held
+            and held[0] == os.getpid()
+            and self.base is not None
+            and all(
+                str(self._repository_path(key).relative_to(self.base)) in held[1]
+                for key in keys
+            )
+        )
 
     def _snapshot_lacks_base(self) -> bool:
         held = getattr(self._read_snapshot_state, "held", None)

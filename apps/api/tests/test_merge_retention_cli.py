@@ -58,7 +58,7 @@ def _row() -> MergeRetention:
         merge_file_path="service.py",
         head_retention_score=1.0,
         merge_retention_score=0.9,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         attribution_similarity_score=1.0,
         provenance=Provenance(policy_version="1", quarantine_revision=2),
         repository_identity=RepositoryIdentity("github", "github.com", "101"),

@@ -237,7 +237,7 @@ def export(home, run, operator, ids, calls, revision, org, hashes):
     hashes["bundles"].append(before)
     require(len(set(hashes["bundles"])) == len(hashes["bundles"]))
     schema = decode(
-        (FIXTURES.parents[2] / "schemas/training-rows/sft-sample/v3.json").read_bytes()
+        (FIXTURES.parents[2] / "schemas/training-rows/sft-sample/v4.json").read_bytes()
     )
     validator = Draft202012Validator(schema)
     members = []

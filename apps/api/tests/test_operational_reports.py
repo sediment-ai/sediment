@@ -599,7 +599,9 @@ def test_history_uses_projected_evidence_and_only_scores_calls_near_pushes(
 
     at = datetime(2026, 9, 1, tzinfo=UTC)
     policy = AttributionPolicy()
-    lower = at - timedelta(minutes=policy.git_notes.lookback_window_minutes)
+    lower = at - timedelta(
+        minutes=policy.session_commit_observation.lookback_window_minutes
+    )
     upper = at + timedelta(minutes=policy.post_push_grace_period_minutes)
     tick = timedelta(microseconds=1)
     for index, instant in enumerate((lower - tick, lower, upper, upper + tick)):

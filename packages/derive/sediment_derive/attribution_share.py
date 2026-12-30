@@ -1,48 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Attribution-share metric + decline alert — the server-side backstop for
-silent client-side attrition.
+"""Measure inferred Attribution within repository-qualified Session activity.
 
-Every client-side attribution failure found so far (hookless clones, diverged
-notes push, stale install paths, missing hook entries) shares one signature:
-the share of commits attributed via
-``attribution_source="git_notes"`` drops and jaccard quietly takes over, or drops
-to zero. ``derive_attribution_share`` makes that share a first-class, pure
-derivation (ADR 0001) over ``derive_attributions`` output;
-``check_attribution_share_alerts`` is a pure comparison over two already
--derived reports that flags a decline as material only once it clears
-sampling noise.
-
-Population — "the population where a note was expected": a commit counts in
-``agent_plausible_commits`` iff at least one completion falls inside the same
-lookback windows ``attribution.py::_window`` already computes for that push —
-the organization-wide `jaccard.lookback_window_minutes` window, or a named
-session in the commit's note, regardless of whether that match cleared
-`git_notes.min_similarity`. A commit with zero inference calls in either window is
-presumed human-only and excluded — jaccard-only human commits must not dilute
-the signal. Grain is commit, not file: a commit's class is notes if any of
-its files attributed via git notes, else jaccard if any attributed via jaccard,
-else unattributed (inference calls existed, but no file attributed at all — the
-literal outage shape, invisible to ``derive_attributions`` itself, which only
-emits rows for matches).
-
-Window anchoring (ADR 0001 — never wall-clock): each repo's row covers
-``policy.window_days`` ending at the latest push passed to
-``derive_attribution_share`` for that repo, entirely data-driven. A caller
-gets a trailing baseline row for the same repo by re-invoking with an
-earlier-scoped ``pushes`` slice and ``dataclasses.replace(policy,
-window_days=policy.baseline_window_days)`` — matching the 7-day-current /
-28-day-baseline default.
-
-Decline materiality uses Wilson-CI non-overlap rather than a fixed
-percentage-point drop: ``sustained_decline`` fires only once the current
-window's notes-share Wilson CI stops overlapping the trailing baseline's, in
-the declining direction, and only once both windows clear
-``policy.min_cases_for_decline_verdict``. ``zero_share_nonzero_activity`` is a
-separate, ungated rule: it fires unconditionally whenever
-``agent_plausible_commits > 0`` and git notes produced no attribution. Jaccard
-activity doesn't suppress the alert because it is the fallback that can hide a
-client-side stamper outage. The alert doesn't wait for a minimum sample.
+A visible observation on a selected commit establishes Session activity for
+that repository lifetime. Only an observation on the exact commit admits
+the longer scoring window. Neither path proves file authorship.
 """
 
 from __future__ import annotations
@@ -50,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -62,16 +23,17 @@ from .attribution import (
     AttributionPolicy,
     _resolve_note_bindings,
     _resolve_push_scope,
-    _scope_candidates,
+    _attribute_commit,
+    _pin_mirrors,
+    _PushOwners,
     tokenize,
     _window,
-    derive_attribution_result,
+    JaccardScorer,
 )
-from .mirror import MirrorManager
-from .inference_call import render_scoring_text
+from .mirror import MirrorManager, indexed_range
+from .inference_call import render_scoring_text, inference_observed_at
 from .stats import MIN_DRIFT_CASES, wilson_score_interval
-from .provenance import Provenance
-from .repository_context import read_repository_context
+from .provenance import Provenance, policy_hash
 from .repository_identity import (
     CommitKey,
     RepositoryContext,
@@ -101,7 +63,7 @@ class AttributionSharePolicy:
     # derive_attribution_share's own default falls back to MIN_DRIFT_CASES
     # only because that function never reads the field.
     min_cases_for_decline_verdict: int
-    policy_version: str = "2"
+    policy_version: str = "3"
 
     def __post_init__(self) -> None:
         if self.window_days <= 0:
@@ -127,11 +89,11 @@ class RepoAttributionShare:
     window_start: datetime
     window_end: datetime
     agent_plausible_commits: int  # denominator
-    git_notes_attributed: int
-    jaccard_attributed: int
+    session_commit_observation_attributed: int
+    token_similarity_attributed: int
     unattributed: int
-    git_notes_share: float  # point estimate
-    git_notes_share_ci: tuple[float, float]  # Wilson 95% CI
+    session_commit_observation_share: float  # point estimate
+    session_commit_observation_share_ci: tuple[float, float]  # Wilson 95% CI
     provenance: Provenance
     repository_identity: RepositoryIdentity
 
@@ -176,6 +138,8 @@ def derive_attribution_share(
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
+    baseline_ends: Mapping[RepositoryKey, datetime] | None = None,
 ) -> list[RepoAttributionShare]:
     """Derive the org's per-repo notes-attribution share from its facts.
 
@@ -197,6 +161,8 @@ def derive_attribution_share(
         note_session_ids_by_commit=note_session_ids_by_commit,
         repository_context=repository_context,
         as_of=as_of,
+        window=window,
+        baseline_ends=baseline_ends,
     ).rows
 
 
@@ -211,6 +177,8 @@ def derive_attribution_share_result(
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
+    baseline_ends: Mapping[RepositoryKey, datetime] | None = None,
 ) -> AttributionShareResult:
     """Derive shares inside one caller-visible Fact snapshot."""
     with store.read_snapshot() as snapshot:
@@ -224,6 +192,8 @@ def derive_attribution_share_result(
             note_session_ids_by_commit=note_session_ids_by_commit,
             repository_context=repository_context,
             as_of=as_of,
+            window=window,
+            baseline_ends=baseline_ends,
         )
 
 
@@ -238,9 +208,14 @@ def _derive_attribution_share_result(
     note_session_ids_by_commit: Mapping[CommitKey, frozenset[str]] | None = None,
     repository_context: RepositoryContext | None = None,
     as_of: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
+    baseline_ends: Mapping[RepositoryKey, datetime] | None = None,
 ) -> AttributionShareResult:
+    if window is not None and (
+        any(bound.utcoffset() is None for bound in window) or window[0] >= window[1]
+    ):
+        raise ValueError("report window requires increasing aware bounds")
     result = AttributionShareResult()
-    implicit_boundary = as_of is None and repository_context is None
     repository_context, as_of, resolved_pushes = _resolve_push_scope(
         store,
         org_id,
@@ -258,178 +233,164 @@ def _derive_attribution_share_result(
     provenance = Provenance(
         policy_version=policy.policy_version,
         quarantine_revision=store.quarantine_revision(org_id),
+        policy_digest=policy_hash(asdict(policy)),
     )
     by_repo: dict[RepositoryKey, list[Push]] = defaultdict(list)
     for push, resolved in resolved_pushes:
+        assert resolved.key is not None
         by_repo[resolved.key].append(push)
-    pushes = [push for group in by_repo.values() for push in group]
-    if not pushes:
+    if not by_repo:
         return result
-
-    mirrored_repos = []
-    for key in sorted(by_repo, key=repository_sort_key):
-        repo = repository_context.repo_for(key)
-        all_repo_pushes = by_repo[key]
-        window_end = all_repo_pushes[-1].captured_at.astimezone(UTC)
-        window_start = window_end - timedelta(days=policy.window_days)
-        repo_pushes = [
-            p
-            for p in all_repo_pushes
-            if window_start <= p.captured_at.astimezone(UTC) <= window_end
-        ]
-        if not repo_pushes:
-            continue
-        mirror = mirrors.open_repository(key)
-        if mirror is None:
-            result.skipped["mirror_absent"] += len(repo_pushes)
-            logger.debug("mirror_absent", extra={"repo": repo})
-            continue
-        mirrored_repos.append(
-            (key, repo, window_start, window_end, repo_pushes, mirror)
-        )
-    check_only = not mirrored_repos and not implicit_boundary
-
-    if not implicit_boundary and note_session_ids_by_commit is not None:
-        # Jaccard needs organization activity. Only named Sessions can
-        # contribute during the longer git-notes lookback.
-        grace = timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
-
-        def windows(minutes):
-            lookback = timedelta(minutes=minutes)
-            return [
-                (p.captured_at - lookback, min(as_of, p.captured_at + grace))
-                for p in pushes
-            ]
-
-        calls = store.report_share_candidates(
-            org_id,
-            windows(attribution_policy.jaccard.lookback_window_minutes),
-            windows(attribution_policy.git_notes.lookback_window_minutes),
-            {sid for ids in note_session_ids_by_commit.values() for sid in ids},
-            candidate_limit,
-            captured_through=as_of,
-            check_only=check_only,
-        )
-        candidates = (
-            []
-            if check_only
-            else [(call, tokenize(render_scoring_text(call))) for call in calls]
-        )
-    else:
-        candidates = _scope_candidates(
-            store,
-            org_id,
-            pushes,
-            attribution_policy,
-            limit=candidate_limit,
-            captured_through=as_of,
-            check_only=check_only,
-        )
-    if implicit_boundary:
-        # Repository capture can precede an eligible call in the grace window.
-        # Extend only the implicit cutoff using the projections already scored.
-        as_of = max(
-            (call.captured_at.astimezone(UTC) for call, _ in candidates),
-            default=repository_context.as_of,
-        )
-        as_of = max(as_of, repository_context.as_of)
-        if as_of > repository_context.as_of:
-            repository_context = read_repository_context(store, org_id, as_of=as_of)
-    if as_of is not None:
-        candidates = [
-            (call, tokens)
-            for call, tokens in candidates
-            if call.captured_at.astimezone(UTC) <= as_of.astimezone(UTC)
-        ]
-
     notes = _resolve_note_bindings(
-        store,
-        org_id,
-        repository_context,
-        note_session_ids_by_commit,
-        result.skipped,
+        store, org_id, repository_context, note_session_ids_by_commit, result.skipped
     )
-
-    for key, repo, window_start, window_end, repo_pushes, mirror in mirrored_repos:
-        attributions_by_commit: dict[str, set[AttributionSource]] = defaultdict(set)
-        attribution_result = derive_attribution_result(
-            store,
-            mirrors,
-            org_id,
-            attribution_policy,
-            pushes=repo_pushes,
-            candidates=candidates,
-            note_session_ids_by_commit=notes,
-            repository_context=repository_context,
-            as_of=as_of,
-        )
-        result.skipped.update(attribution_result.skipped)
-        for attribution in attribution_result.attributions:
-            attributions_by_commit[attribution.commit_sha].add(
-                attribution.attribution_source
+    spans = set()
+    unavailable_spans = set()
+    plans = []
+    with _pin_mirrors(mirrors, by_repo, result.skipped) as pinned:
+        if not pinned:
+            return result
+        for key in sorted(by_repo, key=repository_sort_key):
+            group = by_repo[key]
+            end = (
+                baseline_ends[key]
+                if baseline_ends
+                else group[-1].captured_at.astimezone(UTC)
             )
-
-        agent_plausible = notes_n = jaccard_n = unattributed_n = 0
-        seen_commits: set[str] = set()
-        for push in repo_pushes:
-            org_candidates = _window(
-                candidates,
-                push,
-                attribution_policy.jaccard.lookback_window_minutes,
-                attribution_policy,
+            start = end - timedelta(days=policy.window_days)
+            if window is not None:
+                start, end = window
+            upper = (
+                end - timedelta(microseconds=1)
+                if window or baseline_ends
+                else end
+                + timedelta(minutes=attribution_policy.post_push_grace_period_minutes)
             )
-            git_notes_candidates = _window(
-                candidates,
-                push,
-                attribution_policy.git_notes.lookback_window_minutes,
-                attribution_policy,
-            )
-            org_window_has_activity = bool(org_candidates)
-            for sha in mirror.list_push_commits(
-                push, attribution_policy.max_commits_per_push
-            ):
-                if sha in seen_commits:
-                    continue
-                seen_commits.add(sha)
-
-                plausible = org_window_has_activity
-                if not plausible:
-                    session_ids = notes.get(CommitKey(key, sha), frozenset())
-                    plausible = any(
-                        completion.session_id in session_ids
-                        for completion, _ in git_notes_candidates
+            if as_of is not None:
+                upper = min(upper, as_of)
+            selected = [p for p in group if start <= p.captured_at <= upper]
+            if not selected:
+                continue
+            mirror = mirrors.open_repository(key)
+            if mirror is None:
+                result.skipped["mirror_absent"] += len(selected)
+                for push in selected:
+                    membership = indexed_range(
+                        push, attribution_policy.max_commits_per_push
                     )
-                if not plausible:
+                    if membership is None or membership.unknown:
+                        result.skipped["push_membership_unknown"] += 1
+                    if membership is not None:
+                        for sha in membership.commits:
+                            for sid in notes.get(CommitKey(key, sha), ()):
+                                unavailable_spans.add((sid, start, upper))
+                continue
+            tracker = _PushOwners()
+            owners = []
+            sessions: set[str] = set()
+            for push in selected:
+                for sha in tracker.claim(
+                    mirror,
+                    push,
+                    attribution_policy.max_commits_per_push,
+                    result.skipped,
+                ):
+                    owners.append((push, sha))
+                    sessions.update(notes.get(CommitKey(key, sha), ()))
+            if not sessions:
+                continue
+            for sid in sessions:
+                spans.add((sid, start, upper))
+            plans.append((key, mirror, start, end, upper, owners, sessions))
+        if unavailable_spans and candidate_limit is not None:
+            # Preserve the combined row/byte budget without hydrating calls
+            # for unavailable Mirrors. Only indexed, qualified Sessions count.
+            store.report_share_candidates(
+                org_id,
+                sorted(spans | unavailable_spans),
+                candidate_limit,
+                captured_through=as_of,
+                check_only=True,
+            )
+        if not spans:
+            return result
+        calls = store.report_share_candidates(
+            org_id, sorted(spans), candidate_limit, captured_through=as_of
+        )
+        by_session = defaultdict(list)
+        for call in calls:
+            by_session[call.session_id].append(
+                (call, tokenize(render_scoring_text(call)))
+            )
+        for key, mirror, window_start, window_end, upper, owners, sessions in plans:
+            repo = repository_context.repo_for(key)
+            candidates = [
+                pair
+                for sid in sessions
+                for pair in by_session[sid]
+                if window_start <= inference_observed_at(pair[0]) <= upper
+            ]
+            agent_plausible = notes_n = jaccard_n = unattributed_n = 0
+            for push, sha in owners:
+                close = _window(
+                    candidates,
+                    push,
+                    attribution_policy.token_similarity.lookback_window_minutes,
+                    attribution_policy,
+                )
+                named = notes.get(CommitKey(key, sha), frozenset())
+                extended = _window(
+                    [pair for pair in candidates if pair[0].session_id in named],
+                    push,
+                    attribution_policy.session_commit_observation.lookback_window_minutes,
+                    attribution_policy,
+                )
+                if not close and not extended:
                     continue
-
                 agent_plausible += 1
-                sources = attributions_by_commit.get(sha, set())
-                if AttributionSource.GIT_NOTES in sources:
+                rows = _attribute_commit(
+                    mirror,
+                    push,
+                    sha,
+                    close,
+                    extended,
+                    attribution_policy,
+                    provenance,
+                    JaccardScorer(),
+                    result.skipped,
+                    repository_resolution=repository_context.resolve_fact(push),
+                    note_session_ids=named,
+                )
+                if any(
+                    row.attribution_source
+                    == AttributionSource.SESSION_COMMIT_OBSERVATION
+                    for row in rows
+                ):
                     notes_n += 1
-                elif AttributionSource.JACCARD in sources:
+                elif rows:
                     jaccard_n += 1
                 else:
                     unattributed_n += 1
-
-        if agent_plausible == 0:
-            continue
-
-        result.rows.append(
-            RepoAttributionShare(
-                org_id=org_id,
-                repo=repo,
-                window_start=window_start,
-                window_end=window_end,
-                agent_plausible_commits=agent_plausible,
-                git_notes_attributed=notes_n,
-                jaccard_attributed=jaccard_n,
-                unattributed=unattributed_n,
-                git_notes_share=notes_n / agent_plausible,
-                git_notes_share_ci=wilson_score_interval(notes_n, agent_plausible),
-                provenance=provenance,
-                repository_identity=key.identity,
+            if not agent_plausible:
+                continue
+            result.rows.append(
+                RepoAttributionShare(
+                    org_id=org_id,
+                    repo=repo,
+                    window_start=window_start,
+                    window_end=window_end,
+                    agent_plausible_commits=agent_plausible,
+                    session_commit_observation_attributed=notes_n,
+                    token_similarity_attributed=jaccard_n,
+                    unattributed=unattributed_n,
+                    session_commit_observation_share=notes_n / agent_plausible,
+                    session_commit_observation_share_ci=wilson_score_interval(
+                        notes_n, agent_plausible
+                    ),
+                    provenance=provenance,
+                    repository_identity=key.identity,
+                )
             )
-        )
     return result
 
 
@@ -451,8 +412,11 @@ def check_attribution_share_alerts(
     ):
         base = baseline_by_repo.get(declared_repository_key(row))
 
-        if row.agent_plausible_commits > 0 and row.git_notes_attributed == 0:
-            # Ungated: a notes-dark repo must alert even when jaccard keeps
+        if (
+            row.agent_plausible_commits > 0
+            and row.session_commit_observation_attributed == 0
+        ):
+            # Ungated: a notes-dark repo must alert even when token_similarity keeps
             # attributing commits and no baseline exists.
             alerts.append(
                 AttributionShareAlert(
@@ -477,13 +441,19 @@ def check_attribution_share_alerts(
             or base.agent_plausible_commits < policy.min_cases_for_decline_verdict
         ):
             continue
-        if row.git_notes_share >= base.git_notes_share:
+        if (
+            row.session_commit_observation_share
+            >= base.session_commit_observation_share
+        ):
             continue
         # Non-overlap in the declining direction only: current's upper bound
         # must sit below baseline's lower bound. threshold_delta-style fixed
         # drops fire on sampling noise at small counts; only a CI gap is
         # evidence.
-        if row.git_notes_share_ci[1] >= base.git_notes_share_ci[0]:
+        if (
+            row.session_commit_observation_share_ci[1]
+            >= base.session_commit_observation_share_ci[0]
+        ):
             continue
         alerts.append(
             AttributionShareAlert(
@@ -494,9 +464,9 @@ def check_attribution_share_alerts(
                 current=row,
                 baseline=base,
                 reason=(
-                    f"git_notes_share declined from {base.git_notes_share:.4f} "
-                    f"{base.git_notes_share_ci} to {row.git_notes_share:.4f} "
-                    f"{row.git_notes_share_ci}; Wilson CIs no longer overlap"
+                    f"session_commit_observation_share declined from {base.session_commit_observation_share:.4f} "
+                    f"{base.session_commit_observation_share_ci} to {row.session_commit_observation_share:.4f} "
+                    f"{row.session_commit_observation_share_ci}; Wilson CIs no longer overlap"
                 ),
             )
         )
@@ -531,7 +501,7 @@ def attribution_share_baseline(
     if not older_pushes:
         return []
     baseline_policy = replace(policy, window_days=policy.baseline_window_days)
-    derived = derive_attribution_share(
+    return derive_attribution_share(
         store,
         mirrors,
         org_id,
@@ -539,12 +509,5 @@ def attribution_share_baseline(
         pushes=older_pushes,
         repository_context=repository_context,
         as_of=repository_context.as_of,
+        baseline_ends=current_window_start,
     )
-    return [
-        replace(
-            row,
-            window_start=baseline_start[declared_repository_key(row)],
-            window_end=current_window_start[declared_repository_key(row)],
-        )
-        for row in derived
-    ]

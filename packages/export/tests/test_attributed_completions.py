@@ -351,7 +351,9 @@ def _attributed_completion_variant(
         commit_sha="a" * 40 if attributed else None,
         file_path="math_utils.py" if attributed else None,
         similarity_score=1.0 if attributed else None,
-        attribution_source=AttributionSource.GIT_NOTES if attributed else None,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION
+        if attributed
+        else None,
         decisions=row_decisions,
         ci_outcomes=ci_outcomes or [],
         provenance=_provenance("3"),
@@ -842,7 +844,10 @@ def test_attribution_with_decision_and_ci_becomes_one_fully_populated_attributed
     assert attributed_completion.commit_sha == head
     assert attributed_completion.file_path == "math_utils.py"
     assert attributed_completion.similarity_score > 0
-    assert attributed_completion.attribution_source == AttributionSource.GIT_NOTES
+    assert (
+        attributed_completion.attribution_source
+        == AttributionSource.SESSION_COMMIT_OBSERVATION
+    )
     assert attributed_completion.decisions == [decision]
     assert attributed_completion.ci_outcomes == [outcome]
     assert attributed_completion.provenance.policy_version == "8"
@@ -1221,7 +1226,7 @@ def test_attributed_completion_policy_rejects_an_out_of_range_fraction() -> None
 
 def test_attributed_completion_policy_requires_one_attribution_definition() -> None:
     attribution = AttributionPolicy(
-        jaccard=SimilarityPolicy(
+        token_similarity=SimilarityPolicy(
             min_similarity=0.8,
             lookback_window_minutes=60,
         )
@@ -1348,7 +1353,7 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
         inference_call_id="call",
         file_path="file.py",
         similarity_score=1.0,
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         provenance=_provenance("1"),
         repository_identity=_repo_identity(REPO),
         source_push_id="push",
@@ -1366,7 +1371,7 @@ def test_canonical_assembly_carries_only_eligible_captured_observation_facts(
         as_of=boundary,
     )
     [row] = result.rows
-    assert row.attribution_source == AttributionSource.JACCARD
+    assert row.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert row.session_commit_observations == (
         (observation,) if case == "matching" else ()
     )
@@ -1536,7 +1541,7 @@ def test_assembly_preserves_shared_repeated_hour_decision_order(
         inference_call_id=call.inference_call_id,
         session_id=call.session_id,
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         provenance=_provenance("2"),
         repository_identity=_repo_identity(REPO),
         source_push_id="push",

@@ -198,7 +198,7 @@ def test_three_chained_completions_form_one_segment_three_turns(
     # No push/commit/CI → SFT-able, not reward-labeled.
     assert r.commits == []
     assert r.terminal_outcomes == []
-    assert r.attribution_source == AttributionSource.JACCARD
+    assert r.attribution_source == AttributionSource.TOKEN_SIMILARITY
 
 
 def test_rollout_result_preserves_the_list_returning_contract(
@@ -557,7 +557,7 @@ def test_observations_bind_commits_with_attribution_source_notes(
     assert r.commits == [
         CommitRef(repo=REPO, commit_sha=head, repository_identity=IDENTITY)
     ]
-    assert r.attribution_source == AttributionSource.GIT_NOTES
+    assert r.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
     assert r.terminal_outcomes == []
 
 
@@ -579,7 +579,7 @@ def test_unstamped_repo_falls_back_to_jaccard_binding(
     assert r.commits == [
         CommitRef(repo=REPO, commit_sha=head, repository_identity=IDENTITY)
     ]
-    assert r.attribution_source == AttributionSource.JACCARD
+    assert r.attribution_source == AttributionSource.TOKEN_SIMILARITY
 
 
 def test_terminal_outcomes_carry_every_ci_result_for_bound_commits(
@@ -1281,7 +1281,7 @@ def test_public_rollout_observation_identity_boundary_and_permutation(
     assert all(result == results[0] for result in results)
 
 
-@pytest.mark.parametrize("binding", ["notes", "jaccard"])
+@pytest.mark.parametrize("binding", ["notes", "token_similarity"])
 def test_rollout_sink_receives_final_facts_and_preserves_materialized_output(
     postgres_store, tmp_path, binding
 ):

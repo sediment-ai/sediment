@@ -134,7 +134,7 @@ def _attributed_completion(
         commit_sha=SHA,
         file_path=file_path,
         similarity_score=1.0,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=list(decisions),
         ci_outcomes=list(ci_outcomes),
         provenance=Provenance(policy_version="1", quarantine_revision=0),
@@ -771,12 +771,14 @@ def test_inferred_recipe_keeps_its_attribution_source_without_observation():
         _attributed_completion(
             call.inference_call_id, ci_outcomes=[_ci(CIResult.PASSED)]
         ),
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
     )
     result = project_sft([row], {call.inference_call_id: call})
     assert len(result.rows) == 1
     assert result.rows[0].metadata.recipe_version == 1
-    assert result.rows[0].metadata.attribution_source == AttributionSource.JACCARD
+    assert (
+        result.rows[0].metadata.attribution_source == AttributionSource.TOKEN_SIMILARITY
+    )
     assert result.rows[0].metadata.session_commit_observation_ids == ()
 
 
@@ -802,7 +804,7 @@ def test_sft_v1_selected_target_preserves_only_matching_observation_ids(recipe):
             decisions=[_decision(accepted=True)],
             ci_outcomes=[_ci(CIResult.PASSED)],
         ),
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         session_commit_observations=(unrelated, fact),
     )
     result = _project_sft(
@@ -812,7 +814,7 @@ def test_sft_v1_selected_target_preserves_only_matching_observation_ids(recipe):
     )
     [sample] = result.rows
     assert sample.metadata.recipe_version == 1
-    assert sample.metadata.attribution_source == AttributionSource.JACCARD
+    assert sample.metadata.attribution_source == AttributionSource.TOKEN_SIMILARITY
     assert sample.metadata.session_commit_observation_ids == ("observed",)
     assert result.skipped == {}
 
@@ -926,7 +928,9 @@ def test_sft_conflicting_identity_declines_entire_call_once(conflict):
         )
     elif conflict == "confidence":
         changed = replace(
-            source, similarity_score=0.6, attribution_source=AttributionSource.JACCARD
+            source,
+            similarity_score=0.6,
+            attribution_source=AttributionSource.TOKEN_SIMILARITY,
         )
     elif conflict == "ineligible":
         changed = replace(source, decisions=[_decision(accepted=False)])
@@ -978,7 +982,7 @@ def test_sft_eligibility_and_confidence_precede_repository_order(ineligible):
     low = replace(
         high,
         repo="z-fork/service",
-        attribution_source=AttributionSource.JACCARD,
+        attribution_source=AttributionSource.TOKEN_SIMILARITY,
         similarity_score=0.8,
         provenance=Provenance(policy_version="low", quarantine_revision=0),
     )

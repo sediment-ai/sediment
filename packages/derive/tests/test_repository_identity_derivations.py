@@ -161,7 +161,7 @@ def test_identified_attribution_uses_one_key_and_retained_source_push(
         row = result.attributions[0]
         assert row.repo == A and row.source_push_id == first.push_id
         assert row.repository_identity == repository_identity_of(first)
-        assert row.attribution_source == AttributionSource.GIT_NOTES
+        assert row.attribution_source == AttributionSource.SESSION_COMMIT_OBSERVATION
         assert row.inference_call_id == call.inference_call_id
         expected = expected or result
         assert result == expected
@@ -319,7 +319,7 @@ def test_attribution_share_groups_one_lifetime_and_alerts_never_borrow_fork_base
     assert len(rows) == 1
     row = rows[0]
     assert row.repo == A and row.repository_identity == repository_identity_of(first)
-    assert row.agent_plausible_commits == row.git_notes_attributed == 1
+    assert row.agent_plausible_commits == row.session_commit_observation_attributed == 1
     for pushes in permutations((first, later)):
         assert (
             derive_attribution_share(
@@ -337,9 +337,9 @@ def test_attribution_share_groups_one_lifetime_and_alerts_never_borrow_fork_base
         repository_identity=RepositoryIdentity(
             ForgeProvider.GITHUB, "github.com", "202"
         ),
-        git_notes_attributed=0,
-        jaccard_attributed=1,
-        git_notes_share=0.0,
+        session_commit_observation_attributed=0,
+        token_similarity_attributed=1,
+        session_commit_observation_share=0.0,
     )
     alerts = check_attribution_share_alerts(
         [fork], [row], AttributionSharePolicy(min_cases_for_decline_verdict=1)
@@ -392,7 +392,7 @@ def test_implicit_repository_boundary_keeps_post_push_grace_calls(
     attribution = derive_attribution_result(store, mirrors, ORG)
     assert len(attribution.attributions) == 1
     share = derive_attribution_share_result(store, mirrors, ORG)
-    assert share.rows[0].jaccard_attributed == 1
+    assert share.rows == []
     assert derive_attribution_share_result(store, mirrors, ORG, pushes=[first]) == share
     rollout = derive_rollout_result(store, mirrors, ORG)
     assert rollout.rollouts[0].commits[0].commit_sha == first.after_sha

@@ -655,8 +655,9 @@ def test_native_commit_cap_matches_merge_graph_with_clock_skew(tmp_path, monkeyp
         assert mirror.list_push_commits(push, max_commits=cap) == list(
             reversed(complete[:cap])
         )
-        assert f"--max-count={cap}" in calls[-1][0]
-        assert calls[-1][1] <= cap
+        assert f"--max-count={cap + 1}" in calls[-1][0]
+        assert calls[-1][1] <= cap + 1
+        assert mirror.push_range(push, cap).unknown == (len(complete) > cap)
 
 
 def test_head_batch_rejection_requires_strict_ancestry(tmp_path, monkeypatch):
@@ -1160,3 +1161,51 @@ def test_disabled_mirror_manager_treats_none_and_blank_as_no_mirrors(
         manager.ensure(fixture_push)
     with pytest.raises(MirrorError, match="mirror path is not configured"):
         manager.remove_repository(key)
+
+
+def test_raw_changes_keep_exact_paths_hunks_and_binary_boundaries(tmp_path):
+    work = make_work_repo(tmp_path)
+    old = 'old "file"\t.py'
+    new = "-odd\nnew\rfile.py"
+    shared = "stable line\n" * 12
+    (work / old).write_text(shared + "---before\n")
+    (work / "lost.py").write_text("-removed\n")
+    (work / "link.py").write_text("previously regular\n")
+    base = commit_all(work, "before")
+    (work / old).rename(work / new)
+    (work / new).write_text(shared + "+++after\n+more\n-minus\n")
+    (work / "lost.py").unlink()
+    (work / "link.py").unlink()
+    (work / "link.py").symlink_to("plus.py")
+    (work / "binary.py").write_bytes(b"ab\0cd")
+    (work / "plus.py").write_text("++counter;\n")
+    head = commit_all(work, "rename and delete")
+    mirror = MirrorManager(tmp_path / "mirrors").ensure(
+        _push(make_remote(tmp_path, work), base, head)
+    )
+    parsed = mirror.commit_changes(head)
+    changes = {c.file_path: c for c in parsed.sections}
+    assert parsed.skipped == {"unsupported_diff_section": 2}
+    assert "link.py" not in changes
+    assert (changes[new].old_path, changes[new].status) == (old, "R")
+    assert changes[new].added_lines == "+++after\n+more\n-minus"
+    assert changes[new].deleted_lines == "---before"
+    assert changes["lost.py"].status == "D"
+    assert changes["lost.py"].deleted_lines == "-removed"
+    assert changes["plus.py"].added_lines == "++counter;"
+
+
+def test_complete_index_and_incomplete_mirror_refusal(tmp_path, fixture_push):
+    from sediment_derive.mirror import git_timeout_budget
+
+    mirror = MirrorManager(tmp_path / "mirrors").ensure(fixture_push)
+    members = mirror.list_push_commits(fixture_push, 20)
+    complete = fixture_push.model_copy(
+        update={"commit_coverage": "complete", "commit_shas": members}
+    )
+    with git_timeout_budget(0):
+        assert mirror.push_range(complete, 20).commits == tuple(members)
+        assert not mirror.push_range(complete, 20).unknown
+        assert mirror.push_range(fixture_push, 20).unknown
+    (mirror.path / "shallow").write_text(fixture_push.after_sha + "\n")
+    assert mirror.push_range(fixture_push, 20).unknown

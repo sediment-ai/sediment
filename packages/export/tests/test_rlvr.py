@@ -306,7 +306,7 @@ def test_task_row_shape_and_reference_patch_match_real_git(
     assert body["ci_resolution"]["reliability"] == 1.0
     assert body["ci_resolution"]["suspected_flake"] is False
     assert "verification" not in body
-    assert body["attribution_source"] == "git_notes"
+    assert body["attribution_source"] == "session_commit_observation"
     assert body["split"] == "train"
     assert body["provenance"]["policy_version"] == "7"
 
@@ -615,15 +615,15 @@ def test_rollout_with_no_attributed_commit_is_skipped(
 def test_jaccard_attribution_projects_with_provenance(
     tmp_path: Path, postgres_store_factory
 ) -> None:
-    # An unstamped repo binds via jaccard (the completion text matches the
+    # An unstamped repo binds via token_similarity (the completion text matches the
     # diff); the row carries the attribution source in its provenance so
     # consumers can filter downstream.
     rollouts, mirrors, *_ = _scenario(postgres_store_factory, tmp_path, stamp=False)
-    assert rollouts[0].attribution_source == "jaccard"
+    assert rollouts[0].attribution_source == "token_similarity"
 
     tasks = project_sediment_tasks(rollouts, mirrors, VerifierCommands.empty())
     assert len(tasks.rows) == 1
-    assert tasks.rows[0].body["attribution_source"] == "jaccard"
+    assert tasks.rows[0].body["attribution_source"] == "token_similarity"
 
 
 def test_task_projection_is_deterministic_across_runs(
@@ -745,7 +745,7 @@ def test_rollout_row_shape_turns_decisions_and_verifier_results(
     assert body["ci_resolution"]["verdict"] == "passed"
     assert body["ci_resolution"]["reliability"] == 1.0
     assert "reward_channels" not in body
-    assert body["attribution_source"] == "git_notes"
+    assert body["attribution_source"] == "session_commit_observation"
 
 
 def test_compaction_yields_one_rollout_row_per_segment(
@@ -898,7 +898,7 @@ def _rollout_with_first_user(content: str) -> Rollout:
         session_id="sess-1",
         segments=[[turn]],
         commits=[],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         terminal_outcomes=[],
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
@@ -943,7 +943,7 @@ def test_structured_message_and_tool_call_project_without_legacy_flattening() ->
         session_id="sess-1",
         segments=[[turn]],
         commits=[],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         terminal_outcomes=[],
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",
@@ -982,7 +982,7 @@ def test_first_user_message_absent_user_keeps_skip_behavior() -> None:
         session_id="sess-1",
         segments=[[turn]],
         commits=[],
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         terminal_outcomes=[],
         provenance=Provenance(policy_version="1", quarantine_revision=0),
         split="train",

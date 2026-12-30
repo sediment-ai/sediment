@@ -490,7 +490,7 @@ def test_model_outcomes_missing_mirrors_returns_409_on_candidate_limits(
 
     from sediment_api.config import settings
     from sediment_api.services import operational_reports
-    from sediment_core import ForgeProvider, Push
+    from sediment_core import ForgeProvider, Push, SessionCommitObservation
     from sediment_core import store as store_module
 
     monkeypatch.setattr(settings, "mirror_path", str(tmp_path / "empty-mirrors"))
@@ -514,6 +514,7 @@ def test_model_outcomes_missing_mirrors_returns_409_on_candidate_limits(
     for index in range(2):
         call = _inference_call(f"limit-{index}").model_copy(
             update={
+                "session_id": "report-session",
                 "observed_at": push_time - timedelta(minutes=5 - index),
                 "captured_at": push_time - timedelta(minutes=5 - index),
             }
@@ -522,6 +523,24 @@ def test_model_outcomes_missing_mirrors_returns_409_on_candidate_limits(
 
     headers = {"Authorization": "Bearer test-operator-token-3a7e-2f6c"}
 
+    # Unrelated calls do not consume the repository's candidate budget.
+    monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 1)
+    unrelated = client.get(
+        "/v1/reports/model-outcomes", params=_params(), headers=headers
+    )
+    assert unrelated.status_code == 200
+    store.store_session_commit_observation(
+        SessionCommitObservation(
+            org_id="testorg",
+            repo="testorg/service",
+            repository_provider="github",
+            repository_host="github.com",
+            repository_id="9001",
+            commit_sha="a" * 40,
+            session_id="report-session",
+            captured_at=push_time,
+        )
+    )
     # Exact-limit succeeds with HTTP 200.
     monkeypatch.setattr(operational_reports, "_SUPPORTING_FACT_LIMIT", 2)
     ok = client.get("/v1/reports/model-outcomes", params=_params(), headers=headers)

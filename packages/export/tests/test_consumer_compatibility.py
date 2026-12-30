@@ -66,7 +66,7 @@ def _sft_rows():
         commit_sha="a" * 40,
         file_path="a.py",
         similarity_score=1,
-        attribution_source=AttributionSource.GIT_NOTES,
+        attribution_source=AttributionSource.SESSION_COMMIT_OBSERVATION,
         decisions=[],
         ci_outcomes=[outcome],
         provenance=Provenance(policy_version="5", quarantine_revision=0),
@@ -267,7 +267,7 @@ def test_dpo_successors_keep_exact_responses_and_v2_evidence(consumer):
     assert profile.profile_version == 2
     assert (
         profile.canonical_schema
-        == "https://sediment.so/schemas/training-rows/dpo-pair/v4.json"
+        == "https://sediment.so/schemas/training-rows/dpo-pair/v5.json"
     )
     result = adapt_training_rows(canonical, name)
     [row] = result.rows
@@ -283,7 +283,7 @@ def test_dpo_successors_keep_exact_responses_and_v2_evidence(consumer):
     [evidence] = result.evidence
     assert evidence.body["metadata"] == canonical[0].body["metadata"]
     assert evidence.body["metadata"]["recipe_version"] == 2
-    assert evidence.body["metadata"]["schema_version"] == 4
+    assert evidence.body["metadata"]["schema_version"] == 5
     assert evidence.body["canonical_schema"] == profile.canonical_schema
 
 
@@ -314,6 +314,8 @@ def test_dpo_successors_refuse_historical_v1_rows_without_coercion(name):
     old = copy.deepcopy(row.body)
     old["metadata"].update(
         recipe_version=1,
+        chosen_attribution_source="git_notes",
+        rejected_attribution_source="git_notes",
         schema_version=3,
         schema_id="https://sediment.so/schemas/training-rows/dpo-pair/v3.json",
     )

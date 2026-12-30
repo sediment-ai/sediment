@@ -129,12 +129,12 @@ def test_scoped_model_service_keeps_inherited_observation_and_renamed_ci(
         observation,
     )
     assert report.attributed_completions[0].ci_outcomes == [ci]
-    assert report.result.attribution_share[0].git_notes_attributed == 1
+    assert report.result.attribution_share[0].session_commit_observation_attributed == 1
     from sediment_export.outcome_report import generate_model_report_result
 
     direct = generate_model_report_result(postgres_store, mirrors, ORG, now=BOUNDARY)
     assert direct.rows[0].ci_linked == direct.rows[0].ci_passed == 1
-    assert direct.attribution_share[0].git_notes_attributed == 1
+    assert direct.attribution_share[0].session_commit_observation_attributed == 1
     # A sibling on another commit is outside the cohort read, but belongs to
     # the same provider/host run. It invalidates the otherwise passing trial.
     postgres_store.store_ci_outcome(
