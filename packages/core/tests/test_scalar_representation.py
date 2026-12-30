@@ -178,6 +178,7 @@ INVENTORY = {
             "verdict_kind?",
         ],
         "Content digest": ["tool_input_sha256?"],
+        "Nanosecond remainder": ["submicrosecond_ns"],
         "Opaque content": ["tool_input?", "raw"],
         "Transformation audit": ["ingest_transformations"],
         "Aware timestamp": ["occurred_at?", "captured_at"],
@@ -512,6 +513,22 @@ def test_native_identities_reject_unrepresentable_characters(table, field, bad):
 def test_tool_call_identity_inside_opaque_content_is_validated(part, bad):
     with pytest.raises(ValidationError):
         part(id="tool" + bad, name="Edit", result=None)
+
+
+def test_tool_clock_requires_a_bounded_remainder_and_an_event_time():
+    table = "tool_call_observations"
+    assert fact(table, submicrosecond_ns=999).submicrosecond_ns == 999
+    for value in (-1, 1000, True):
+        with pytest.raises(ValidationError):
+            fact(table, submicrosecond_ns=value)
+    with pytest.raises(ValidationError):
+        fact(
+            table,
+            phase="result",
+            verdict_kind=None,
+            occurred_at=None,
+            submicrosecond_ns=1,
+        )
 
 
 INTEGER_FIELDS = [

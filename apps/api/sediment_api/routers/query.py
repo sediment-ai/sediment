@@ -1364,8 +1364,14 @@ def _run_session_query(
             session_ids={session_id},
             limit=_SESSION_DOSSIER_LIMIT,
         )
+        canonical_ids = {item.decision_id for item in tool_decisions.decisions}
         timeline = [
-            *dossier.timeline,
+            *(
+                event
+                for event in dossier.timeline
+                if event.event_type != "developer_decision"
+                or event.fact_id in canonical_ids
+            ),
             *(
                 SessionTimelineProjection(
                     event_type="developer_decision",

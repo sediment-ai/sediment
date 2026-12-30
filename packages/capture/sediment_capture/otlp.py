@@ -148,6 +148,12 @@ def _attrs(items: object) -> dict[str, object]:
 
 
 def _occurred_at(time_unix_nano: object) -> datetime | None:
+    return _event_time(time_unix_nano, split=False)[0]
+
+
+def _event_time(
+    time_unix_nano: object, *, split: bool = True
+) -> tuple[datetime | None, int]:
     """Map an OTLP timestamp to event time; None when absent or unparseable.
 
     Zero is proto3's "unset" (Codex serializes it as the string "0"), so
@@ -156,17 +162,21 @@ def _occurred_at(time_unix_nano: object) -> datetime | None:
     crafted out-of-range value must skip the record, not sink the batch.
     """
     if isinstance(time_unix_nano, bool):  # bool is an int; True → epoch+1ns
-        return None
+        return None, 0
     try:
         nanos = int(time_unix_nano)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if nanos <= 0:
-        return None
-    try:
-        return datetime.fromtimestamp(nanos / 1_000_000_000, tz=UTC)
-    except (ValueError, OverflowError, OSError):
-        return None
+        if nanos <= 0:
+            return None, 0
+        if not split:
+            # Preserve the existing Copilot natural key on redelivery.
+            return datetime.fromtimestamp(nanos / 1_000_000_000, tz=UTC), 0
+        seconds, fraction = divmod(nanos, 1_000_000_000)
+        micros, remainder = divmod(fraction, 1000)
+        return datetime.fromtimestamp(seconds, tz=UTC).replace(
+            microsecond=micros
+        ), remainder
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None, 0
 
 
 def _id_or_none(value: object) -> str | None:
@@ -756,9 +766,9 @@ def _tool_call_half(
     if not is_result and verdict is None:
         return None
     # Codex sends zero as timeUnixNano and its real time as the observed one.
-    occurred = _occurred_at(record.get("timeUnixNano"))
+    occurred, remainder = _event_time(record.get("timeUnixNano"))
     if occurred is None and wire.harness is AgentHarness.CODEX:
-        occurred = _occurred_at(record.get("observedTimeUnixNano"))
+        occurred, remainder = _event_time(record.get("observedTimeUnixNano"))
     if not is_result and not _required(occurred, "time", source, org_id):
         return None
     session = _required(
@@ -775,6 +785,12 @@ def _tool_call_half(
         files = _named_files(files, source, org_id)
     elif wire.name_in_body:
         raw = _scrub_record(record)
+    elif tool == _CX_SHELL_TOOL:
+        raw = {
+            k: v
+            for k, v in attrs.items()
+            if k in _CX_CALL_ATTRS or k in ("decision", "source")
+        }
     else:
         raw = _cx_scrub(attrs)
     try:
@@ -792,6 +808,7 @@ def _tool_call_half(
             verdict_kind=verdict,
             file_paths=files,
             tool_input=text,
+            submicrosecond_ns=remainder,
             occurred_at=occurred,
             raw=raw,
             **_call_reference("tool_call", call),

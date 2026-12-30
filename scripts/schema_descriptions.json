@@ -526,6 +526,7 @@
     "ToolCallObservation.file_paths": "The files that a result's input names, in its order. Empty on a decision, and when nothing proves an edit.",
     "ToolCallObservation.tool_input": "The input as the source serialized it, after Basic redaction. Null on a decision and for a shell command that isn't a proven patch.",
     "ToolCallObservation.tool_input_sha256": "SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one.",
+    "ToolCallObservation.submicrosecond_ns": "Nanoseconds beyond the whole microseconds in occurred_at (0–999). Zero for an undated result.",
     "ToolCallObservation.occurred_at": "When the event happened, by the source's clock. A decision always has one.",
     "EditRetention.decision_id": "The decision in this row whose edit was scored.",
     "EditRetention.edit_retention_score": "The share of the applied text that was left, in [0, 1].",

@@ -75,6 +75,7 @@ class DecisionEvidence:
     decisions: tuple[DeveloperDecision, ...]
     observation_ids: Mapping[str, tuple[str, ...]]
     skipped: Mapping[ToolDecisionSkipReason, int]
+    latest_observation_at: datetime | None = None
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -120,10 +121,26 @@ def _decision_id(verdict: ToolCallObservation, path: str | None) -> str:
                     path,
                     verdict.verdict_kind,
                     _utc(verdict.occurred_at).isoformat(),
+                    verdict.submicrosecond_ns,
                 ]
             ),
         )
     )
+
+
+def _raw_evidence(
+    verdict: ToolCallObservation,
+    result: ToolCallObservation | None,
+    *,
+    tied: bool = False,
+) -> dict[str, object]:
+    if result is None:
+        return {"decision": verdict.raw, "result": None}
+    return {
+        "decision": verdict.raw,
+        "result": {} if tied else result.raw,
+        "tool_input": result.tool_input,
+    }
 
 
 def _decision(
@@ -132,26 +149,23 @@ def _decision(
     path: str | None,
     include_raw: bool,
 ) -> DeveloperDecision:
-    raw: dict[str, object] = {}
     changes = [
         item.model_copy(update={"location": f"/raw/decision{item.location[4:]}"})
         for item in verdict.ingest_transformations
     ]
-    if include_raw:
-        raw = {"decision": verdict.raw, "result": None}
     if result is not None:
         changes += [
             item.model_copy(
                 update={
                     "location": "/raw/tool_input"
                     if item.location == "/tool_input"
+                    else "/file_paths"
+                    if item.location == "/file_paths"
                     else f"/raw/result{item.location[4:]}"
                 }
             )
             for item in result.ingest_transformations
         ]
-        if include_raw:
-            raw |= {"result": result.raw, "tool_input": result.tool_input}
     assert verdict.verdict_kind is not None
     return DeveloperDecision(
         decision_id=_decision_id(verdict, path),
@@ -169,7 +183,7 @@ def _decision(
         captured_at=max(
             (item.captured_at for item in (verdict, result) if item), key=_utc
         ),
-        raw=raw,
+        raw=_raw_evidence(verdict, result) if include_raw else {},
         ingest_transformations=changes,
     )
 
@@ -177,6 +191,11 @@ def _decision(
 class _Match(NamedTuple):
     result: ToolCallObservation | None
     reason: ToolDecisionSkipReason | None
+    result_ids: tuple[str, ...] = ()
+
+
+def _clock(item: ToolCallObservation) -> tuple[datetime, int]:
+    return _utc(item.occurred_at), item.submicrosecond_ns
 
 
 class _Call:
@@ -189,15 +208,12 @@ class _Call:
         ]
         self.dated = sorted(
             (item for item in results if item.occurred_at is not None),
-            key=lambda item: (_utc(item.occurred_at), item.user_id or ""),
+            key=lambda item: (_clock(item), item.user_id or ""),
         )
-        self.undated = sorted(
-            (item for item in results if item.occurred_at is None),
-            key=lambda item: (item.user_id or "", json.dumps(item.raw, sort_keys=True)),
-        )
+        self.undated = [item for item in results if item.occurred_at is None]
         self.taken: set[str] = set()
-        self._result_times = [_utc(item.occurred_at) for item in self.dated]
-        self._verdict_times = sorted(_utc(item.occurred_at) for item in self.verdicts)
+        self._result_times = [_clock(item) for item in self.dated]
+        self._verdict_times = sorted(_clock(item) for item in self.verdicts)
         self._matches: dict[tuple[int, str | None], _Match] = {}
 
     def match(self, verdict: ToolCallObservation) -> _Match:
@@ -206,7 +222,7 @@ class _Call:
         Verdicts from one user that precede the same result share the answer, so
         repeated verdicts don't scan the results again.
         """
-        first = bisect_left(self._result_times, _utc(verdict.occurred_at))
+        first = bisect_left(self._result_times, _clock(verdict))
         key = (first, verdict.user_id)
         if key not in self._matches:
             self._matches[key] = self._select(self._window(first), verdict.user_id)
@@ -228,22 +244,47 @@ class _Call:
         return [*self.dated[first:end], *self.undated]
 
     def _select(self, window: list[ToolCallObservation], user: str | None) -> _Match:
-        # An unknown user contradicts nobody. Two known users must agree.
-        matches = [
-            item
-            for item in window
-            if user is None or item.user_id is None or item.user_id == user
-        ]
-        self.taken.update(item.observation_id for item in matches)
-        if not matches:
-            return _Match(None, "incompatible_user" if window else "missing_result")
-        if len({(tuple(m.file_paths), m.tool_input_sha256) for m in matches}) > 1:
+        if not window:
+            return _Match(None, "missing_result")
+        self.taken.update(item.observation_id for item in window)
+        if len({(tuple(m.file_paths), m.tool_input_sha256) for m in window}) > 1:
             return _Match(None, "conflicting_results")
-        return _Match(matches[0], None)
+        users = {m.user_id for m in window if m.user_id is not None}
+        owner = user or (next(iter(users)) if len(users) == 1 else None)
+        # An undated tie has no first result. Keep all witnesses and the
+        # common input, without picking one receipt's raw metadata.
+        first = window[0]
+        tied = [
+            m
+            for m in window
+            if m.occurred_at == first.occurred_at
+            and m.submicrosecond_ns == first.submicrosecond_ns
+        ]
+        if len(tied) > 1:
+            changes = {
+                change for item in tied for change in item.ingest_transformations
+            }
+            first = first.model_copy(
+                update={
+                    "raw": {},
+                    "captured_at": max(_utc(m.captured_at) for m in tied),
+                    "ingest_transformations": sorted(
+                        changes, key=lambda change: change.model_dump_json()
+                    ),
+                }
+            )
+        return _Match(
+            first.model_copy(update={"user_id": owner}),
+            None,
+            tuple(sorted(m.observation_id for m in tied)),
+        )
 
 
 def derive_tool_decisions(
-    observations: Iterable[ToolCallObservation], *, include_raw: bool = True
+    observations: Iterable[ToolCallObservation],
+    *,
+    include_raw: bool = True,
+    limit: int = TOOL_CALL_OBSERVATION_ROW_LIMIT,
 ) -> DecisionEvidence:
     """Match each verdict to its result and emit one decision per file.
 
@@ -252,7 +293,10 @@ def derive_tool_decisions(
     be anything.
     """
     calls: dict[tuple, list[ToolCallObservation]] = defaultdict(list)
+    latest = None
     for item in observations:
+        if latest is None or _utc(item.captured_at) > latest:
+            latest = _utc(item.captured_at)
         # Nothing can name a keyless verdict, so it stands alone.
         named = item.call_ref or item.observation_id
         calls[
@@ -268,13 +312,27 @@ def derive_tool_decisions(
     # Two credentials can deliver one event. ADR 0003 gives it one identity.
     rows: dict[str, tuple[tuple, DeveloperDecision, tuple[str, ...]]] = {}
 
-    def emit(verdict: ToolCallObservation, result: ToolCallObservation | None) -> None:
-        sources = (verdict.observation_id, *([result.observation_id] if result else []))
-        for path in (result.file_paths if result else ()) or (None,):
+    def emit(
+        verdict: ToolCallObservation,
+        result: ToolCallObservation | None,
+        result_ids: tuple[str, ...] = (),
+    ) -> None:
+        sources = (verdict.observation_id, *result_ids)
+        paths = (result.file_paths if result else ()) or (None,)
+        if len(paths) > limit:
+            raise OperationalReportLimitExceeded(
+                f"Developer decision cohort exceeds {limit}"
+            )
+        for path in paths:
+            if len(rows) >= limit and _decision_id(verdict, path) not in rows:
+                raise OperationalReportLimitExceeded(
+                    f"Developer decision cohort exceeds {limit}"
+                )
             row = _decision(verdict, result, path, include_raw)
             # Prefer a known user, then a stable source. Never a local ID.
             rank = (
                 row.user_id is None,
+                verdict.user_id is None,
                 row.user_id or "",
                 verdict.client_id,
                 verdict.attestation,
@@ -285,29 +343,49 @@ def derive_tool_decisions(
                 rows[row.decision_id] = (rank, row, sources)
 
     for halves in calls.values():
-        call = _Call(halves)
-        for verdict in call.verdicts:
-            shell = (verdict.agent_harness, verdict.tool_name) in _SHELL_TOOLS
-            assert verdict.verdict_kind is not None
-            # Claude Code reports no result for a refusal. Any result that
-            # follows belongs to a later approval.
-            if (
-                verdict.agent_harness is AgentHarness.CLAUDE_CODE
-                and not verdict.verdict_kind.applied
-            ):
-                emit(verdict, None)
+        by_user: dict[str | None, list[ToolCallObservation]] = defaultdict(list)
+        for half in halves:
+            by_user[half.user_id].append(half)
+        anonymous = by_user.get(None, [])
+        taken: set[str] = set()
+        results = [half for half in halves if half.phase is ToolCallPhase.RESULT]
+        latest_result = max(
+            (_clock(m) for m in results if m.occurred_at is not None), default=None
+        )
+        undated = any(m.occurred_at is None for m in results)
+        for user, own in by_user.items():
+            if not any(m.phase is ToolCallPhase.DECISION for m in own):
                 continue
-            result, reason = call.match(verdict)
-            proven = result is not None and bool(result.file_paths)
-            if reason is None and not proven:
-                reason = "not_an_edit" if shell else "result_without_file"
-            if reason is not None:
-                skipped[reason] += 1
-            if proven or not shell:
-                emit(verdict, result)
+            call = _Call(halves if user is None else [*own, *anonymous])
+            for verdict in call.verdicts:
+                if verdict.user_id != user:
+                    continue
+                shell = (verdict.agent_harness, verdict.tool_name) in _SHELL_TOOLS
+                assert verdict.verdict_kind is not None
+                # Claude Code reports no result for a refusal. Any result that
+                # follows belongs to a later approval.
+                if (
+                    verdict.agent_harness is AgentHarness.CLAUDE_CODE
+                    and not verdict.verdict_kind.applied
+                ):
+                    emit(verdict, None)
+                    continue
+                result, reason, result_ids = call.match(verdict)
+                if reason == "missing_result" and (
+                    undated
+                    or (latest_result is not None and latest_result >= _clock(verdict))
+                ):
+                    reason = "incompatible_user"
+                proven = result is not None and bool(result.file_paths)
+                if reason is None and not proven:
+                    reason = "not_an_edit" if shell else "result_without_file"
+                if reason is not None:
+                    skipped[reason] += 1
+                if proven or not shell:
+                    emit(verdict, result, result_ids)
+            taken.update(call.taken)
         skipped["unmatched_result"] += sum(
-            item.observation_id not in call.taken
-            for item in (*call.dated, *call.undated)
+            m.observation_id not in taken for m in results
         )
 
     ordered = sorted(rows.values(), key=lambda row: decision_order(row[1]))
@@ -317,6 +395,7 @@ def derive_tool_decisions(
         MappingProxyType(
             {key: skipped[key] for key in sorted(skipped) if skipped[key]}
         ),
+        latest,
     )
 
 
@@ -335,45 +414,79 @@ def read_developer_decisions(
     The cutoff and Quarantine select Facts before anything is matched. Pass the
     same cutoff to read a derived decision again by its ID.
     """
+    if (decision_ids is not None and not decision_ids) or (
+        session_ids is not None and not session_ids
+    ):
+        return DecisionEvidence((), {}, {})
     with store.read_snapshot() as snapshot:
         stored = snapshot.read_decisions(
             org_id,
-            include_raw=include_raw,
-            decision_ids=decision_ids,
+            include_raw=include_raw and decision_ids is None,
             captured_through=captured_through,
             session_ids=session_ids,
             limit=limit,
         )
-        found = {item.decision_id for item in stored}
-        if decision_ids is not None and decision_ids <= found:
-            return DecisionEvidence(tuple(stored), {}, {})
         derived = derive_tool_decisions(
             snapshot.read_tool_call_observations(
                 org_id,
-                include_raw=include_raw,
+                include_raw=False,
                 captured_through=captured_through,
                 session_ids=session_ids,
-                limit=None if limit is None else TOOL_CALL_OBSERVATION_ROW_LIMIT,
+                limit=TOOL_CALL_OBSERVATION_ROW_LIMIT,
             ),
-            include_raw=include_raw,
+            include_raw=False,
+            limit=limit if limit is not None else TOOL_CALL_OBSERVATION_ROW_LIMIT,
         )
-    known = {_identity(item) for item in stored} - {None}
-    fresh = [
-        item
-        for item in derived.decisions
-        if (decision_ids is None or item.decision_id in decision_ids)
-        and _identity(item) not in known
-    ]
-    # A verdict without a path adds nothing beside the same verdict with one.
-    kept = {
-        item.decision_id for item in drop_subsumed_pathless_decisions([*stored, *fresh])
-    }
-    fresh = [item for item in fresh if item.decision_id in kept]
-    decisions = sorted([*stored, *fresh], key=decision_order)
-    if limit is not None and len(decisions) > limit:
-        raise OperationalReportLimitExceeded(
-            f"Developer decision cohort exceeds {limit}"
-        )
+        known = {_identity(item) for item in stored} - {None}
+        fresh = [item for item in derived.decisions if _identity(item) not in known]
+        canonical = drop_subsumed_pathless_decisions([*stored, *fresh])
+        decisions = [
+            item
+            for item in canonical
+            if decision_ids is None or item.decision_id in decision_ids
+        ]
+        if limit is not None and len(decisions) > limit:
+            raise OperationalReportLimitExceeded(
+                f"Developer decision cohort exceeds {limit}"
+            )
+        decisions.sort(key=decision_order)
+        sources = {
+            item.decision_id: derived.observation_ids[item.decision_id]
+            for item in decisions
+            if item.decision_id in derived.observation_ids
+        }
+        if include_raw and decisions:
+            if decision_ids is not None:
+                stored_ids = {d.decision_id for d in decisions} - sources.keys()
+                stored = (
+                    snapshot.read_decisions(
+                        org_id,
+                        decision_ids=stored_ids,
+                        session_ids=session_ids,
+                        captured_through=captured_through,
+                    )
+                    if stored_ids
+                    else []
+                )
+            exact = {d.decision_id: d for d in stored}
+            if sources:
+                halves = snapshot.read_tool_call_observations(
+                    org_id,
+                    observation_ids={key for ids in sources.values() for key in ids},
+                    session_ids=session_ids,
+                    captured_through=captured_through,
+                    limit=TOOL_CALL_OBSERVATION_ROW_LIMIT,
+                )
+                by_id = {m.observation_id: m for m in halves}
+                for item in decisions:
+                    if ids := sources.get(item.decision_id):
+                        raw = _raw_evidence(
+                            by_id[ids[0]],
+                            by_id[ids[1]] if len(ids) > 1 else None,
+                            tied=len(ids) > 2,
+                        )
+                        exact[item.decision_id] = item.model_copy(update={"raw": raw})
+            decisions = [exact[item.decision_id] for item in decisions]
     if derived.skipped:
         logger.info(
             "tool_decisions_derived org_id=%s decisions=%d skipped=%s",
@@ -383,8 +496,9 @@ def read_developer_decisions(
         )
     return DecisionEvidence(
         tuple(decisions),
-        {item.decision_id: derived.observation_ids[item.decision_id] for item in fresh},
+        sources,
         derived.skipped,
+        derived.latest_observation_at,
     )
 
 

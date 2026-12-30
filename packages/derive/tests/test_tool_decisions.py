@@ -359,3 +359,176 @@ def test_session_acceptance_merges_stored_and_derived_decisions(postgres_store):
     assert dict(iter_session_acceptance(postgres_store, "acme", **scope))["Both"] is (
         False
     )
+
+
+def test_other_users_do_not_close_a_calls_matching_window():
+    halves = [
+        verdict(0, user_id="alice"),
+        verdict(1, user_id="bob"),
+        result(2, "b.py", user_id="bob"),
+        verdict(3, user_id="bob"),
+        result(4, "a.py", user_id="alice"),
+        result(5, "b2.py", user_id="bob"),
+    ]
+    evidence = derive_tool_decisions(reversed(halves))
+    assert [(d.user_id, d.file_path) for d in evidence.decisions] == [
+        ("alice", "a.py"),
+        ("bob", "b.py"),
+        ("bob", "b2.py"),
+    ]
+    assert not evidence.skipped
+
+
+@pytest.mark.parametrize("users", [("alice", "bob"), ("bob", "alice")])
+def test_identical_results_from_different_users_prove_no_owner(users):
+    halves = [
+        verdict(user_id=None),
+        result(1, user_id=users[0]),
+        result(2, user_id=users[1]),
+    ]
+    [decision] = derive_tool_decisions(halves).decisions
+    assert (decision.file_path, decision.user_id) == ("a.py", None)
+
+
+def test_prefer_direct_user_evidence_in_both_orders():
+    named = verdict(raw={"source": "direct"})
+    anonymous = verdict(user_id=None, raw={"source": "anonymous"})
+    matched = result()
+    for order in permutations([named, anonymous, matched]):
+        evidence = derive_tool_decisions(order)
+        [decision] = evidence.decisions
+        assert decision.raw["decision"] == named.raw
+        assert evidence.observation_ids[decision.decision_id] == (
+            named.observation_id,
+            matched.observation_id,
+        )
+
+
+def test_undated_ties_preserve_witnesses_without_sorting_by_content():
+    halves = [
+        verdict(),
+        result(None, raw={"output": "z"}, observation_id="a"),
+        result(
+            None,
+            raw={"output": "a"},
+            observation_id="b",
+            captured_at=T0 + timedelta(hours=3),
+        ),
+    ]
+    expected = derive_tool_decisions(halves)
+    [row] = expected.decisions
+    assert row.raw["result"] == {}
+    assert expected.observation_ids[row.decision_id][1:] == ("a", "b")
+    assert row.captured_at == halves[-1].captured_at
+    for order in permutations(halves):
+        compact = derive_tool_decisions(
+            [half.model_copy(update={"raw": {}, "tool_input": None}) for half in order],
+            include_raw=False,
+        )
+        assert compact.observation_ids == expected.observation_ids
+        assert compact.decisions == (row.model_copy(update={"raw": {}}),)
+        assert derive_tool_decisions(order) == expected
+
+
+def test_decision_budget_precedes_verdict_file_expansion(monkeypatch):
+    builds = 0
+    original = tool_decisions._decision
+
+    def build(*args):
+        nonlocal builds
+        builds += 1
+        return original(*args)
+
+    monkeypatch.setattr(tool_decisions, "_decision", build)
+    halves = [verdict(n / 100) for n in range(50)]
+    halves.append(result(2, *(f"{n}.py" for n in range(100))))
+    with pytest.raises(
+        tool_decisions.OperationalReportLimitExceeded, match="exceeds 1000"
+    ):
+        derive_tool_decisions(halves, limit=1000)
+    assert builds <= 1000
+    assert (
+        len(derive_tool_decisions([halves[0], halves[-1]], limit=100).decisions) == 100
+    )
+
+
+def test_replaying_implicit_cutoff_includes_conflicting_receipts(postgres_store):
+    from sediment_derive.abandonment import derive_abandonment
+
+    late = T0 + timedelta(days=1)
+    postgres_store.store_session_facts(
+        [verdict(), result(1, "a.py", "b.py"), result(2, "c.py", captured_at=late)]
+    )
+    latest = derive_abandonment(postgres_store, None, "acme")
+    assert latest.as_of == late
+    assert latest.outcomes[0].accepted_decisions == 1
+    replay = derive_abandonment(postgres_store, None, "acme", as_of=latest.as_of)
+    assert replay == latest
+    early = derive_abandonment(
+        postgres_store, None, "acme", as_of=late - timedelta(microseconds=1)
+    )
+    assert early.outcomes[0].accepted_decisions == 2
+
+
+def test_migrated_pathless_decision_stays_subsumed_on_exact_reads(postgres_store):
+    half = verdict()
+    [pathless] = derive_tool_decisions([half]).decisions
+    legacy = pathless.model_copy(update={"decision_id": "stored"})
+    postgres_store.store_session_facts([legacy, half, result()])
+    evidence = read_developer_decisions(postgres_store, "acme", limit=1)
+    [only] = evidence.decisions
+    assert only.file_path == "a.py"
+    assert not read_developer_decisions(
+        postgres_store, "acme", decision_ids={"stored"}
+    ).decisions
+    assert postgres_store.read_decisions("acme") == [legacy]
+    postgres_store.store_tool_call_observation(verdict(client_id="other"))
+    assert not read_developer_decisions(
+        postgres_store, "acme", decision_ids={pathless.decision_id}
+    ).decisions
+
+
+def test_hydration_charges_only_selected_halves(postgres_store, monkeypatch):
+    import sediment_core.store as storage
+
+    selected = [verdict(), result()]
+    unrelated = [
+        verdict(call_ref_id="other"),
+        result(call_ref_id="other", tool_input="x" * 4096),
+    ]
+    postgres_store.store_session_facts([*selected, *unrelated])
+    monkeypatch.setattr(storage, "TOOL_CALL_CONTENT_BYTES_LIMIT", 1024)
+    evidence = read_developer_decisions(postgres_store, "acme", include_raw=False)
+    ids = {d.decision_id for d in evidence.decisions if d.call_ref_id == "call"}
+    [hydrated] = read_developer_decisions(
+        postgres_store, "acme", decision_ids=ids
+    ).decisions
+    assert hydrated.raw["tool_input"] == selected[1].tool_input
+    with pytest.raises(
+        storage.OperationalReportLimitExceeded, match="content exceeds 1024"
+    ):
+        read_developer_decisions(postgres_store, "acme")
+
+
+def test_postgres_distinguishes_calls_inside_one_microsecond(postgres_store):
+    halves = [
+        verdict(submicrosecond_ns=1),
+        result(0, submicrosecond_ns=2),
+        verdict(submicrosecond_ns=3),
+        result(0, submicrosecond_ns=4),
+    ]
+    receipts = postgres_store.store_session_facts(halves)
+    assert all(r.stored for r in receipts)
+    again = postgres_store.store_session_facts(
+        [
+            item.model_copy(update={"observation_id": f"again-{i}"})
+            for i, item in enumerate(halves)
+        ]
+    )
+    assert [r.fact_id for r in again] == [item.observation_id for item in halves]
+    evidence = read_developer_decisions(postgres_store, "acme")
+    assert len({d.decision_id for d in evidence.decisions}) == 2
+    assert set(evidence.observation_ids.values()) == {
+        (halves[0].observation_id, halves[1].observation_id),
+        (halves[2].observation_id, halves[3].observation_id),
+    }

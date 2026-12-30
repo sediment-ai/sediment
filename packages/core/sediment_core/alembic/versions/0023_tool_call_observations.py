@@ -50,6 +50,9 @@ _STATEMENTS = (
         file_paths TEXT[] NOT NULL,
         tool_input TEXT,
         tool_input_sha256 TEXT,
+        submicrosecond_ns BIGINT NOT NULL,
+        CONSTRAINT ck_tool_calls_submicrosecond CHECK (submicrosecond_ns BETWEEN 0 AND 999
+            AND (occurred_at IS NOT NULL OR submicrosecond_ns = 0)),
         occurred_at TIMESTAMP WITH TIME ZONE,
         captured_at TIMESTAMP WITH TIME ZONE NOT NULL,
         raw JSON NOT NULL,
@@ -99,13 +102,13 @@ _STATEMENTS = (
     r"""
     CREATE UNIQUE INDEX uq_tool_calls_decision ON tool_call_observations (org_id,
         agent_harness, session_id, client_id, attestation, tool_name, call_ref_kind,
-        call_ref_id, user_id, occurred_at, verdict_kind) NULLS NOT DISTINCT WHERE phase =
+        call_ref_id, user_id, occurred_at, submicrosecond_ns, verdict_kind) NULLS NOT DISTINCT WHERE phase =
         'decision' AND call_ref_id IS NOT NULL
     """,
     r"""
     CREATE UNIQUE INDEX uq_tool_calls_result ON tool_call_observations (org_id,
         agent_harness, session_id, client_id, attestation, tool_name, call_ref_kind,
-        call_ref_id, user_id, occurred_at, tool_input_sha256) NULLS NOT DISTINCT WHERE phase
+        call_ref_id, user_id, occurred_at, submicrosecond_ns, tool_input_sha256) NULLS NOT DISTINCT WHERE phase
         = 'result' AND occurred_at IS NOT NULL
     """,
 )

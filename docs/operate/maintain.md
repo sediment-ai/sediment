@@ -140,8 +140,9 @@ Claude Code edits and Codex edits or shell commands each add up to two rows to
 shell command took about 2.1 KB and an edit about 2.9 KB, including indexes. Patch
 and file text adds to that. Rows never expire, so watch the table with your volume.
 
-A bounded report or bundle stops at 200,000 halves in its Sessions. If one reports
-`Tool-call observation cohort exceeds 200000`, narrow its time range.
+A bounded report or bundle stops at 200,000 halves in its Sessions. The decision
+limit applies as each verdict expands into files. A read of selected tool inputs
+and raw records stops at 256 MiB. If a read exceeds a limit, narrow its scope.
 
 ## Quarantine captured data
 

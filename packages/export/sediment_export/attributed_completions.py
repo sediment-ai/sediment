@@ -744,11 +744,13 @@ def _assemble_attributed_completions_result(
     # decision_identities, so calls outside the cohort remain witnesses.
     if completions is None:
         completions = store.read_report_inference_calls(org_id)
+    latest_half = None
     if decisions is None:
         tool_decisions = read_developer_decisions(
             store, org_id, include_raw=False, captured_through=as_of
         )
         decisions = list(tool_decisions.decisions)
+        latest_half = tool_decisions.latest_observation_at
         skipped.update(
             {
                 f"tool_decision.{reason}": count
@@ -768,6 +770,7 @@ def _assemble_attributed_completions_result(
         repository_context=repository_context,
         implicit_latest=lambda ctx: max(
             ctx.as_of,
+            latest_half or ctx.as_of,
             max(
                 (item.captured_at.astimezone(UTC) for item in completions),
                 default=datetime.min.replace(tzinfo=UTC),

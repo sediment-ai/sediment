@@ -148,6 +148,12 @@
       ],
       "description": "SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one."
     },
+    "submicrosecond_ns": {
+      "type": "integer",
+      "maximum": 999,
+      "minimum": 0,
+      "description": "Nanoseconds beyond the whole microseconds in occurred_at (0–999). Zero for an undated result."
+    },
     "occurred_at": {
       "anyOf": [
         {
@@ -195,6 +201,7 @@
     "file_paths",
     "tool_input",
     "tool_input_sha256",
+    "submicrosecond_ns",
     "occurred_at",
     "captured_at",
     "raw",

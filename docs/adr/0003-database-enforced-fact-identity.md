@@ -59,8 +59,8 @@ Every key starts with the organization. "Session" and "harness" are the
 | Edit observation | Harness, Session, event ID, path, **part** | Harness, Session, call reference, path, **part**, **`observed_at`** | Never |
 | Rejected edit | Harness, Session, event ID, path, **part** | Harness, Session, call reference, path, **part** | Never |
 | Vendor retention observation | Harness, Session, event ID, path, metric, **delay** | Harness, Session, `occurred_at`, call reference, path, metric, **delay** | The vendor sent no time |
-| Tool-call decision | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, verdict | The source named no call |
-| Tool-call result | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, **input digest** | The source sent no time |
+| Tool-call decision | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, `submicrosecond_ns`, verdict | The source named no call |
+| Tool-call result | None | Harness, Session, credential, verified source, tool, call reference, **user**, `occurred_at`, `submicrosecond_ns`, **input digest** | The source sent no time |
 | Retry linkage | None | Harness, Session, tool, path, both tool call IDs | Never |
 | Session-to-commit observation | None | Session, repository, commit | Never |
 | Compute allocation | None | Session, `occurred_at`, **sequence**, allocation source, **limits**, **verified source** | Never |

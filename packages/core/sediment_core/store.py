@@ -266,6 +266,7 @@ TRAINING_FACT_ROW_LIMIT = 50_000
 # A tool call has two halves, and most shell commands turn out not to be edits.
 # Bounded reads omit their content.
 TOOL_CALL_OBSERVATION_ROW_LIMIT = 200_000
+TOOL_CALL_CONTENT_BYTES_LIMIT = 256 * 1024 * 1024
 
 # Encoded TEXT budgets precede transfer and canonical Python decoding. These
 # are execution capacity limits, independent of Derivation policy versions.
@@ -1420,6 +1421,7 @@ class _FactReadMixin:
         session_ids: set[str] | None = None,
         limit: int | None = None,
         include_quarantined: bool = False,
+        observation_ids: set[str] | None = None,
     ) -> list[ToolCallObservation]:
         """Read tool-call halves. ``include_raw=False`` also omits the tool input."""
         c = tool_call_observations.c
@@ -1434,6 +1436,13 @@ class _FactReadMixin:
                 conditions.append(c.captured_at <= captured_through)
             if session_ids is not None:
                 conditions.append(c.session_id.in_(sorted(session_ids)))
+            if observation_ids is not None:
+                if not observation_ids:
+                    return []
+                conditions.append(
+                    c.observation_id
+                    == func.any(literal(sorted(observation_ids), type_=ARRAY(Text)))
+                )
             statement = (
                 _tool_call_select(include_raw)
                 .where(
@@ -1442,8 +1451,19 @@ class _FactReadMixin:
                     ),
                     *conditions,
                 )
-                .order_by(c.occurred_at, c.observation_id)
+                .order_by(c.occurred_at, c.submicrosecond_ns, c.observation_id)
             )
+            if include_raw and observation_ids is not None:
+                size = func.octet_length(c.raw.cast(Text)) + func.coalesce(
+                    func.octet_length(c.tool_input), 0
+                )
+                total = connection.scalar(
+                    statement.order_by(None).with_only_columns(func.sum(size))
+                )
+                if total is not None and total > TOOL_CALL_CONTENT_BYTES_LIMIT:
+                    raise OperationalReportLimitExceeded(
+                        f"Tool-call content exceeds {TOOL_CALL_CONTENT_BYTES_LIMIT} bytes"
+                    )
             return [
                 ToolCallObservation.model_validate(row)
                 for row in _bounded_fact_rows(

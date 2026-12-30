@@ -565,6 +565,13 @@ def redact_fact(fact: FactT) -> tuple[FactT, Counter[TransformationReason]]:
             fields = ("proposed", "removed_text", "context_before", "context_after")
         elif isinstance(fact, ToolCallObservation):
             fields = ("tool_input",)
+            safe_paths = []
+            for path in fact.file_paths:
+                audit.content("/file_paths", path)
+                cleaned = audit.text("/file_paths", path, _redact_text)
+                if cleaned == path and REDACTION_MARKER not in path:
+                    safe_paths.append(path)
+            updates["file_paths"] = safe_paths
         for name in fields:
             if (value := getattr(fact, name)) is not None:
                 audit.content(f"/{name}", value)

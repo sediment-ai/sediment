@@ -787,6 +787,11 @@ tool_call_observations = Table(
     Column("file_paths", ARRAY(Text), nullable=False),
     Column("tool_input", Text),
     Column("tool_input_sha256", Text),
+    Column("submicrosecond_ns", BigInteger, nullable=False),
+    CheckConstraint(
+        "submicrosecond_ns BETWEEN 0 AND 999 AND (occurred_at IS NOT NULL OR submicrosecond_ns = 0)",
+        name="ck_tool_calls_submicrosecond",
+    ),
     Column("occurred_at", DateTime(timezone=True)),
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("raw", JSON, nullable=False),
@@ -836,6 +841,7 @@ _TOOL_CALL_SCOPE = (
     "call_ref_id",
     "user_id",
     "occurred_at",
+    "submicrosecond_ns",
 )
 _session_fact_keys(
     tool_call_observations,

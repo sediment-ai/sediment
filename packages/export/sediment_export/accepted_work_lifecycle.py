@@ -469,7 +469,7 @@ def _load_lifecycle_cohort(
             calls=calls,
             decisions=list(
                 read_developer_decisions(
-                    snapshot, org_id, captured_through=boundary
+                    snapshot, org_id, captured_through=boundary, include_raw=False
                 ).decisions
             ),
             observations=snapshot.read_edit_observations(

@@ -307,6 +307,7 @@ Canonical schema: [JSON Schema, version 1](../../schemas/facts/tool-call-observa
 | `file_paths` | array of string | The files that a result's input names, in its order. Empty on a decision, and when nothing proves an edit. |
 | `tool_input` | string or null | The input as the source serialized it, after Basic redaction. Null on a decision and for a shell command that isn't a proven patch. |
 | `tool_input_sha256` | string or null | SHA-256 of the stored `tool_input`. It separates contradictory results and never proves that two events are one. |
+| `submicrosecond_ns` | integer | Nanoseconds beyond the whole microseconds in occurred_at (0–999). Zero for an undated result. |
 | `occurred_at` | string (RFC 3339) or null | When the event happened, by the source's clock. A decision always has one. |
 | `captured_at` | string (RFC 3339) | When Sediment captured the Fact, stamped server-side. |
 | `raw` | object | The source payload after Basic redaction, kept so a translator defect stays recoverable. Shape varies by provider; never join on it. |

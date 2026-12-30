@@ -275,11 +275,13 @@ def _derive_rollout_result(
         )
     elif any(call.org_id != org_id for call in call_summaries):
         raise ValueError("Rollout calls must belong to the requested organization")
+    latest_half = None
     if decisions is None:
         evidence = read_developer_decisions(
             store, org_id, include_raw=False, captured_through=validated_as_of
         )
         decisions = list(evidence.decisions)
+        latest_half = evidence.latest_observation_at
         result.skipped.update(
             {f"tool_decision.{key}": count for key, count in evidence.skipped.items()}
         )
@@ -292,6 +294,7 @@ def _derive_rollout_result(
         repository_context=repository_context,
         implicit_latest=lambda ctx: max(
             ctx.as_of,
+            latest_half or ctx.as_of,
             max(
                 (call.captured_at.astimezone(UTC) for call in call_summaries),
                 default=ctx.as_of,

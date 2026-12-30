@@ -1541,3 +1541,57 @@ def test_cx_automated_reviewer_verdicts_are_captured(decision, kind) -> None:
         (kind, "calc.py"),
         (kind, "util.py"),
     }
+
+
+def test_shell_verdict_discards_command_and_output_before_matching():
+    record = _cx_shell_decision(
+        extra={
+            "arguments": json.dumps({"cmd": "pwd"}),
+            "output": "private-output",
+            "cmd": "pwd",
+        }
+    )
+    [half] = _capture(_cx_batch(record)).tool_call_observations
+    assert half.raw["decision"] == "approved"
+    assert half.raw["source"] == "User"
+    assert "pwd" not in half.model_dump_json()
+    assert "private-output" not in half.model_dump_json()
+
+
+def test_tool_path_redaction_removes_credential_without_losing_safe_siblings():
+    from sediment_core.redaction import redact_fact
+
+    stored = []
+    for suffix in ("x", "y"):
+        secret = "sk-proj-" + suffix * 25
+        patch = f"*** Begin Patch\n*** Add File: {secret}.py\n+x\n*** Add File: safe.py\n+y\n*** End Patch"
+        decision, half = _capture(
+            _cx_batch(_cx_patch_decision(), _cx_patch_result(patch=patch))
+        ).tool_call_observations
+        clean, _ = redact_fact(half)
+        assert secret not in clean.model_dump_json()
+        assert clean.file_paths == ["safe.py"]
+        assert {change.location for change in clean.ingest_transformations} == {
+            "/file_paths",
+            "/tool_input",
+        }
+        [row] = derive_tool_decisions([decision, clean]).decisions
+        assert row.file_path == "safe.py"
+        assert secret not in row.model_dump_json()
+        stored.append(clean)
+    assert stored[0].tool_input_sha256 == stored[1].tool_input_sha256
+
+
+def test_reused_call_id_keeps_source_nanosecond_order():
+    records = []
+    for path in ("first.py", "second.py"):
+        records.extend(
+            [_cx_patch_decision(), _cx_patch_result(patch=f"*** Add File: {path}")]
+        )
+    for n, record in enumerate(records):
+        record["observedTimeUnixNano"] = str(1783542925000000000 + 100 * n)
+    halves = _capture(_cx_batch(*reversed(records))).tool_call_observations
+    assert [h.submicrosecond_ns for h in halves] == [300, 200, 100, 0]
+    evidence = derive_tool_decisions(halves)
+    assert {row.file_path for row in evidence.decisions} == {"first.py", "second.py"}
+    assert not evidence.skipped

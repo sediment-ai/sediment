@@ -798,6 +798,7 @@ class ToolCallObservation(BaseModel):
     # SHA-256 of the stored input. It tells two results apart without reading
     # their text, and never proves that two events are one.
     tool_input_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    submicrosecond_ns: int = Field(default=0, ge=0, le=999, strict=True)
     # Source event time. A decision needs one.
     occurred_at: UtcRepresentableDatetime | None = None
     captured_at: UtcRepresentableDatetime = Field(default_factory=_now)
@@ -808,6 +809,8 @@ class ToolCallObservation(BaseModel):
     def _require_a_consistent_half(self) -> ToolCallObservation:
         if (self.call_ref_kind is None) != (self.call_ref_id is None):
             raise ValueError("a call reference needs both its kind and its ID")
+        if self.occurred_at is None and self.submicrosecond_ns:
+            raise ValueError("an undated result cannot have fractional nanoseconds")
         if self.phase is ToolCallPhase.DECISION:
             if self.verdict_kind is None or self.occurred_at is None:
                 raise ValueError("a decision needs its verdict and event time")

@@ -16,7 +16,10 @@
   Quarantine record schema v10 adds the table. Migration
   `0023_tool_call_observations` keeps existing Facts. See
   [Upgrade to migration 0023](docs/operate/maintain.md#upgrade-to-migration-0023)
-  (#626).
+  (#626). Matching preserves nanosecond event order and isolates users. Reads
+  suppress duplicate legacy decisions, bound file expansion and load only
+  selected tool content. Capture excludes non-edit shell content and withholds
+  file paths containing recognized credentials.
 - Rebuild training bundles from Facts for bundle v11. The manifest records
   edit retention scorer v3 and Attributed completion Policy v8. Curated SFT
   and diff-SFT require complete derived evidence for retention eligibility.
